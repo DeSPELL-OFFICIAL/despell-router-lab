@@ -5,7 +5,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { WagmiProvider } from "wagmi";
 import { makeWagmiConfig } from "@/components/wallet/config";
-import { checkCommitment, checkComparison, checkPaymentToSign, checkSwap } from "@/lib/hsk-chat/checks";
+import { checkCommitment, checkComparison, checkPaymentToSign, checkSwap, checkVerdict } from "@/lib/hsk-chat/checks";
 import { encodeFunctionData, erc20Abi, hashTypedData } from "viem";
 import { runStubTool } from "@/lib/hsk-chat/stub-tools";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
@@ -177,5 +177,17 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     expect(html).toContain("That signature was not accepted");
     expect(button(html, "sign")).not.toContain("disabled");
     expect(wrap(<VerdictView card={w.verdict} ctx={ctx({ ...base, reported: true })} />)).toContain("You signed this verdict");
+  });
+
+  it("takes the verdict's comparison as the same one when only the key order differs (state round trip)", async () => {
+    const w = await walk("partial");
+    const m = w.comparison.tca.message;
+    // The signed comparison token hands the same TCA record back with its keys in another order.
+    const reordered = { diffBps: m.diffBps, bestOut: m.bestOut, routeOut: m.routeOut, bestRouteHash: m.bestRouteHash, routeHash: m.routeHash, blockNumber: m.blockNumber, chainId: m.chainId };
+    const verdict: VerdictCard = { ...w.verdict, comparison: { ...w.verdict.comparison, tca: { ...w.verdict.comparison.tca, message: reordered } } };
+    expect(checkVerdict(verdict, w.commitment, w.comparison, w.payment)).toEqual({ ok: true, problems: [] });
+    // A different comparison is still caught.
+    const other: VerdictCard = { ...w.verdict, comparison: { ...w.verdict.comparison, tca: { ...w.verdict.comparison.tca, message: { ...m, bestOut: "1" } } } };
+    expect(checkVerdict(other, w.commitment, w.comparison, w.payment).problems).toContain("The verdict used another comparison.");
   });
 });
