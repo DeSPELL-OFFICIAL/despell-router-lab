@@ -571,7 +571,7 @@ describe("tool runner edges", () => {
     await ask(messages, run);
     const steps = seen.slice(before);
     expect(steps).toHaveLength(3); // compare, verdict, words
-    const words = "The verdict is partial: the seller should get 84% of the fee and 16% should come back to you (simulated, so no fee moves). The promise was kept.";
+    const words = "The verdict is partial: the seller should get 84% of the fee and 16% should come back to you (simulated, so no fee moves). The route was 8 bps short of the best of those checked, inside the promised 10 bps. The promise was kept.";
     expect(steps[2]).toContain(words);
     for (const s of [...seen.slice(0, before), steps[0], steps[1]]) expect(s).not.toContain("The verdict is");
     // Asked again later, the words are still there to be used.
