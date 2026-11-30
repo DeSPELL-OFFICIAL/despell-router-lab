@@ -25,7 +25,8 @@ export const SCENE_CHIPS: ReadonlyArray<{ scene: Scene; label: string; hint: str
   { scene: "bad", label: "Bad router", hint: "sells its worst route as the best" },
 ];
 
-export const STARTER = "Buy WETH with 5 USDC on Base, under a best-execution promise.";
+// 4 USDC: the recorded demo swaps from a real wallet, and one transaction stays under $5 with gas.
+export const STARTER = "Buy WETH with 4 USDC on Base, under a best-execution promise.";
 
 const STEPS: ReadonlyArray<{ label: string; stages: Stage[] }> = [
   { label: "Promise", stages: ["committed"] },

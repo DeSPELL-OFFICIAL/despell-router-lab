@@ -72,7 +72,7 @@ export function scriptedStep(options: Pick<LanguageModelV4CallOptions, "prompt" 
   }
   const prev = lastToolName(options.prompt);
   if (prev && WAIT[prev]) return { text: WAIT[prev], call: null };
-  return { text: "Tell me what to buy, for example: buy WETH with 5 USDC on Base under a best-execution promise.", call: null };
+  return { text: "Tell me what to buy, for example: buy WETH with 4 USDC on Base under a best-execution promise.", call: null };
 }
 
 const USAGE = {
