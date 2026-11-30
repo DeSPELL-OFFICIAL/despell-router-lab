@@ -33,7 +33,8 @@ export type FakeFault =
   | { kind: "http-before"; status: number } // answers HTTP `status`; the tool never runs
   | { kind: "http-after"; status: number } // the tool runs, then HTTP `status` is answered (HSP got it)
   | { kind: "rpc"; code: number; message: string } // a JSON-RPC error; the tool never runs
-  | { kind: "gateway"; code: number; message: string }; // the tool answers isError with this HSP code; it never runs
+  | { kind: "gateway"; code: number; message: string } // the tool answers isError with this HSP code; it never runs
+  | { kind: "tool-text"; text: string }; // the tool answers isError with plain text (no code field); it never runs
 
 export type FakeOrder = {
   flowId: string;
@@ -68,7 +69,9 @@ export type FakeHspOptions = {
   /** The payer field name in prepare_payment's schema (default payer_address). */
   payerField?: string;
   /** Called on submit; the hash it returns becomes `tx_signature`. */
-  onSubmit?: (order: { flowId: string; payer: Address; payTo: Address; token: Address; valueRaw: string }) => Promise<Hex>;
+  onSubmit?: (order: { flowId: string; payer: Address; payTo: Address; token: Address; valueRaw: string; nonce: Hex }) => Promise<Hex>;
+  /** Milliseconds; HSP's own clock (default: the real one). */
+  clock?: () => number;
 };
 
 function canonical(value: unknown): unknown {
@@ -123,12 +126,15 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
   const quoteTtlMs = options.quoteTtlMs ?? 5 * 60_000;
   const statusPlan = options.statusPlan ?? DEFAULT_STATUS_PLAN;
   const payerField = options.payerField ?? "payer_address";
+  const clock = options.clock ?? Date.now;
   const orders = new Map<string, FakeOrder>();
   const cartIds = new Set<string>();
   const sessions = new Set<string>();
   const faults = new Map<string, FakeFault>();
   const stats = { httpRequests: 0, toolCalls: {} as Record<string, number> };
   let attribution = options.attribution;
+  /** While true, query_payment leaves tx_signature and to_pay_address empty (HSP has not filled them yet). */
+  let hidePaymentFields = false;
 
   const object = (properties: JsonSchema["properties"], required: string[]): JsonSchema => ({ type: "object", properties, required, additionalProperties: false });
   const schemas: Record<string, { description: string; inputSchema: JsonSchema }> = {
@@ -173,7 +179,7 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
         if (method.supported_methods !== "https://www.x402.org/" || method.data?.x402Version !== 2) return gatewayError(10001, "x402 v2 only");
         if (method.data.chain_id !== chainId || !isAddressEqual(method.data.contract_address, token)) return gatewayError(10001, "unsupported network or token");
         if (details.total?.amount?.currency !== "USD") return gatewayError(10001, "currency must be USD");
-        if (Date.parse(contents.cart_expiry) <= Date.now()) return gatewayError(10001, "cart already expired");
+        if (Date.parse(contents.cart_expiry) <= clock()) return gatewayError(10001, "cart already expired");
         cartIds.add(contents.id);
         const flowId = randomUUID();
         const order: FakeOrder = {
@@ -206,7 +212,7 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
         const payerText = args[payerField];
         if (!isAddress(payerText)) return gatewayError(10001, "payer must be an EVM address");
         const totalRaw = decimalToRaw(order.totalUsd, decimals);
-        const expiresAt = Date.now() + quoteTtlMs;
+        const expiresAt = clock() + quoteTtlMs;
         const message = {
           from: getAddress(payerText),
           to: order.payTo,
@@ -252,7 +258,7 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
       case "finalize_payment": {
         const order = orders.get(rec(args.payment_mandate_contents)?.flow_id);
         if (!order || !order.quote) return gatewayError(10003, "no prepared payment");
-        if (Date.now() >= order.quote.expiresAt) return gatewayError(30043, "quote expired, prepare the payment again");
+        if (clock() >= order.quote.expiresAt) return gatewayError(30043, "quote expired, prepare the payment again");
         if (args.cart_hash !== sha256Hex(order.contents)) return gatewayError(10001, "cart_hash mismatch");
         const { EIP712Domain: _domain, ...types } = order.quote.eip712.types as Record<string, unknown>;
         const m = order.quote.eip712.message;
@@ -284,12 +290,12 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
         const order = orders.get(String(mandate.flow_id));
         if (!order || !order.mandate || !order.quote || order.mandate.signature !== mandate.signature) return gatewayError(10003, "unknown payment mandate");
         if (order.submitted) return gatewayError(40001, "payment already submitted");
-        if (Date.now() >= order.quote.expiresAt) return gatewayError(30043, "quote expired, prepare the payment again");
+        if (clock() >= order.quote.expiresAt) return gatewayError(30043, "quote expired, prepare the payment again");
         order.submitted = true;
         order.statusIndex = 0;
         order.payer = order.quote.payer;
         order.txHash = options.onSubmit
-          ? await options.onSubmit({ flowId: order.flowId, payer: order.payer, payTo: order.payTo, token, valueRaw: order.quote.totalRaw })
+          ? await options.onSubmit({ flowId: order.flowId, payer: order.payer, payTo: order.payTo, token, valueRaw: order.quote.totalRaw, nonce: order.quote.eip712.message.nonce as Hex })
           : `0x${randomBytes(32).toString("hex")}`;
         return text({ status: statusPlan[0], flow_id: order.flowId, payment_request_id: order.paymentRequestId });
       }
@@ -314,8 +320,8 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
             token: coin,
             token_address: token,
             payer_address: order.payer ?? "",
-            to_pay_address: order.payTo,
-            tx_signature: broadcast ? order.txHash : "",
+            to_pay_address: hidePaymentFields ? "" : order.payTo,
+            tx_signature: broadcast && !hidePaymentFields ? order.txHash : "",
             gas_fee_advanced: true,
           },
         });
@@ -368,6 +374,13 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
     }
     const id = message.id;
     if (message.method === "initialize") {
+      // "initialize" can carry an http-before fault too (joining fails).
+      const joinFault = faults.get("initialize");
+      faults.delete("initialize");
+      if (joinFault?.kind === "http-before") {
+        reply(res, joinFault.status, { error: "fault" });
+        return;
+      }
       const sessionId = randomUUID();
       sessions.add(sessionId);
       const result = { protocolVersion: message.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake-hsp", version: "0.0.0" } };
@@ -417,6 +430,10 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
       reply(res, 200, { jsonrpc: "2.0", id, result: gatewayError(fault.code, fault.message) });
       return;
     }
+    if (fault?.kind === "tool-text") {
+      reply(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: fault.text }], isError: true } });
+      return;
+    }
     const result = await runTool(name, args);
     if (fault?.kind === "http-after") {
       reply(res, fault.status, { error: "fault" });
@@ -445,6 +462,9 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
     },
     setAttribution(value: boolean | undefined) {
       attribution = value;
+    },
+    setHidePaymentFields(value: boolean) {
+      hidePaymentFields = value;
     },
     /** Forgets every session, as a restarted server would. */
     dropSessions() {

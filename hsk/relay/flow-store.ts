@@ -107,6 +107,8 @@ export type FlowStore = {
   /** Takes these payment reference keys for this flow. If another flow holds any of them, takes none. */
   claimRegisterKeys(flowId: string, keys: readonly string[]): { ok: true } | { ok: false; key: string; heldBy: string };
   registerKeyHolder(key: string): string | null;
+  /** Drops these flows in one write. A flow that holds a register key is kept. Returns how many were dropped. */
+  remove(flowIds: readonly string[]): number;
 };
 
 export function registerKeysFor(input: { flowId: string; paymentRequestId: string; paymentTx: string | null }): string[] {
@@ -206,6 +208,23 @@ export function openFlowStore(dir: string): FlowStore {
     },
     registerKeyHolder(key) {
       return registerKeys.get(key) ?? null;
+    },
+    remove(flowIds) {
+      const holders = new Set(registerKeys.values());
+      const dropped = new Map<string, FlowRecord>();
+      for (const id of flowIds) {
+        const record = flows.get(id);
+        if (record && !holders.has(id)) dropped.set(id, record);
+      }
+      if (dropped.size === 0) return 0;
+      for (const id of dropped.keys()) flows.delete(id);
+      try {
+        save();
+      } catch (error) {
+        for (const [id, record] of dropped) flows.set(id, record);
+        throw error;
+      }
+      return dropped.size;
     },
   };
 }

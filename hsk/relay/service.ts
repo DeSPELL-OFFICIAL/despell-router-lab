@@ -24,7 +24,8 @@
   - An expired quote (or HSP's 30043) needs a new prepare and a new signature;
     an old signature is never sent.
   - An uncertain submit is not repeated: the same payment is queried instead,
-    and no new order is opened.
+    and no new order is opened. It is prepared again only once its signed
+    authorization can never land (authorizationDead).
   - Prepare, finalize, submit and query run one at a time per flow. Submit
     writes `submitting` to disk before calling HSP and takes no prepare after
     that. After waiting on HSP, the latest record on disk is read again and
@@ -39,7 +40,7 @@ import { getAddress, isAddress, isAddressEqual, isHex, recoverTypedDataAddress, 
 import { orderIdForFlow, isFlowId } from "../src/hsp.ts";
 import { PROMISE_DOMAIN, PROMISE_PRIMARY_TYPE, PROMISE_TYPES, promiseHash, promiseToJson, promiseTypedData } from "../src/promise.ts";
 import type { FlowRecord, FlowStage, FlowStore } from "./flow-store.ts";
-import { HspRpcError, HspToolError, HspTransportError, type HspMcp, type McpTool } from "./mcp-client.ts";
+import { HspRpcError, HspToolError, HspTransportError, markNotSent, sentNothing, type HspMcp, type McpTool } from "./mcp-client.ts";
 import {
   HSP_QUOTE_EXPIRED_CODE,
   HSP_TOOL_NAMES,
@@ -81,6 +82,10 @@ export type RelayServiceDeps = {
 };
 
 const TOOL_CACHE_MS = 10 * 60_000;
+/** Flows never submitted are dropped from the ledger this long after they were opened (their promise has lapsed). */
+export const UNSUBMITTED_KEEP_MS = 24 * 60 * 60_000;
+const PRUNE_EVERY_MS = 60 * 60_000;
+const UNSUBMITTED_STAGES: ReadonlySet<FlowStage> = new Set<FlowStage>(["created", "prepared", "quote-expired", "finalized"]);
 const POLL_BATCH = 10;
 
 function fail(status: number, error: string, message: string, extra: Record<string, unknown> = {}): ServiceResult {
@@ -227,12 +232,14 @@ function confirmedMatches(confirmed: Confirmed | null, flow: FlowRecord): boolea
 }
 
 /**
-  Submit errors where HSP certainly refused before acting: stopped by the relay before sending (tool not listed, or
-  the arguments do not fit the live schema), JSON-RPC -32602 (arguments) or -32601 (no such method), and requests
-  that never left (paused, 403). Anything else (another JSON-RPC error, a tool error, a timeout, a dropped
-  connection, 429, 5xx) may have been received, so the submit stays "attempted" and the same payment is queried.
+  Submit errors where HSP certainly did not act: stopped by the relay before sending (tool not listed, or the
+  arguments do not fit the live schema), a tool call that never left (listing the tools or joining HSP failed
+  first, or calls were paused), JSON-RPC -32602 (arguments) or -32601 (no such method), and 403. Anything else
+  (another JSON-RPC error, a tool error, a timeout, a dropped connection, 429, 5xx on the call itself) may have been
+  received, so the submit stays "attempted" and the same payment is queried.
 */
 function refusedBeforeExecution(error: unknown): boolean {
+  if (sentNothing(error)) return true;
   if (error instanceof HspToolError) return error.local;
   if (error instanceof HspRpcError) return error.code === -32602 || error.code === -32601;
   if (error instanceof HspTransportError) return error.kind === "blocked" || error.kind === "forbidden";
@@ -242,12 +249,41 @@ function refusedBeforeExecution(error: unknown): boolean {
 /** Stages from the start of a submit on: no new prepare, finalize or submit; only queries. */
 const SUBMIT_STAGES: ReadonlySet<FlowStage> = new Set<FlowStage>(["submitting", "submitted", "submit-uncertain"]);
 
+/** Waited past the signed `validBefore`: clock differences, and a block just mined. */
+export const AUTHORIZATION_EXPIRY_MARGIN_SEC = 60n;
+
+/** The signed EIP-3009 authorization of a flow (who, nonce, when it stops being usable), or null if it cannot be read. */
+function signedAuthorization(flow: FlowRecord): { from: Address; nonce: Hex; deadline: bigint } | null {
+  const data = readTypedData(flow.prepared?.eip712);
+  const validBefore = data ? bigintOf(data.message.validBefore) : null;
+  const from = data?.message.from;
+  const nonce = data?.message.nonce;
+  if (validBefore === null || typeof from !== "string" || !isAddress(from, { strict: false })) return null;
+  if (typeof nonce !== "string" || !isHex(nonce, { strict: true }) || size(nonce) !== 32) return null;
+  return { from: getAddress(from), nonce, deadline: validBefore + AUTHORIZATION_EXPIRY_MARGIN_SEC };
+}
+
+/**
+  Is a submitted payment still worth asking HSP about? Until a stop state, yes. At payment-safe or payment-finalized,
+  until the register can be pinned: HSP may report the stop state before it fills `tx_signature` and
+  `to_pay_address`, or before attribution turns true, and nothing else would ever look again. payment-failed, or a
+  register already pinned (or refused), ends the asking.
+*/
+export function wantsQuery(flow: FlowRecord): boolean {
+  if (!SUBMIT_STAGES.has(flow.stage)) return false;
+  const payment = flow.payment;
+  if (!payment || !isStopPhase(payment.phase)) return true;
+  if (payment.phase === "failed" || flow.register !== null) return false;
+  return !payment.txHash || !payment.payTo || payment.attributionVerified !== true;
+}
+
 export function createRelayService(deps: RelayServiceDeps) {
   const clock = deps.clock ?? Date.now;
   const log = deps.log ?? (() => {});
   let toolCache: { tools: McpTool[]; at: number } | null = null;
   let registerLock: Promise<unknown> = Promise.resolve();
   let polling = false;
+  let lastPrune = 0;
   const pendingLogged = new Set<string>();
   const notReadyLogged = new Map<string, string>();
   const flowQueues = new Map<string, Promise<unknown>>();
@@ -292,7 +328,14 @@ export function createRelayService(deps: RelayServiceDeps) {
 
   /** Calls a tool by its live listing and schema. A tool not listed, or arguments that do not fit, are not sent. */
   async function call(name: (typeof HSP_TOOL_NAMES)[number], args: Record<string, unknown>): Promise<unknown> {
-    const list = await tools();
+    let list: McpTool[];
+    try {
+      list = await tools();
+    } catch (error) {
+      // Listing failed: the tool call itself never left.
+      markNotSent(error);
+      throw error;
+    }
     const tool = list.find((t) => t.name === name);
     if (!tool) throw new HspToolError(name, `HSP does not list the ${name} tool`, null, null, true);
     const fitted = fitArgsToSchema(tool, args);
@@ -349,7 +392,7 @@ export function createRelayService(deps: RelayServiceDeps) {
         : null,
       pending_confirmation: pending,
       pending_label: pending ? PENDING_LABEL : null,
-      polling_stopped: SUBMIT_STAGES.has(flow.stage) && !(flow.payment && isStopPhase(flow.payment.phase)) && autoQueryIntervalMs(flow.submittedAt, now) === null,
+      polling_stopped: wantsQuery(flow) && autoQueryIntervalMs(flow.submittedAt, now) === null,
       register: flow.register
         ? {
             state: flow.register.state,
@@ -422,24 +465,44 @@ export function createRelayService(deps: RelayServiceDeps) {
       : { payment_request_id: flow.paymentRequestId, expected_merchant_name: flow.merchantName };
   }
 
-  /**
-    One `query_payment` (inside the flow lock). Not called before a submit, in a stop state, or within 15 seconds of
-    the last query. A manual refresh looks again at a payment-safe or payment-finalized payment whose attribution is
-    not true yet; the register still waits for attribution true.
-  */
-  async function queryOnce(flowId: string, { manual = false } = {}): Promise<ServiceResult> {
+  /** One `query_payment` (inside the flow lock), when the payment still needs one and not within 15 seconds of the last. */
+  async function queryOnce(flowId: string): Promise<ServiceResult> {
     const flow = deps.store.get(flowId);
     if (!flow) return fail(404, "flow_not_found", "no such flow on this relay");
-    const stopped = flow.payment !== null && isStopPhase(flow.payment.phase);
-    const recheck = manual && flow.payment !== null && (flow.payment.phase === "safe" || flow.payment.phase === "finalized") && flow.payment.attributionVerified !== true;
-    if (!SUBMIT_STAGES.has(flow.stage) || (stopped && !recheck)) return ok(200, { flow: summary(flow) });
+    if (!wantsQuery(flow)) return ok(200, { flow: summary(flow) });
     if (flow.payment && clock() - flow.payment.lastQueryAt < QUERY_INTERVAL_MS) return ok(200, { flow: summary(flow) });
     return queryAndStore(flow);
   }
 
+  /** Is the signed authorization past its deadline on the relay's own clock? Asked before anything is read. */
+  function authorizationLapsed(flow: FlowRecord): boolean {
+    const signed = signedAuthorization(flow);
+    return signed !== null && BigInt(Math.floor(clock() / 1000)) > signed.deadline;
+  }
+
+  /**
+    Can the signed authorization never land any more? That is what makes a new prepare safe (the payer cannot be
+    charged twice): the relay's clock and the settlement chain's latest block are both past `validBefore` plus a
+    minute, and at that block the token says the authorization was neither used nor cancelled. The chain, the escrow's
+    token and its registrar must still be this flow's. Anything that cannot be read counts as no.
+  */
+  async function authorizationDead(flow: FlowRecord): Promise<boolean> {
+    const signed = signedAuthorization(flow);
+    if (!signed || !deps.chain || !authorizationLapsed(flow)) return false;
+    const token = flow.tokenAddress as Address;
+    try {
+      if (await registrarReadiness(deps.chain, { chainId: flow.chainId, token, registrar: deps.registrarAddress })) return false;
+      const state = await deps.chain.authorization(token, signed.from, signed.nonce);
+      return state.used === false && state.blockTimestamp > signed.deadline;
+    } catch {
+      return false;
+    }
+  }
+
   /**
     Calls `query_payment` and writes the result over the latest record (only inside the flow lock). An uncertain
-    submit becomes `submitted` once the query shows anything but payment-required.
+    submit becomes `submitted` once the query shows anything but payment-required. If HSP still says payment-required
+    and the signed authorization can never land any more, it becomes `quote-expired`: a new prepare and signature.
   */
   async function queryAndStore(flow: FlowRecord): Promise<ServiceResult> {
     const flowId = flow.flowId;
@@ -455,12 +518,16 @@ export function createRelayService(deps: RelayServiceDeps) {
     const queried = readQueriedPayment(raw);
     if (queried.flowId && queried.flowId !== flow.flowId) return fail(502, "query_flow_mismatch", "query_payment answered for another flow", { flow: summary(flow) });
     const now = clock();
+    const isUncertain = (record: FlowRecord) => record.stage === "submit-uncertain" || record.stage === "submitting";
+    const dead = isUncertain(flow) && queried.status === "payment-required" ? await authorizationDead(flow) : false;
     const next = update(flowId, (latest) => {
-      const uncertain = latest.stage === "submit-uncertain" || latest.stage === "submitting";
-      const stage: FlowStage = uncertain && queried.status && queried.status !== "payment-required" ? "submitted" : latest.stage;
+      const uncertain = isUncertain(latest);
+      const lost = uncertain && dead;
+      const stage: FlowStage = lost ? "quote-expired" : uncertain && queried.status && queried.status !== "payment-required" ? "submitted" : latest.stage;
       return {
         ...latest,
         stage,
+        ...(lost ? { finalized: null, submittedAt: null } : {}),
         payment: {
           status: queried.status,
           phase: queried.phase,
@@ -474,6 +541,7 @@ export function createRelayService(deps: RelayServiceDeps) {
         },
       };
     });
+    if (next.stage === "quote-expired") log({ event: "submit_never_landed", flow_id: flowId });
     if (flow.payment?.status !== queried.status) log({ event: "payment_status", flow_id: flowId, status: queried.status, attribution_verified: queried.attributionVerified });
     return ok(200, { flow: summary(next) });
   }
@@ -483,8 +551,8 @@ export function createRelayService(deps: RelayServiceDeps) {
     query. An HTTP caller (`background`) is answered without waiting for the register, which may wait minutes for its
     receipt: the app asks again every few seconds and would time out first.
   */
-  async function refresh(flowId: string, { manual = false, background = false } = {}): Promise<ServiceResult> {
-    const result = await withFlowLock(flowId, () => queryOnce(flowId, { manual }));
+  async function refresh(flowId: string, { background = false } = {}): Promise<ServiceResult> {
+    const result = await withFlowLock(flowId, () => queryOnce(flowId));
     if (result.status !== 200) return result;
     const latest = deps.store.get(flowId);
     if (!latest) return result;
@@ -613,12 +681,17 @@ export function createRelayService(deps: RelayServiceDeps) {
     async preparePayment(flowId: string, body: unknown): Promise<ServiceResult> {
       const payerRaw = asRecord(body)?.payer;
       return withFlowLock(flowId, async () => {
-        const flow = deps.store.get(flowId);
+        let flow = deps.store.get(flowId);
         if (!flow) return fail(404, "flow_not_found", "no such flow on this relay");
         const canPrepare = (record: FlowRecord) =>
           record.stage === "created" || record.stage === "prepared" || record.stage === "quote-expired" || (record.stage === "finalized" && quoteExpired(record));
         if (SUBMIT_STAGES.has(flow.stage)) {
-          return fail(409, "already_submitted", "this payment is being submitted or was submitted; it cannot be prepared again", { flow: summary(flow) });
+          // Only an uncertain submit whose authorization has lapsed is looked at again; queryAndStore decides.
+          if (flow.stage !== "submitted" && authorizationLapsed(flow)) await queryAndStore(flow);
+          flow = deps.store.get(flowId) ?? flow;
+          if (SUBMIT_STAGES.has(flow.stage)) {
+            return fail(409, "already_submitted", "this payment is being submitted or was submitted; it cannot be prepared again", { flow: summary(flow) });
+          }
         }
         if (!canPrepare(flow)) return fail(409, "wrong_stage", `cannot prepare a payment in stage ${flow.stage}`, { flow: summary(flow) });
         if (flow.protocol !== "eip3009") return fail(409, "protocol_not_supported", "the relay signs eip3009 only");
@@ -781,7 +854,8 @@ export function createRelayService(deps: RelayServiceDeps) {
           answer = await call("submit_payment", { payment_mandate_json: flow.finalized.paymentMandateJson });
         } catch (error) {
           // An expired quote needs a new prepare. Only a certain refusal before execution goes back to finalized.
-          if (error instanceof HspToolError && error.gatewayCode === HSP_QUOTE_EXPIRED_CODE) return markQuoteExpired(flowId);
+          // Only HSP's code field counts here: a 30043 that merely appears in error text could hide a received submit.
+          if (error instanceof HspToolError && error.codeInField && error.gatewayCode === HSP_QUOTE_EXPIRED_CODE) return markQuoteExpired(flowId);
           if (refusedBeforeExecution(error)) {
             update(flowId, (latest) => ({ ...latest, stage: "finalized", submittedAt: null }));
             return hspFailure(error);
@@ -809,7 +883,7 @@ export function createRelayService(deps: RelayServiceDeps) {
     async getFlow(flowId: string, { refresh: doRefresh = false } = {}): Promise<ServiceResult> {
       const flow = deps.store.get(flowId);
       if (!flow) return fail(404, "flow_not_found", "no such flow on this relay");
-      if (doRefresh) return refresh(flowId, { manual: true, background: true });
+      if (doRefresh) return refresh(flowId, { background: true });
       return ok(200, { flow: summary(flow) });
     },
 
@@ -837,11 +911,17 @@ export function createRelayService(deps: RelayServiceDeps) {
       polling = true;
       try {
         const now = clock();
+        // Hourly: drop flows that were never submitted and are over a day old. Submitted ones and register keys stay.
+        if (now - lastPrune >= PRUNE_EVERY_MS) {
+          lastPrune = now;
+          const stale = deps.store.list().filter((f) => UNSUBMITTED_STAGES.has(f.stage) && f.register === null && now - f.createdAt > UNSUBMITTED_KEEP_MS);
+          const dropped = stale.length > 0 ? deps.store.remove(stale.map((f) => f.flowId)) : 0;
+          if (dropped > 0) log({ event: "ledger_pruned", dropped });
+        }
         const due = deps.store
           .list()
           .filter((flow) => {
-            if (!SUBMIT_STAGES.has(flow.stage)) return false;
-            if (flow.payment && isStopPhase(flow.payment.phase)) return false;
+            if (!wantsQuery(flow)) return false;
             const interval = autoQueryIntervalMs(flow.submittedAt, now);
             if (interval === null) return false;
             return !flow.payment || now - flow.payment.lastQueryAt >= interval;

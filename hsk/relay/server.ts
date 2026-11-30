@@ -5,18 +5,20 @@
   server over HTTPS through a tunnel, with `Authorization: Bearer <shared
   secret>`. The server binds to 127.0.0.1 only.
 
-    node hsk/relay/server.ts           the server (exit 2 on missing or bad settings)
+    node hsk/relay/server.ts           the server (exit 2 on missing or bad settings or an unreadable ledger,
+                                       3 when another relay is using the ledger folder)
     node hsk/relay/server.ts --probe   joins HSP once, prints the eight tools, their input
                                        schemas and get_chain_config, and ends (no secrets needed)
 
   Deployment, the HTTP API and what the relay holds to: hsk/relay/README.md.
 */
 
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import { privateKeyToAccount } from "viem/accounts";
 import { createMinuteLimiter } from "./auth.ts";
-import { RELAY_ENV, readRelayConfig } from "./config.ts";
+import { READ_RATE_FACTOR, RELAY_ENV, readRelayConfig } from "./config.ts";
 import { openFlowStore, type FlowStore } from "./flow-store.ts";
+import { acquireLedgerLock, type LedgerLock } from "./ledger-lock.ts";
 import { missingHspTools, readChainConfig } from "./hsp-tools.ts";
 import { createRelayHandler } from "./http.ts";
 import { HSP_QA_MCP_URL, HspTransportError, createHspMcpClient } from "./mcp-client.ts";
@@ -53,6 +55,30 @@ async function probe(): Promise<void> {
   }
 }
 
+/**
+  Stops the relay once: no new work, the server closes, HSP's session is ended, then the process exits (5 seconds at
+  most). A signal may come at any moment, also before the server listens or the timer exists, so everything it needs
+  is optional, and a signal during start-up is remembered and acted on as soon as there is something to stop.
+*/
+function createStopper(parts: { server: Server; hsp: { close(): Promise<void> } }) {
+  let stopping = false;
+  return {
+    timer: undefined as NodeJS.Timeout | undefined,
+    requested: undefined as string | undefined,
+    run(signal: string): void {
+      if (stopping) return;
+      stopping = true;
+      this.requested = signal;
+      log({ event: "stopping", signal });
+      if (this.timer) clearInterval(this.timer);
+      const finish = () => void parts.hsp.close().finally(() => process.exit(0));
+      if (parts.server.listening) parts.server.close(finish);
+      else finish();
+      setTimeout(() => process.exit(0), 5_000).unref();
+    },
+  };
+}
+
 async function main(): Promise<void> {
   const read = readRelayConfig(process.env);
   if (!read.ok) {
@@ -63,6 +89,20 @@ async function main(): Promise<void> {
   const config = read.config;
   const router = privateKeyToAccount(config.routerKey);
   const registrar = privateKeyToAccount(config.registrarKey);
+  // Before the ledger is read: whoever holds the folder is the only one to read and write it.
+  let lock: LedgerLock | null;
+  try {
+    lock = acquireLedgerLock(config.dataDir);
+  } catch (error) {
+    console.error(`ledger: cannot lock the folder: ${safeErrorText(error, 300)}`);
+    process.exit(2);
+  }
+  if (!lock) {
+    console.error("ledger: another relay is using the ledger folder; one relay per folder.");
+    process.exit(3);
+  }
+  const held = lock;
+  process.on("exit", () => held.release());
   let store: FlowStore;
   try {
     store = openFlowStore(config.dataDir);
@@ -79,6 +119,7 @@ async function main(): Promise<void> {
     service,
     secret: config.relaySecret,
     limiter: createMinuteLimiter(config.ratePerMinute),
+    readLimiter: createMinuteLimiter(config.ratePerMinute * READ_RATE_FACTOR),
     log,
     health: () => ({
       started_at: startedAt,
@@ -100,6 +141,9 @@ async function main(): Promise<void> {
   });
   server.requestTimeout = 60_000;
   server.headersTimeout = 15_000;
+  const stopper = createStopper({ server, hsp });
+  process.on("SIGTERM", () => stopper.run("SIGTERM"));
+  process.on("SIGINT", () => stopper.run("SIGINT"));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(config.port, config.host, resolve);
@@ -116,6 +160,18 @@ async function main(): Promise<void> {
     rate_per_minute: config.ratePerMinute,
   });
 
+  // Ready to stop from here on: a signal at any moment, also right after the line above, is a clean stop (handlers are
+  // in place before anything that takes time, and before the log line says the relay listens).
+  const timer = setInterval(() => {
+    service.pollDue().catch((error: unknown) => log({ event: "poll_error", message: safeErrorText(error, 300) }));
+  }, POLL_EVERY_MS);
+  stopper.timer = timer;
+  // Told to stop while starting up: the process is already on its way out.
+  if (stopper.requested) {
+    clearInterval(timer);
+    return;
+  }
+
   // Joins HSP once at start. If blocked (before HSP allows this IP), it only logs; nothing is retried in a loop.
   const tools = await service.listTools();
   if (!tools.body.ok) log({ event: "hsp_unavailable_at_start", error: tools.body.error, message: tools.body.message });
@@ -127,24 +183,6 @@ async function main(): Promise<void> {
       log({ event: "escrow_check", ok: false, problem: safeErrorText(error, 300) });
     }
   }
-
-  const timer = setInterval(() => {
-    service.pollDue().catch((error: unknown) => log({ event: "poll_error", message: safeErrorText(error, 300) }));
-  }, POLL_EVERY_MS);
-
-  let stopping = false;
-  const stop = (signal: string) => {
-    if (stopping) return;
-    stopping = true;
-    log({ event: "stopping", signal });
-    clearInterval(timer);
-    server.close(() => {
-      void hsp.close().finally(() => process.exit(0));
-    });
-    setTimeout(() => process.exit(0), 5_000).unref();
-  };
-  process.on("SIGTERM", () => stop("SIGTERM"));
-  process.on("SIGINT", () => stop("SIGINT"));
 }
 
 if (process.argv.includes("--probe")) await probe();

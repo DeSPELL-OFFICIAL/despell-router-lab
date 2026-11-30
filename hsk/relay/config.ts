@@ -10,6 +10,7 @@
 */
 
 import { getAddress, isAddress, type Address, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { RELAY_SECRET_MIN_LENGTH } from "./auth.ts";
 import { HSP_QA_MCP_URL } from "./mcp-client.ts";
 
@@ -28,7 +29,10 @@ export const RELAY_ENV = {
 } as const;
 
 export const DEFAULT_RELAY_PORT = 3103;
-export const DEFAULT_RATE_PER_MINUTE = 120;
+/** Calls that reach HSP or the chain (orders, payment steps, tools). Status reads get READ_RATE_FACTOR times as many. */
+export const DEFAULT_RATE_PER_MINUTE = 60;
+/** The app's payment card reads the status every 3 seconds (20 a minute per paying person). */
+export const READ_RATE_FACTOR = 10;
 
 export type RelayConfig = {
   relaySecret: string;
@@ -45,6 +49,16 @@ export type RelayConfig = {
 };
 
 const HEX_32_BYTES = /^0x[0-9a-fA-F]{64}$/u;
+
+/** Whether a 32-byte hex value is a usable secp256k1 key (not zero, below the curve order). The error is never shown. */
+function usableKey(key: string): boolean {
+  try {
+    privateKeyToAccount(key as Hex);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function value(env: Record<string, string | undefined>, name: string): string | null {
   const v = env[name];
@@ -66,10 +80,12 @@ export function readRelayConfig(env: Record<string, string | undefined>): { ok: 
   const routerKey = value(env, RELAY_ENV.routerKey);
   if (!routerKey) problems.push(`${RELAY_ENV.routerKey} is not set`);
   else if (!HEX_32_BYTES.test(routerKey)) problems.push(`${RELAY_ENV.routerKey} must be 0x and 64 hex characters`);
+  else if (!usableKey(routerKey)) problems.push(`${RELAY_ENV.routerKey} is not a valid secp256k1 private key`);
 
   const registrarKey = value(env, RELAY_ENV.registrarKey);
   if (!registrarKey) problems.push(`${RELAY_ENV.registrarKey} is not set`);
   else if (!HEX_32_BYTES.test(registrarKey)) problems.push(`${RELAY_ENV.registrarKey} must be 0x and 64 hex characters`);
+  else if (!usableKey(registrarKey)) problems.push(`${RELAY_ENV.registrarKey} is not a valid secp256k1 private key`);
 
   if (routerKey && registrarKey && routerKey.toLowerCase() === registrarKey.toLowerCase()) {
     problems.push(`${RELAY_ENV.registrarKey} must differ from ${RELAY_ENV.routerKey} (the registrar is not the seller's payout key)`);

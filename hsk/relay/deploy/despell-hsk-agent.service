@@ -19,7 +19,8 @@ EnvironmentFile=/etc/despell-hsk-agent/agent.env
 ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning hsk/relay/server.ts
 Restart=on-failure
 RestartSec=5
-# Exit code 2 is a settings problem (a missing secret): starting again would fail the same way.
+# Exit code 2 is a settings or ledger problem: starting again would fail the same way. Exit code 3 is another relay on
+# the same ledger folder (one started by hand, say): it is tried again every 5 seconds, 10 times in 5 minutes at most.
 RestartPreventExitStatus=2
 # The ledger (one register per HSP payment) lives here and survives restarts and reboots. The relay reads it
 # through STATE_DIRECTORY.

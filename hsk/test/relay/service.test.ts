@@ -187,16 +187,15 @@ test("register: only with attribution true; a refresh looks again; a payment ref
     assert.equal((await call(h.url, "POST", `/v1/orders/${flowId}/submit`, { confirmed })).status, 202);
     await poll(h);
     let flow = h.store.get(flowId)!;
-    assert.equal(flow.payment?.status, "payment-safe");
+    assert.ok(["payment-safe", "payment-finalized"].includes(flow.payment?.status ?? ""), "a stop state");
     assert.equal(flow.payment?.attributionVerified, false);
     assert.equal(flow.register, null);
     assert.equal(h.chain.sent.length, 0);
     assert.equal((await call(h.url, "POST", `/v1/orders/${flowId}/register`)).body.error, "payment_not_safe");
 
-    // Attribution comes through: the stop state stays, a manual refresh queries again and registers.
+    // Attribution comes through: the app's refresh (or the timer) queries again and registers.
     h.fake.setAttribution(true);
-    await poll(h, 2);
-    assert.equal(h.chain.sent.length, 0, "the timer does not query a stopped payment");
+    h.advance(16_000);
     const refreshed = await call(h.url, "GET", `/v1/orders/${flowId}?refresh=1`);
     assert.equal(refreshed.body.flow.payment.attribution_verified, true);
     await h.service.pollDue(); // waits for the register the refresh started
@@ -303,6 +302,118 @@ test("the app's status refresh is answered while the register waits for its rece
     await h.service.pollDue();
     assert.equal((await call(h.url, "GET", `/v1/orders/${flowId}`)).body.flow.register.state, "confirmed");
     assert.equal(h.chain.sent.length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("review note 1: a payment-safe answer without tx or pay-to yet is queried again until the register can be pinned", async () => {
+  const h = await startHarness({ fake: { statusPlan: ["payment-safe"] } });
+  try {
+    const payer = funded(h);
+    const { flowId, confirmed } = await toFinalized(h, payer);
+    h.fake.setHidePaymentFields(true);
+    assert.equal((await call(h.url, "POST", `/v1/orders/${flowId}/submit`, { confirmed })).status, 202);
+    await poll(h, 3);
+    const queried = h.fake.stats().toolCalls.query_payment ?? 0;
+    assert.equal(h.store.get(flowId)?.payment?.status, "payment-safe");
+    assert.equal(h.store.get(flowId)?.register, null);
+    await poll(h, 3);
+    assert.ok((h.fake.stats().toolCalls.query_payment ?? 0) > queried, "the timer keeps asking while tx and pay-to are empty");
+    assert.equal((await call(h.url, "GET", `/v1/orders/${flowId}`)).body.flow.polling_stopped, false);
+    // HSP fills them in: the next query registers.
+    h.fake.setHidePaymentFields(false);
+    await poll(h, 2);
+    assert.equal(h.store.get(flowId)?.register?.state, "confirmed");
+    const after = h.fake.stats().toolCalls.query_payment ?? 0;
+    await poll(h, 3);
+    assert.equal(h.fake.stats().toolCalls.query_payment ?? 0, after, "once pinned, a stop state is not asked again");
+  } finally {
+    await h.close();
+  }
+});
+
+test("review note 1: attribution that turns true later is picked up by the timer, with no one refreshing", async () => {
+  const h = await startHarness({ fake: { attribution: false, statusPlan: ["payment-safe"] } });
+  try {
+    const payer = funded(h);
+    const { flowId, confirmed } = await toFinalized(h, payer);
+    assert.equal((await call(h.url, "POST", `/v1/orders/${flowId}/submit`, { confirmed })).status, 202);
+    await poll(h, 3);
+    assert.equal(h.store.get(flowId)?.payment?.attributionVerified, false);
+    assert.equal(h.store.get(flowId)?.register, null);
+    h.fake.setAttribution(true);
+    await poll(h, 2);
+    assert.equal(h.store.get(flowId)?.register?.state, "confirmed");
+    assert.equal(h.chain.sent.length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("review note 2: a submit that certainly never left goes back to finalized, also after a restart", async () => {
+  const h = await startHarness();
+  try {
+    const payer = funded(h);
+    // The session expired and joining again fails: tools/call was answered 404 (not run), then initialize failed.
+    const first = await toFinalized(h, payer);
+    h.fake.dropSessions();
+    h.fake.fault("initialize", { kind: "http-before", status: 500 });
+    const refused = await call(h.url, "POST", `/v1/orders/${first.flowId}/submit`, { confirmed: first.confirmed });
+    assert.notEqual(refused.status, 202, JSON.stringify(refused.body));
+    assert.equal(h.store.get(first.flowId)?.stage, "finalized");
+    assert.equal(h.fake.stats().toolCalls.submit_payment ?? 0, 0);
+    assert.equal((await call(h.url, "POST", `/v1/orders/${first.flowId}/submit`, { confirmed: first.confirmed })).status, 202, "the same submit goes once HSP answers");
+
+    // After a restart the tool list is not cached: listing fails before any tools/call.
+    const second = await toFinalized(h, payer);
+    const again = h.restart();
+    h.fake.dropSessions();
+    h.fake.fault("initialize", { kind: "http-before", status: 500 });
+    const afterRestart = await again.submitPayment(second.flowId, { confirmed: second.confirmed });
+    assert.notEqual(afterRestart.status, 202, JSON.stringify(afterRestart.body));
+    assert.equal(h.store.get(second.flowId)?.stage, "finalized");
+    assert.equal(h.fake.stats().toolCalls.submit_payment, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("review note 5: a submit error counts as an expired quote only from HSP's code field, not from its text", async () => {
+  const h = await startHarness();
+  try {
+    const payer = funded(h);
+    const { flowId, confirmed } = await toFinalized(h, payer);
+    h.fake.fault("submit_payment", { kind: "tool-text", text: "gateway busy, see ticket 30043" });
+    const answer = await call(h.url, "POST", `/v1/orders/${flowId}/submit`, { confirmed });
+    assert.equal(answer.status, 202, JSON.stringify(answer.body));
+    assert.equal(h.store.get(flowId)?.stage, "submit-uncertain", "HSP may have taken it: queried, never prepared again");
+    const coded = await toFinalized(h, payer);
+    h.fake.fault("submit_payment", { kind: "gateway", code: 30043, message: "quote expired" });
+    assert.equal((await call(h.url, "POST", `/v1/orders/${coded.flowId}/submit`, { confirmed: coded.confirmed })).body.error, "quote_expired");
+  } finally {
+    await h.close();
+  }
+});
+
+test("review note 3: flows never submitted are dropped from the ledger after a day; submitted ones stay", async () => {
+  const h = await startHarness();
+  try {
+    const payer = funded(h);
+    const created = await openOrder(h);
+    const prepared = await openOrder(h);
+    await prepareAndSign(h, prepared, payer);
+    const paid = await toFinalized(h, payer);
+    assert.equal((await call(h.url, "POST", `/v1/orders/${paid.flowId}/submit`, { confirmed: paid.confirmed })).status, 202);
+    await poll(h, 1);
+    assert.ok(h.store.get(created) && h.store.get(prepared), "kept within the day");
+    h.advance(25 * 60 * 60_000);
+    await h.service.pollDue();
+    assert.equal(h.store.get(created), null);
+    assert.equal(h.store.get(prepared), null);
+    assert.ok(h.store.get(paid.flowId), "a submitted payment stays");
+    assert.equal((await call(h.url, "GET", `/v1/orders/${created}`)).body.error, "flow_not_found");
+    assert.equal(h.restart() !== null && h.store.list().length, 1);
   } finally {
     await h.close();
   }

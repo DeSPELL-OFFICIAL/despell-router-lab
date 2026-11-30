@@ -58,6 +58,9 @@ export const REGISTRAR_ESCROW_ABI = parseAbi([
   "error UnregisteredBalanceTooLow(uint256 available, uint256 amount)",
 ]);
 
+/** EIP-3009 tokens (Circle USDC): true once the authorization was used or cancelled. */
+export const EIP3009_ABI = parseAbi(["function authorizationState(address authorizer, bytes32 nonce) view returns (bool)"]);
+
 export const ERC20_ABI = parseAbi([
   "function balanceOf(address owner) view returns (uint256)",
   "function decimals() view returns (uint8)",
@@ -88,6 +91,8 @@ export type EscrowChain = {
   order(orderId: Hex, buyer: Address): Promise<{ status: number; seller: Address; amount: bigint; promiseHash: Hex }>;
   sendRegister(args: RegisterArgs): Promise<Hex>;
   waitRegister(txHash: Hex): Promise<{ status: "success" | "reverted"; blockNumber: bigint; registered: boolean }>;
+  /** The latest block's timestamp and, read at that same block, whether the EIP-3009 authorization was used or cancelled. */
+  authorization(token: Address, authorizer: Address, nonce: Hex): Promise<{ used: boolean; blockTimestamp: bigint }>;
 };
 
 /** A setting does not match (chain, token, registrar), or the payment is not visible yet. The ledger is left as it is. */
@@ -307,6 +312,12 @@ export function createViemEscrowChain(input: { rpcUrl: string; escrow: Address; 
     async order(orderId, buyer) {
       const order = await publicClient.readContract({ address: input.escrow, abi: REGISTRAR_ESCROW_ABI, functionName: "orders", args: [orderId, buyer] });
       return { status: order.status, seller: order.seller, amount: order.amount, promiseHash: order.promiseHash };
+    },
+    async authorization(token, authorizer, nonce) {
+      // Both at one block: nodes behind one RPC URL may be at different heights.
+      const block = await publicClient.getBlock({ blockTag: "latest" });
+      const used = await publicClient.readContract({ address: token, abi: EIP3009_ABI, functionName: "authorizationState", args: [authorizer, nonce], blockNumber: block.number });
+      return { used, blockTimestamp: block.timestamp };
     },
     async sendRegister(args) {
       const { chain, client } = await walletClient();

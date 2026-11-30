@@ -33,13 +33,26 @@ test("every route answers 401 without the shared secret, before routing and befo
 test("past the per-minute limit: 429 with Retry-After", async () => {
   const h = await startHarness({ ratePerMinute: 2 });
   try {
-    assert.equal((await call(h.url, "GET", "/v1/router")).status, 200);
-    assert.equal((await call(h.url, "GET", "/v1/router")).status, 200);
-    const limited = await call(h.url, "GET", "/v1/router");
+    assert.equal((await call(h.url, "GET", "/v1/tools")).status, 200);
+    assert.equal((await call(h.url, "GET", "/v1/tools")).status, 200);
+    const limited = await call(h.url, "GET", "/v1/tools");
     assert.equal(limited.status, 429);
     assert.ok(Number(limited.headers.get("retry-after")) >= 1);
     h.advance(61_000);
+    assert.equal((await call(h.url, "GET", "/v1/tools")).status, 200);
+  } finally {
+    await h.close();
+  }
+});
+
+test("review note 6: status reads have their own, larger limit, so the app's 3-second polling does not starve payments", async () => {
+  const h = await startHarness({ ratePerMinute: 2 });
+  try {
+    for (let i = 0; i < 6; i += 1) assert.notEqual((await call(h.url, "GET", "/v1/orders/no-such-flow")).status, 429, `read ${i}`);
     assert.equal((await call(h.url, "GET", "/v1/router")).status, 200);
+    assert.notEqual((await call(h.url, "POST", "/v1/orders", {})).status, 429);
+    assert.notEqual((await call(h.url, "POST", "/v1/orders", {})).status, 429);
+    assert.equal((await call(h.url, "POST", "/v1/orders", {})).status, 429, "calls that reach HSP keep the set limit");
   } finally {
     await h.close();
   }
@@ -132,4 +145,14 @@ test("settings: secrets required, keys distinct, loopback only, RPC and escrow t
   assert.equal(text.includes(router), false);
   assert.equal(text.includes("short"), false);
   assert.ok(!readRelayConfig({}).ok);
+
+  // Review note 4: zero and the curve order pass a hex check but are not keys. Refused by name, value never printed.
+  const order = (1n << 256n) - 0x14551231950b75fc4402da1732fc9bebfn;
+  for (const key of [`0x${"0".repeat(64)}`, `0x${order.toString(16)}`, `0x${(order + 5n).toString(16)}`]) {
+    const read = readRelayConfig({ ...base, HSK_ROUTER_PRIVATE_KEY: key });
+    assert.ok(!read.ok, key.slice(0, 6));
+    assert.match(read.problems.join(";"), /HSK_ROUTER_PRIVATE_KEY is not a valid/);
+    assert.equal(read.problems.join(";").includes(key.slice(2, 20)), false);
+    assert.equal(read.problems.join(";").includes(BigInt(key).toString()), false);
+  }
 });

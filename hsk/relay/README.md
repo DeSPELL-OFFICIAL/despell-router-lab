@@ -23,7 +23,8 @@ guide (<https://dorahacks.io/hackathon/hskchainseoul/agentic-payment-guide>).
 | `service.ts` | The payment flow and what it holds to (below) |
 | `http.ts`, `auth.ts` | Routes, bearer secret, per-minute limit, 64 KB body cap |
 | `mcp-client.ts`, `hsp-tools.ts` | MCP Streamable HTTP client; the eight tools, argument fitting to the live schema, the cart |
-| `payment-status.ts`, `registrar.ts`, `flow-store.ts` | HSP payment states, the escrow `register`, the ledger on disk |
+| `payment-status.ts`, `registrar.ts` | HSP payment states, the escrow `register` |
+| `flow-store.ts`, `ledger-lock.ts` | The ledger on disk; one relay per ledger folder |
 | `config.ts`, `deploy/relay.env.example` | Settings (environment only) and their names |
 | `deploy/despell-hsk-agent.service`, `deploy/set-env.sh` | systemd unit and the tool that sets one env value without printing it |
 | `fake-hsp.ts` | A fake HSP MCP server for tests and local runs. Never run on the server |
@@ -31,8 +32,9 @@ guide (<https://dorahacks.io/hackathon/hskchainseoul/agentic-payment-guide>).
 ## HTTP API
 
 Every request needs `Authorization: Bearer <shared secret>`. Missing or wrong: **401 before anything else, and HSP is
-not called** (an unknown path is 401 too). Authenticated requests past `HSK_RELAY_RATE_PER_MINUTE` (default 120; the app's payment card asks every 3 seconds) get 429
-with `Retry-After`. Bodies are JSON, at most 64 KB (413). Answers are `{ "ok": true, ... }` or
+not called** (an unknown path is 401 too). Authenticated calls that reach HSP or the chain past `HSK_RELAY_RATE_PER_MINUTE` a minute (default 60) get 429
+with `Retry-After`; status reads (`/v1/health`, `/v1/router`, `GET /v1/orders/…`) have ten times that, since the app's
+payment card reads every 3 seconds. Bodies are JSON, at most 64 KB (413). Answers are `{ "ok": true, ... }` or
 `{ "ok": false, "error": "<code>", "message": "<our sentence>", "hsp_message": { "untrusted_text": "..." } }`. HSP's own
 text (`hsp_message`, `payment.status_reason`) is cut to 200 characters and only ever carried as `untrusted_text`; the app
 shows it and never follows it.
@@ -94,13 +96,23 @@ The two sides must agree on these settings:
   HSP and takes no prepare or submit after that. After waiting on HSP, only the changed fields are written over the
   latest record on disk.
 - A submit error goes back to `finalized` only when HSP certainly did not act: stopped before sending (tool not
-  listed, arguments not fitting the live schema), JSON-RPC `-32602`/`-32601`, or a request that never left (paused,
-  403). Anything else (another JSON-RPC error, a tool error, a timeout, a dropped connection, 429, 5xx) may have been
-  received: the flow becomes `submit-uncertain`, is never submitted again, and the same payment is queried (it moves to
-  `submitted` once the query shows anything but `payment-required`). No new order is opened.
+  listed, arguments not fitting the live schema), a call that never left (joining HSP or listing its tools failed
+  first, or calls were paused), JSON-RPC `-32602`/`-32601`, or a 403. HSP's `30043` (expired quote) is read only from a
+  code field here, never from error text. Anything else (another JSON-RPC error, a tool error, a timeout, a dropped
+  connection, 429, 5xx) may have been received: the flow becomes `submit-uncertain`, the signed payment is never sent
+  again, and the same payment is queried (it moves to `submitted` once the query shows anything but
+  `payment-required`). No new order is opened.
+- **An uncertain submit opens again in one case: its signed authorization can never land.** All of these must hold, and
+  anything that cannot be read counts as no: HSP, asked now, still says `payment-required`; the relay's clock and the
+  settlement chain's latest block are both more than 60 seconds past the signed `validBefore`; at that same block the
+  token's `authorizationState(payer, nonce)` is false (neither used nor cancelled); the RPC's chain and the escrow's
+  `TOKEN()` and `REGISTRAR()` are still this flow's. Then the flow becomes `quote-expired`, and paying needs a new
+  prepare and a new signature. The timer does this, and so does `prepare` itself. The payer is never charged twice.
 - The submit answer's status and attribution are not trusted; only `query_payment` decides the register.
 - States: `payment-required`, `-submitted`, `-verified`, `-processing`, `-included`, `-timeout` keep querying;
-  `payment-safe`, `payment-finalized`, `payment-failed` stop; an unknown state is shown as it is and queried again.
+  `payment-failed` stops; `payment-safe` and `payment-finalized` stop once the register is pinned, and are queried on
+  while `tx_signature` or `to_pay_address` is empty or attribution is not true; an unknown state is shown as it is and
+  queried again.
   After 10 minutes the flow shows `pending_label`. Queries run every 15 seconds for 30 minutes after submitting, every
   minute to 2 hours, every 5 minutes to a day, then stop (`polling_stopped: true`; `?refresh=1` still works).
 - **`register` only at `payment-safe` or later with `attribution_verified` exactly true, once.** The payment
@@ -111,7 +123,13 @@ The two sides must agree on these settings:
   the contract opens only once; a reverted resend reads the chain again and counts an earlier landed send as
   confirmed. One register runs per flow at a time, and a status request (`?refresh=1`) is answered without waiting
   for its receipt. A ledger file that cannot be read stops the relay (exit 2) instead of starting empty.
-- Secrets come from the environment only and are never logged; error text keeps its first line with URLs blanked.
+- One relay per ledger folder: a second one exits with code 3 before reading the ledger. The lock rests on the operating
+  system's file locks (an exclusive SQLite transaction on `relay.lock.db`), so it ends with the process, however it
+  ends: there is no stale lock to remove. The folder must be on a local disk.
+- Flows never submitted are dropped from the ledger a day after they were opened. Submitted payments and the payment
+  keys of registered ones stay.
+- Secrets come from the environment only and are never logged; error text keeps its first line with URLs blanked. A
+  key that is not a usable secp256k1 key (zero, or at or above the curve order) stops the start (exit 2), by name.
 - HSP is not hammered: after a 403 nothing is sent for 5 minutes; after a failed connection or a timeout, or five 5xx
   or 429 answers in a row, for 30 seconds. Redirects are not followed; the 20-second limit covers the answer body too.
 
@@ -234,7 +252,10 @@ systemctl is-enabled despell-hsk-agent && systemctl status despell-hsk-agent --n
 ```
 
 The ledger is `/var/lib/despell-hsk-agent/flows.json` (systemd `StateDirectory`). It carries submitted payments across
-restarts and reboots and keeps a registered payment from registering again. **Never delete it.**
+restarts and reboots and keeps a registered payment from registering again. **Never delete it.** `relay.lock.db` beside
+it is only the lock, and SQLite may leave a small `relay.lock.db-journal` next to it after a kill (it is cleaned up by
+itself at the next start); neither holds anything and neither needs care. If the unit fails with exit code 3, another relay is running on the
+folder (`pgrep -fl relay/server.ts`): stop that one.
 
 ## Known limits
 
@@ -242,11 +263,14 @@ restarts and reboots and keeps a registered payment from registering again. **Ne
   `payment-safe` would then lock more than the escrow holds (settlement test network reorgs are rare). The register
   happens at `payment-safe`, as the flow requires.
 - permit2 tokens are not taken. If HSP QA offers only permit2, orders are 409 and a person decides.
-- An uncertain submit is never prepared again; the payment is queried until HSP reports it. A payment HSP never
-  received leaves that flow stuck. Reopening such a flow once its signed authorization can no longer land
-  (`validBefore` passed and `authorizationState` unused) is not built yet.
-- Run one relay per ledger folder (the systemd unit). A second relay started by hand on the same folder would keep its
-  own copy of the ledger; a folder lock is not built yet.
+- An uncertain submit stays closed until its signed `validBefore` passes (about the quote's 5 minutes), because until
+  then HSP might still send it. The app's payment card says to check again later.
+- Reopening a lost submit reads the settlement chain at its latest block (plus the minute's margin). A reorganization
+  deeper than that margin could undo the read; on the test networks HSP QA settles on this is rare. Reading at the `safe`
+  block would remove the doubt but would keep a lost payment waiting several minutes longer.
+- The payment transaction is bound to the flow by HSP's `tx_signature`, the single payer-to-escrow `Transfer` in it, and
+  the ledger's keys. Matching it to the signed authorization too (the token's `AuthorizationUsed(payer, nonce)` in the
+  same receipt) waits for the first real HSP payment, whose receipt shows how the gateway settles.
 - A payment that reaches no stop state within a day is no longer queried on its own (`polling_stopped`); a refresh
   still queries it.
 - Cloudflare bot protection or WAF rules may block the app's server-to-server calls; an exception for the relay host

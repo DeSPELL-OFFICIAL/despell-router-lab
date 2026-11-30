@@ -54,16 +54,31 @@ export class HspRpcError extends Error {
 export class HspToolError extends Error {
   readonly tool: string;
   readonly gatewayCode: string | null;
+  /** The code came from a code field of the result, not from a number found in its text. */
+  readonly codeInField: boolean;
   readonly payload: unknown;
   readonly local: boolean;
-  constructor(tool: string, message: string, gatewayCode: string | null, payload: unknown, local = false) {
+  constructor(tool: string, message: string, gatewayCode: string | null, payload: unknown, local = false, codeInField = false) {
     super(message);
     this.name = "HspToolError";
     this.tool = tool;
     this.gatewayCode = gatewayCode;
+    this.codeInField = codeInField;
     this.payload = payload;
     this.local = local;
   }
+}
+
+const notSent = new WeakSet<object>();
+
+/** Marks an error as thrown before the call it belongs to left this process (joining failed, paused, listing failed). */
+export function markNotSent(error: unknown): void {
+  if (typeof error === "object" && error !== null) notSent.add(error);
+}
+
+/** True when the call certainly never reached HSP's tool, so HSP did nothing with it. */
+export function sentNothing(error: unknown): boolean {
+  return typeof error === "object" && error !== null && notSent.has(error);
 }
 
 export type McpTool = { name: string; description?: string; inputSchema?: Record<string, unknown> };
@@ -140,10 +155,29 @@ async function readSseResponse(body: ReadableStream<Uint8Array>, id: number): Pr
   }
 }
 
+/** Reads a body of at most 2 MB, stopping as soon as it is larger (declared or counted). */
 async function readLimitedText(response: Response): Promise<string> {
-  const buffer = await response.arrayBuffer();
-  if (buffer.byteLength > MAX_RESPONSE_BYTES) throw new HspTransportError("protocol", "HSP response is too large");
-  return new TextDecoder().decode(buffer);
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+    response.body?.cancel().catch(() => {});
+    throw new HspTransportError("protocol", "HSP response is too large");
+  }
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) throw new HspTransportError("protocol", "HSP response is too large");
+      chunks.push(value);
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
 /** A tool result's body: `structuredContent` when present, else the first text item read as JSON, else that text. */
@@ -168,16 +202,21 @@ export function toolPayload(result: unknown): { payload: unknown; text: string }
   return { payload: null, text };
 }
 
-/** The HSP error number in a result: a nonzero `code`/`error_code` field first, else a five-digit number in the text. */
-export function findGatewayCode(payload: unknown, text: string): string | null {
-  if (payload && typeof payload === "object") {
-    const p = payload as Record<string, unknown>;
-    for (const key of ["code", "error_code", "errorCode"]) {
-      const value = p[key];
-      if ((typeof value === "number" && value !== 0) || (typeof value === "string" && /^[1-9][0-9]{3,5}$/u.test(value))) return String(value);
-    }
-    if (p.error && typeof p.error === "object") return findGatewayCode(p.error, "");
+/** The HSP error number in a nonzero `code`/`error_code` field of a result (or of its `error`), or null. */
+export function gatewayCodeField(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  const p = payload as Record<string, unknown>;
+  for (const key of ["code", "error_code", "errorCode"]) {
+    const value = p[key];
+    if ((typeof value === "number" && value !== 0) || (typeof value === "string" && /^[1-9][0-9]{3,5}$/u.test(value))) return String(value);
   }
+  return p.error && typeof p.error === "object" ? gatewayCodeField(p.error) : null;
+}
+
+/** The HSP error number in a result: a code field first, else a five-digit number in the text. */
+export function findGatewayCode(payload: unknown, text: string): string | null {
+  const field = gatewayCodeField(payload);
+  if (field) return field;
   const match = /\b([1-9][0-9]{4})\b/u.exec(text);
   return match ? match[1]! : null;
 }
@@ -218,7 +257,9 @@ export function createHspMcpClient(options: HspMcpClientOptions = {}): HspMcpCli
   async function send(message: Record<string, unknown>): Promise<Response> {
     const now = clock();
     if (now < blockedUntil) {
-      throw new HspTransportError("blocked", `HSP calls are paused for ${Math.ceil((blockedUntil - now) / 1000)} s after refused or failed calls`);
+      const paused = new HspTransportError("blocked", `HSP calls are paused for ${Math.ceil((blockedUntil - now) / 1000)} s after refused or failed calls`);
+      markNotSent(paused);
+      throw paused;
     }
     let response: Response;
     try {
@@ -318,15 +359,25 @@ export function createHspMcpClient(options: HspMcpClientOptions = {}): HspMcpCli
     await initializing;
   }
 
+  /** Joins if needed. A failure here comes before the request left, and is marked so. */
+  async function joined(): Promise<void> {
+    try {
+      await ensureInitialized();
+    } catch (error) {
+      markNotSent(error);
+      throw error;
+    }
+  }
+
   async function request(method: string, params: Record<string, unknown>): Promise<unknown> {
-    await ensureInitialized();
+    await joined();
     try {
       return await rpc(method, params);
     } catch (error) {
-      // The session ended (the spec answers 404 to a request with a stale session id). Join again once.
+      // The session ended: the spec answers 404 to a stale session id and runs nothing. Join again once.
       if (error instanceof HspTransportError && error.status === 404 && sessionId) {
         initialized = false;
-        await ensureInitialized();
+        await joined();
         return rpc(method, params);
       }
       throw error;
@@ -353,7 +404,8 @@ export function createHspMcpClient(options: HspMcpClientOptions = {}): HspMcpCli
       const result = await request("tools/call", { name, arguments: args });
       const { payload, text } = toolPayload(result);
       if ((result as { isError?: unknown } | undefined)?.isError === true) {
-        throw new HspToolError(name, text.slice(0, 500) || `${name} failed`, findGatewayCode(payload, text), payload);
+        const field = gatewayCodeField(payload);
+        throw new HspToolError(name, text.slice(0, 500) || `${name} failed`, field ?? findGatewayCode(null, text), payload, false, field !== null);
       }
       return payload;
     },
