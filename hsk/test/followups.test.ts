@@ -266,3 +266,19 @@ test("a promise of another amount than the calldata's is a refund, whichever way
   assert.equal(less.promise.kept, false);
   assert.equal(less.sold.verdict, "reverted");
 });
+
+test("a buyer quote that runs but gives nothing is not a check either", async () => {
+  for (const given of [0n]) {
+    const market = marketOf({ measure: async (_l, r) => ({ kind: "ok", out: r.label.startsWith("buyer_") ? given : OUTS[r.name]! * UNIT, sent: 5_000_000n, gasUsed: 1 }) });
+    const talk = new Talk(toolsOf(market));
+    await talk.offer();
+    await talk.pay();
+    assert.equal((await talk.call("verify_best_execution")).error, "not_enough_candidates");
+  }
+  // One quote that gives something is enough; the others may give nothing.
+  const mixed = marketOf({ measure: async (_l, r) => ({ kind: "ok", out: r.label === "buyer_kyber" ? OUTS.KyberSwap! * UNIT : r.label.startsWith("buyer_") ? 0n : OUTS[r.name]! * UNIT, sent: 5_000_000n, gasUsed: 1 }) });
+  const talk = new Talk(toolsOf(mixed));
+  await talk.offer();
+  await talk.pay();
+  assert.equal((await talk.call("verify_best_execution")).ok, true);
+});
