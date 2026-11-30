@@ -83,6 +83,12 @@ describe("the words for a verdict", () => {
       card("refund", 0, true, BUY),
       card("refund", 0, true, PARTIAL),
       card("refund", 0, true, { diffBps: null, judgedDiffBps: null, verdict: "reverted" }),
+      // Judged worse than it was: the allowances only ever take from a shortfall.
+      card("partial", 8_400, true, { diffBps: 0, judgedDiffBps: -8 }),
+      card("refund", 0, true, { diffBps: 0, judgedDiffBps: -22 }),
+      card("buy", 10_000, true, { diffBps: 0, judgedDiffBps: -2 }),
+      card("refund", 0, true, { diffBps: -20, judgedDiffBps: -22 }),
+      card("buy", 10_000, true, { diffBps: -1, judgedDiffBps: -2 }),
       card("buy", 10_000, true, { diffBps: 5, judgedDiffBps: 0 }),
       card("buy", 10_000, true, { diffBps: -0.5, judgedDiffBps: 0 }),
       card("partial", 8_400, true, PARTIAL, "simulated", 10.5),
