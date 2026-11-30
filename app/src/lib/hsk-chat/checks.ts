@@ -11,6 +11,9 @@ import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, Swap
 
 export type Check = { ok: boolean; problems: string[] };
 
+/** hsk/src/constants.ts: the buyer's fresh quotes count against the seller only beyond this many bps. */
+export const FRESH_QUOTE_BAND_BPS = 10;
+
 /** approve, transfer, transferFrom, increaseAllowance, permit (EIP-2612), permit (DAI): never a swap. */
 const TOKEN_SELECTORS = new Set(["0x095ea7b3", "0xa9059cbb", "0x23b872dd", "0x39509351", "0xd505accf", "0x8fcbaf0c"]);
 
@@ -110,6 +113,17 @@ export function checkComparison(card: ComparisonCard, commitment: CommitmentCard
   if (sold?.out) {
     const d = diffBps(BigInt(sold.out.raw), bestOut);
     if (d !== card.sold.diffBps || sold.diffBps !== d) p.push("The sold route's difference does not add up.");
+  }
+  // The verdict uses judgedDiffBps: the sold route against the seller's own routes, with the buyer's fresh quotes
+  // counting only beyond FRESH_QUOTE_BAND_BPS. Count it again from the rows when they say who measured them.
+  if (sold?.out && card.sold.judgedDiffBps != null && card.rows.some((r) => r.source)) {
+    const sellerRows = card.rows.filter((r) => (r.source === "sold" || r.source === "seller" || r.sold) && r.out && r.verdict !== "reverted");
+    const sellerBest = sellerRows.reduce((m, r) => (BigInt(r.out!.raw) > m ? BigInt(r.out!.raw) : m), 0n);
+    const sellerDiff = diffBps(BigInt(sold.out.raw), sellerBest);
+    const judged = card.sold.diffBps == null ? sellerDiff : Math.min(sellerDiff, Math.min(0, card.sold.diffBps + FRESH_QUOTE_BAND_BPS));
+    if (judged !== card.sold.judgedDiffBps || (card.sold.sellerDiffBps != null && card.sold.sellerDiffBps !== sellerDiff)) {
+      p.push("The judged shortfall does not add up from the rows.");
+    }
   }
   const t = card.tca.message;
   if (t.blockNumber !== card.blockNumber || String(t.chainId) !== String(card.chain.id)) p.push("The TCA record names another block.");
