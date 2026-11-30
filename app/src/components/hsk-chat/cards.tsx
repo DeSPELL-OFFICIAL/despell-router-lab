@@ -142,7 +142,7 @@ export function OffersView({ card, signed = new Set() }: { card: OffersCard; sig
           </Row>
         ))}
       </div>
-      {card.renewed && <p className="hsk-basis">The earlier offers were about to expire, so the sellers left were asked again at a new block.</p>}
+      {card.renewed && <p className="hsk-basis">The earlier offers were about to expire or their block was getting too old, so the sellers left were asked again at a new block.</p>}
       <p className="hsk-basis">{card.demo.note}</p>
       <Badges badges={card.badges} />
       <CheckBox

@@ -72,7 +72,7 @@ export type OffersCard = CardBase & {
   offers: SellerOffer[];
   choice: { sellerId: string; name: string; rule: "block_hash" | "only_one_left"; blockHash: Hex; index: number; of: number; reason: string };
   past: PastSale[];
-  /** Asked again at a new block because the round was about to expire. */
+  /** Asked again at a new block because the round was about to expire or its block was getting too old. */
   renewed: boolean;
   demo: { operator: string; note: string };
   /** The pick's terms. */

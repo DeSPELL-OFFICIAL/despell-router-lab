@@ -68,12 +68,12 @@ export const SYSTEM = [
 ].join(" ");
 
 const TOOL_TEXT: Record<ChatToolName, string> = {
-  seller_offers: "Ask the three sellers for their promises for a USDC -> WETH swap on Base. Shows the offers side by side and which one is picked.",
+  seller_offers: "Ask the three demo sellers for offers for a USDC -> WETH swap on Base. Before the fee is paid an offer shows only its terms and its promise's hash, and the hash of block N picks one; nobody chooses. Shows the offers side by side and the pick.",
   hsp_pay: "Open the HSP payment card for the route fee of the current promise. The person pays on the card.",
-  verify_best_execution: "Simulate the sold route and the buyer's own quotes at the promise's block. Shows the comparison table.",
+  verify_best_execution: "Only after the fee is paid: open the seller's promise and simulate its route and the buyer's own quotes at the promised block. Shows the comparison table.",
   verdict: "Turn the comparison into a verdict (buy, partial or refund) for the person to sign. Shows the verdict card.",
   settle_and_record: "Check the person's verdict signature and build the settlement and the HashKey Chain record. Shows the settlement card.",
-  next_seller: "After a refund, go on to the next seller. Shows the offers again with the next pick.",
+  next_seller: "After a refund, when the person chose to try another seller: the block's hash picks among the sellers left. Shows the offers again with the next pick.",
   swap_card: "Build the swap card for the person's own wallet. Shows the swap card.",
 };
 
@@ -97,7 +97,7 @@ export function modelView(answer: ToolAnswer): Record<string, unknown> {
     view.picked = clip((card.choice as { name?: unknown } | undefined)?.name, 20);
     view.pickedBy = clip((card.choice as { rule?: unknown } | undefined)?.rule, 20);
     if (Array.isArray(card.past)) view.refundedBefore = Math.min(card.past.length, 9);
-    if (card.renewed === true) view.note = "the earlier offers were about to expire, so the sellers left were asked again at a new block";
+    if (card.renewed === true) view.note = "the earlier offers were about to expire or their block was getting too old, so the sellers left were asked again at a new block";
   }
   if (card.kind === "same_block_comparison") {
     const sold = card.sold as { verdict?: unknown; diffBps?: unknown } | undefined;
