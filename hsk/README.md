@@ -388,14 +388,17 @@ Errors: the state errors, `payment_missing`, `payment_not_confirmed`, `commitmen
   "card": {
     "kind": "verdict",
     "verdict": "buy" | "partial" | "refund",
-    "sellerShareBps": 10000,             // buy 10000, refund 0, partial 10000 + diffBps * 200 clamped to 1..9999
+    "sellerShareBps": 10000,             // buy 10000, refund 0, partial 10000 + sold.judgedDiffBps * 200 clamped to 1..9999
     "clamped": false,                    // true when the partial formula fell below 1
     "seller": { "raw": "100000", "formatted": "0.10", "token": "USDC" },
     "buyer":  { "raw": "0", "formatted": "0", "token": "USDC" },
-    "reason": "Sold route gave the best output at block 64138020.",   // the one line that decided the verdict
+    // what decided the verdict, in words. The words are never signed or recorded.
+    "reason": "The sold route was 6 bps short of the best found at block 64138020, inside what is allowed. A quote of the buyer's own …",
     "promiseKept": true,                 // same as comparison.promise.kept; false always means "refund"
     "why": { "promise": "The seller promised at least … the promise was kept.",
-             "bestExecution": "The sold route gave the best output at block 64138020." },
+             // the difference in the rows first (sold.diffBps), then what counts of it (sold.judgedDiffBps) when that is less:
+             // "… 25 bps short of the best found at block N; 15 bps of that count after the allowance, more than the promised 10 bps."
+             "bestExecution": "The sold route was 6 bps short of the best found at block 64138020, inside what is allowed." },
     "comparison": { … },                 // the same_block_comparison card this verdict used
     "signer": "0x…",                     // the payer from hsp_pay; only this address's signature is accepted
     "typedData": { "domain": { "name": "DeSpellBestExecution", "version": "1" }, "types": {…}, "primaryType": "Verdict", "message": {…} },
