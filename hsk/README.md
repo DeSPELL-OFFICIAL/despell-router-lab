@@ -155,25 +155,25 @@ The values (tolerance, source and order of names, the pick by block hash) were w
 below was looked at, and are not tuned to it. The sellers are told apart in the state that this server signs, not in the
 signed promise (the relay's promise type has no seller name; it has the seller's address, which is the same for the three).
 
-**What the market gave** (read only, no key): 20 rounds of 4 USDC, one minute apart, 2026-11-30 21:59 to 22:18 KST; one
-round was lost (the RPC gave no block), so 19 rounds, Base blocks 64266109 to 64271812. Same code as the demo
-(`bps` against the best route measured at block N; the verdict uses tolerance 10, a 10 bps allowance for quotes fetched
-after the promise, and the 2 bps noise band).
+**What came out when we measured** (read only, nothing signed, no API key). None of it was used to choose the values.
 
-| Source (seller) | Shortfall, median [worst..best] | buy / partial / refund (of 19) |
+*Window 1*: 20 rounds of 4 USDC a minute apart, 2026-11-30 21:59 to 22:18 KST, Base blocks 64266109 to 64271812; one round
+was lost (the RPC gave no block), so 19. In these rounds the buyer's quotes were the vendors' routes taken at the same
+moment as the sellers', which is kinder to a seller than the demo: there, the buyer asks for quotes after paying.
+
+| Seller (source) | bps under the best route at block N, median [worst..best] | buy / partial / refund (of 19) |
 | --- | --- | --- |
-| LI.FI (Alder) | -28 [-33..-25] | 0 / 0 / 19 |
-| OpenOcean (Birch) | -13 [-18..-3] | 7 / 12 / 0 |
-| Uniswap v3 (Cedar) | -7 [-11..-3] | 19 / 0 / 0 |
+| Alder (LI.FI) | -28 [-33..-25] | 0 / 0 / 19 |
+| Birch (OpenOcean) | -13 [-18..-3] | 7 / 12 / 0 |
+| Cedar (Uniswap v3) | -7 [-11..-3] | 19 / 0 / 0 |
 
-With the block-hash pick the 19 rounds gave: 8 buys, 5 partials and 6 refunds (Alder 6, Birch 7, Cedar 6 times).
+Counted with the block-hash pick: Alder 6, Birch 7 and Cedar 6 times; 8 buys, 5 partials, 6 refunds.
 
-What this says, and what it does not: at this size and pair LI.FI's quote includes its fixed fee of 0.25% (25 bps; read
-from the quote), which is most of Alder's shortfall, so Alder almost always misses the tolerance; Cedar always meets
-it; Birch is on either side. Which seller comes up is what the block's hash says. It is **one pair (USDC to WETH), 4 USDC,
-20 minutes once**: other times, amounts and pairs can differ, and it says nothing about LI.FI, OpenOcean or Uniswap as
-such. In most rounds the buyer's own quotes were taken at the same moment as the sellers' routes; four rounds used
-quotes fetched 20 seconds later (LI.FI 0/0/4, OpenOcean 3/1/0, Uniswap 4/0/0).
+**It does not stay that way.** Single runs of the demo itself within the next half hour came out differently: at block
+64276753 (5 USDC) LI.FI's route was the best of all and Alder's sale a buy, with Uniswap's pool 16 and OpenOcean 25 bps
+under it; at block 64276943 Cedar's sale was a refund. LI.FI's quote carries a fixed fee of 0.25% at this size and was
+still the best route at times. So these numbers are one pair, small amounts and a few short windows; they rank no vendor,
+and no seller always ends one way. More windows, measured with the demo's own functions, are added below as they are run.
 
 Limits:
 
@@ -379,8 +379,8 @@ Errors: the state errors (`state_missing` for `p`: run `hsp_pay` and pay first, 
 
 Opens only when this conversation's current sale was paid (`p`, confirmed) and its comparison ends in a refund (the
 verdict need not be signed). The seller of that sale goes into `past` and is not picked again here; the rest are ranked by
-the same rule and the same block's hash. When less than 120 seconds are left on the promises, the sellers still left are
-asked for new ones at a new block (`renewed: true`). The new commitment has its own `c` and starts without `k`, `p` or
+the same rule and the same block's hash. When less than 120 seconds are left on the promises, or their block is within
+60 blocks of being too old to pay for, the sellers still left are asked for new ones at a new block (`renewed: true`). The new commitment has its own `c` and starts without `k`, `p` or
 `v`; the refunded one's state stays with the page, so its refund can still be signed.
 
 Errors: the state errors (`state_missing` for `k` or `p`), `payment_not_confirmed`, `seller_not_refunded`,

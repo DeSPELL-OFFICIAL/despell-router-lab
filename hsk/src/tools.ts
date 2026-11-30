@@ -77,6 +77,8 @@ const ERC1271_ABI = [
 const DEPLOYMENT_TTL_MS = 5 * 60_000;
 /** With less than this left on the round's promises, the next seller is asked for a fresh one. */
 export const RENEW_UNDER_SEC = 120;
+/** The same for the block's age: this many blocks (2 seconds each) before it would be too old to pay for. */
+export const RENEW_BLOCK_MARGIN = 60;
 /** Payments and verdicts stay usable for a day: settling and recording can come well after the promise expired. */
 const LONG_TTL_SEC = 24 * 60 * 60;
 
@@ -194,7 +196,7 @@ export const HSK_TOOLS = [
     function: {
       name: "seller_offers",
       description:
-        "Ask three sellers (demo sellers run by DeSpell) for their promise to swap USDC to WETH on Base at block N: promised output, tolerance, fee and expiry. The buying agent's rule picks one by what they promise. Returns the offers side by side, the pick with the reason, and the pick's commitmentId for the next tools.",
+        "Ask three sellers (demo sellers run by DeSpell) for an offer to swap USDC to WETH on Base at block N. Before the fee is paid an offer shows only the seller's name, the tolerance, the fee, the expiry and the hash of its promise: the route, where it comes from and the amount stay sealed. The offers are the same to a buyer, so the hash of block N picks one; nobody chooses. Returns the offers side by side, the pick with the reason, and the pick's commitmentId for the next tools.",
       parameters: {
         type: "object",
         properties: {
@@ -226,7 +228,7 @@ export const HSK_TOOLS = [
     function: {
       name: "verify_best_execution",
       description:
-        "As the buyer, fetch fresh quotes from public swap APIs and simulate them with the sold route at the promised block N. Returns the same-block comparison table.",
+        "Only after the fee is paid: open the seller's promise and its route, fetch the buyer's own quotes from public swap APIs, and simulate them all at the promised block N. Returns the same-block comparison table.",
       parameters: {
         type: "object",
         properties: { commitmentId: { type: "string" } },
@@ -253,7 +255,7 @@ export const HSK_TOOLS = [
     function: {
       name: "next_seller",
       description:
-        "After a paid sale whose check ended in a refund: go on to the next seller. The same rule picks among the sellers left; the refunded one is not picked again. Returns the same card as seller_offers with a new commitmentId.",
+        "After a paid sale whose check ended in a refund: go on to the next seller. The same rule (the block's hash) picks among the sellers left; the refunded one is not picked again. Returns the same card as seller_offers with a new commitmentId.",
       parameters: {
         type: "object",
         properties: { commitmentId: { type: "string" } },
@@ -659,7 +661,11 @@ export function createHskTools(config: HskToolsConfig) {
     ];
     const choice = pickSeller(round.open.map((o) => o.sellerId), round.blockHash);
     if (!choice) return refuse("no_more_sellers");
-    if (Number(commitment.promise.expiresAt) - nowSec() < RENEW_UNDER_SEC) return askSellers(loaded.promise.sellAmount, past, true);
+    // New offers when the ones left could hardly be paid for: about to expire, or about a block nearly too old.
+    const head = await headBlock();
+    if (head === null) return refuse("block_unavailable");
+    const tooOld = head - loaded.promise.blockNumber > BigInt(MAX_BLOCK_AGE - RENEW_BLOCK_MARGIN);
+    if (tooOld || Number(commitment.promise.expiresAt) - nowSec() < RENEW_UNDER_SEC) return askSellers(loaded.promise.sellAmount, past, true);
 
     const next = round.open.find((o) => o.sellerId === choice.sellerId)!;
     const promise = promiseFromJson(next.promise);
@@ -710,14 +716,18 @@ export function createHskTools(config: HskToolsConfig) {
     holds one). Without one it opens an order. A caller who calls again without the payment state opens another
     order: no money moves (that order is never paid), and every later step uses the payment state the caller holds.
   */
+  /** The block a round would take now (the head minus two), or null when it cannot be read. */
+  async function headBlock(): Promise<bigint | null> {
+    try {
+      return await (market.block ?? (() => promiseBlock(config.baseRpc)))();
+    } catch {
+      return null;
+    }
+  }
+
   /** A promise is paid for only while its block is recent: at most MAX_BLOCK_AGE behind the head, and not ahead of it. */
   async function promiseBlockStale(blockNumber: bigint): Promise<ToolAnswer | null> {
-    let head: bigint | null;
-    try {
-      head = await (market.block ?? (() => promiseBlock(config.baseRpc)))();
-    } catch {
-      head = null;
-    }
+    const head = await headBlock();
     if (head === null) return refuse("block_unavailable");
     return blockNumber > head || head - blockNumber > BigInt(MAX_BLOCK_AGE) ? refuse("promise_block_stale") : null;
   }

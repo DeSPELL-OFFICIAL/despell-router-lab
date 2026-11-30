@@ -90,7 +90,7 @@ export function createStateSigner(secrets: readonly string[], nowSec: () => numb
       let payload: string;
       if (SEALED_SLOTS.has(slot)) {
         const iv = randomBytes(SEAL_IV_BYTES);
-        const cipher = createCipheriv("aes-256-gcm", sealKey(keys[0]!, slot), iv);
+        const cipher = createCipheriv("aes-256-gcm", sealKey(keys[0]!, slot), iv, { authTagLength: SEAL_TAG_BYTES });
         cipher.setAAD(aad(slot, bind));
         const sealed = Buffer.concat([cipher.update(deflated), cipher.final()]);
         payload = Buffer.concat([iv, cipher.getAuthTag(), sealed]).toString("base64url");
@@ -119,7 +119,7 @@ export function createStateSigner(secrets: readonly string[], nowSec: () => numb
         let deflated = Buffer.from(payload, "base64url");
         if (SEALED_SLOTS.has(slot)) {
           // Opened with the key that made it (the same secret whose mac matched).
-          const decipher = createDecipheriv("aes-256-gcm", sealKey(matched, slot), deflated.subarray(0, SEAL_IV_BYTES));
+          const decipher = createDecipheriv("aes-256-gcm", sealKey(matched, slot), deflated.subarray(0, SEAL_IV_BYTES), { authTagLength: SEAL_TAG_BYTES });
           decipher.setAAD(aad(slot, bind));
           decipher.setAuthTag(deflated.subarray(SEAL_IV_BYTES, SEAL_IV_BYTES + SEAL_TAG_BYTES));
           deflated = Buffer.concat([decipher.update(deflated.subarray(SEAL_IV_BYTES + SEAL_TAG_BYTES)), decipher.final()]);
