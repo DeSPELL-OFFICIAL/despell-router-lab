@@ -205,7 +205,7 @@ describe("the chat with the real tools", { timeout: 30_000 }, () => {
       expect(answer).toMatchObject({ ok: false, error: "not_enough_candidates" });
       expect(checkUncompared(answer.uncompared, offers)).toEqual({ ok: true, problems: [] });
       expect(answer.message).toMatch(/anyone can return the fee/);
-      expect(flowState(eventsFromMessages(checked.messages))).toMatchObject({ choose: false, next: ["verify_best_execution", "seller_offers"] });
+      expect(flowState(eventsFromMessages(checked.messages))).toMatchObject({ choose: false, next: ["seller_offers"] });
       expect(checked.model).not.toMatch(NAMES);
       expect(checked.model).toContain("anyone can return the fee to the buyer after the escrow's deadline.");
     }
@@ -220,7 +220,7 @@ describe("the chat with the real tools", { timeout: 30_000 }, () => {
     // What the person reads there says what becomes of the fee, and no way on opens but a new purchase.
     expect(refusalText("verdict", answers[1])).toMatch(/escrow's deadline.*start again with a new request/);
     expect(checked.model).toContain("escrow's deadline");
-    expect(flowState(eventsFromMessages(checked.messages))).toMatchObject({ choose: false, next: ["verdict", "seller_offers"] });
+    expect(flowState(eventsFromMessages(checked.messages))).toMatchObject({ choose: false, next: ["seller_offers"] });
   });
 
   it("is refused before paying when a quote reverts or gives nothing and too few are left", async () => {

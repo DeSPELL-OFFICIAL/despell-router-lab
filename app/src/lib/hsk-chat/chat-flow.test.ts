@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { buildTools, handleChat, modelView } from "./chat-server";
 import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "./messages";
 import { statesFromMessages } from "./state";
-import { flowState, refundChoice } from "./flow";
+import { flowState, refundChoice, stageNote } from "./flow";
 import { chatLimits } from "./guard";
 import { makeChatModel } from "./model";
 import { runStubTool, type Outcome } from "./stub-tools";
@@ -535,10 +535,49 @@ describe("tool runner edges", () => {
       { type: "signed" as const, step: "payment" as const, commitmentId: "c_1" },
     ];
     for (const [name, error] of [["verify_best_execution", "not_enough_candidates"], ["verdict", "not_enough_candidates"], ["verdict", "no_best_route"]] as const) {
-      expect(flowState([...paid, { type: "tool", name, ok: false, error }]).next).toContain("seller_offers");
+      const s = flowState([...paid, { type: "tool", name, ok: false, error }]);
+      // The same refusal again is no use to anyone: only a new request is open, and the model is told so.
+      expect(s.next).toEqual(["seller_offers"]);
+      expect(stageNote(s)).toMatch(/no verdict/i);
+      expect(stageNote(s)).toMatch(/new request/);
+      expect(stageNote(s)).not.toMatch(/verify_best_execution|Call verdict/);
+      // A new purchase starts plain, and what it opens is not closed by the old refusal.
+      const again = flowState([...paid, { type: "tool", name, ok: false, error }, { type: "tool", name: "seller_offers", ok: true, commitmentId: "c_2" }, { type: "tool", name: "hsp_pay", ok: true, commitmentId: "c_2" }, { type: "signed", step: "payment", commitmentId: "c_2" }]);
+      expect(again.next).toEqual(["verify_best_execution"]);
     }
     // A node that could not simulate is asked again, not left.
     expect(flowState([...paid, { type: "tool", name: "verify_best_execution", ok: false, error: "simulation_unavailable" }]).next).toEqual(["verify_best_execution"]);
+  });
+
+  it("puts the verdict's words in front of the model in the step that follows it, and not before", async () => {
+    const seen: string[] = [];
+    const model = makeChatModel({ kind: "stub" }) as unknown as { doStream: (o: { prompt: unknown }) => Promise<unknown> };
+    const doStream = model.doStream.bind(model);
+    model.doStream = async (o) => (seen.push(JSON.stringify((o.prompt as Array<{ role: string; content: unknown }>).filter((m) => m.role === "system"))), doStream(o));
+    const ask = async (messages: HskUIMessage[], run: RunTool) => {
+      const reply = await readAssistant(await handleChat({ messages }, { model: model as never, runTool: run, limits }));
+      messages.push(reply);
+      return reply;
+    };
+    const { run } = recordingRunner("partial");
+    const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
+    const first = await ask(messages, run);
+    const [offers, pay] = toolParts(first);
+    const id = offers.output.commitmentId!;
+    const flowId = (pay.output as { card: { flowId: string } }).card.flowId;
+    const { p } = await payOnCard(id, flowId, stateOf(messages, id), generatePrivateKey());
+    messages.push(user("I paid.", { hsk: { step: "payment", commitmentId: id, flowId, state: { p } } }));
+    const before = seen.length;
+    await ask(messages, run);
+    const steps = seen.slice(before);
+    expect(steps).toHaveLength(3); // compare, verdict, words
+    const words = "The verdict is partial: the seller should get 84% of the fee and 16% should come back to you (simulated, so no fee moves). The promise was kept.";
+    expect(steps[2]).toContain(words);
+    for (const s of [...seen.slice(0, before), steps[0], steps[1]]) expect(s).not.toContain("The verdict is");
+    // Asked again later, the words are still there to be used.
+    messages.push(user("What happens to my fee?"));
+    await ask(messages, run);
+    expect(seen.at(-1)).toContain(words);
   });
 
   it("ends on refused offers without opening anything, and takes a new request", async () => {
