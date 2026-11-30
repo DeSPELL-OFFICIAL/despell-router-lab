@@ -130,17 +130,23 @@ route `POST /api/hsk/tools/<action>`:
 
 | Action | Body | Answer |
 | --- | --- | --- |
-| `hsp_prepare` | `{ flowId, payer }` | `{ payTo, payer, amount: {raw, formatted, token}, quoteExpiresAt, typedData, balanceSufficient }`. Show the three values; sign `typedData` unchanged only if `balanceSufficient` |
-| `hsp_finalize` | `{ flowId, signature, confirmed: { payTo, payer, amountRaw } }` | `{ confirm: { payTo, payer, amountRaw } }` to show again before submit |
-| `hsp_submit` | `{ flowId, confirmed: { payTo, payer, amountRaw } }` | `{ stage }` |
-| `hsp_status` | `{ flowId, refresh? }` | `{ stage, payment: { status, attributionVerified, txHash }, registered, pendingLabel }` |
+| `hsp_prepare` | `{ commitmentId, flowId, payer }` | `{ payTo, payer, amount: {raw, formatted, token}, amountRaw, quoteExpiresAt, typedData, balanceSufficient }`. Show the three values; sign `typedData` unchanged only if `balanceSufficient` |
+| `hsp_finalize` | `{ commitmentId, flowId, signature, confirmed: { payTo, payer, amountRaw } }` | `{ confirm: { payTo, payer, amountRaw } }` to show again before submit |
+| `hsp_submit` | `{ commitmentId, flowId, confirmed: { payTo, payer, amountRaw } }` | `{ stage, payment, registered, ready }` |
+| `hsp_status` | `{ commitmentId, flowId, refresh? }` | `{ stage, payment: { status, attributionVerified, txHash }, registered, ready, pendingLabel }` |
+
+Every action names both the commitment and the flow (a flow id alone is refused, `unknown_flow`). The first
+`hsp_prepare` fixes the paying wallet; preparing again (after a quote expired) works for that wallet only
+(`payer_mismatch` otherwise).
 
 In simulated mode `typedData` is a `SimulatedHspPayment` message under the domain `DeSpell HSP simulation (no value)`
 with no chain and no contract, so the signature cannot move any token anywhere. The fake checks that it recovers to
 `payer` and then reports `payment-safe` with `attributionVerified: true` and a zero `txHash`.
 
-Errors: `unknown_commitment`, `commitment_expired`, `router_signature_invalid` (live: the relay's signature does not
-recover to its router address), `hsp_unavailable`, `quote_expired` (run `hsp_prepare` again), `wrong_stage`.
+Errors: `unknown_commitment`, `commitment_expired`, `commitment_not_ours` (live: a handed-back commitment is never
+sent for the router's signature), `router_signature_invalid` (live: the relay's signature does not recover to its
+router address), `hsp_unavailable`, `hsp_not_configured`, `quote_expired` (run `hsp_prepare` again), `wrong_stage`,
+`payer_mismatch`, `unknown_flow`.
 
 ### 3. `verify_best_execution`
 
@@ -276,7 +282,10 @@ Errors: `unknown_commitment`, `account_invalid`, `vendor_unavailable`.
 Commitments, comparisons and simulated HSP flows are kept in the memory of the server process for an hour. Live HSP
 flows live on the relay. If a later tool answers `unknown_commitment` (another serverless instance took the call),
 pass the `commitment` object from `seller_commitment`'s answer back as an extra argument; the server checks it again
-(route hash from the calldata, promise hash, pair, amount, expiry) before using it.
+(route hash from the calldata, promise hash, pair, amount, seller, expiry) before using it. Such a handed-back
+commitment can be compared, judged and swapped, but in live HSP mode it is not sent to the relay for the router's
+signature (`commitment_not_ours`): that only happens for commitments this server's seller made. Simulated payments
+live in the same process memory.
 
 ### Environment
 

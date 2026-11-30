@@ -57,6 +57,12 @@ type VerdictState = { readonly draft: VerdictDraft; readonly message: VerdictMes
 type Entry = {
   commitment: Commitment;
   promise: RouterPromise;
+  /**
+    "created": this process's seller made it. "handed_back": a caller returned it and it passed
+    readCommitment. A handed-back commitment is checked but not proven to be the seller's own, so
+    it is never sent to the relay for the router's signature (live hsp_pay refuses it).
+  */
+  origin: "created" | "handed_back";
   savedAt: number;
   check: BuyerCheck | null;
   flowId: string | null;
@@ -84,7 +90,9 @@ const MESSAGES: Record<string, string> = {
   account_invalid: "The account must be an EVM address.",
   no_route: "There is no route to swap through for this verdict.",
   vendor_unavailable: "The swap vendor did not answer for your address. Try again.",
-  unknown_flow: "This server does not have that payment.",
+  unknown_flow: "This server does not have that payment for that commitment.",
+  payer_mismatch: "This payment is already being paid from another wallet.",
+  commitment_not_ours: "This server did not make that commitment, so it will not ask the router to sign it. Ask the seller for a new commitment.",
 };
 
 function refuse(error: string, extra: Record<string, unknown> = {}): ToolAnswer {
@@ -247,7 +255,8 @@ export function createHskTools(config: HskToolsConfig) {
   const now = config.now ?? Date.now;
   const market: MarketDeps & { readonly quoteOne?: typeof quoteOneVendor } = { rpc: config.baseRpc, now, ...config.market };
   const entries = new Map<string, Entry>();
-  const flowToCommitment = new Map<string, string>();
+  /** Payments this process opened: which commitment they pay for, and the payer fixed by the first prepare. */
+  const flows = new Map<string, { commitmentId: string; payer: Address | null }>();
   let deployments: { at: number; settlement: Deployment; record177: Deployment } | null = null;
 
   async function deploymentStatus() {
@@ -269,10 +278,12 @@ export function createHskTools(config: HskToolsConfig) {
     return { mode: { hsp: config.hsp.mode, contracts: { settlement: d.settlement.status, record177: d.record177.status } }, badges };
   }
 
+  /** Drops entries past their hour and the oldest beyond the cap, and the payments of dropped entries. */
   function sweep() {
     const cutoff = now() - STATE_TTL_MS;
     for (const [id, entry] of entries) if (entry.savedAt < cutoff) entries.delete(id);
-    while (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value!);
+    while (entries.size >= MAX_ENTRIES) entries.delete(entries.keys().next().value!);
+    for (const [flowId, owner] of flows) if (!entries.has(owner.commitmentId)) flows.delete(flowId);
   }
 
   async function entryFor(a: Record<string, unknown>): Promise<Entry | ToolAnswer> {
@@ -285,7 +296,8 @@ export function createHskTools(config: HskToolsConfig) {
     if (!router.ok) return hspRefuse(router);
     const read = readCommitment(a.commitment, { routerAddress: router.value, nowSec: Math.floor(now() / 1000) });
     if (!read || read.commitment.id !== id) return refuse("commitment_invalid");
-    const entry: Entry = { commitment: read.commitment, promise: read.promise, savedAt: now(), check: null, flowId: null, verdict: null };
+    sweep();
+    const entry: Entry = { commitment: read.commitment, promise: read.promise, origin: "handed_back", savedAt: now(), check: null, flowId: null, verdict: null };
     entries.set(id, entry);
     return entry;
   }
@@ -351,7 +363,7 @@ export function createHskTools(config: HskToolsConfig) {
     }
     sweep();
     const { commitment, promise } = sold;
-    entries.set(commitment.id, { commitment, promise, savedAt: now(), check: null, flowId: null, verdict: null });
+    entries.set(commitment.id, { commitment, promise, origin: "created", savedAt: now(), check: null, flowId: null, verdict: null });
     const { mode, badges } = await modeAndBadges();
     return {
       ok: true,
@@ -418,11 +430,12 @@ export function createHskTools(config: HskToolsConfig) {
       if (existing.ok) return payCard(entry, existing.value);
     }
     if (Math.floor(now() / 1000) > Number(entry.promise.expiresAt)) return refuse("commitment_expired");
+    if (config.hsp.mode === "live" && entry.origin !== "created") return refuse("commitment_not_ours");
     const opened = await config.hsp.createOrder({ promise: entry.promise, priceUsd: ROUTE_FEE_USD });
     if (!opened.ok) return hspRefuse(opened);
     entry.flowId = opened.value.flowId;
     entry.savedAt = now();
-    flowToCommitment.set(opened.value.flowId, entry.commitment.id);
+    flows.set(opened.value.flowId, { commitmentId: entry.commitment.id, payer: null });
     return payCard(entry, opened.value);
   }
 
@@ -573,8 +586,15 @@ export function createHskTools(config: HskToolsConfig) {
 
   // ------------------------------------------------------------------ card actions
 
-  function flowArg(a: Record<string, unknown>): string | null {
-    return isFlowId(a.flowId) ? a.flowId : null;
+  /**
+    The flow named by a card action, only together with the commitment that opened it
+    (both come from the same payment card). A flow id alone is not enough.
+  */
+  function ownedFlow(a: Record<string, unknown>): { flowId: string; owner: { commitmentId: string; payer: Address | null } } | ToolAnswer {
+    if (!isFlowId(a.flowId) || !isCommitmentId(a.commitmentId)) return refuse("invalid_arguments");
+    const owner = flows.get(a.flowId);
+    if (!owner || owner.commitmentId !== a.commitmentId || !entries.has(owner.commitmentId)) return refuse("unknown_flow");
+    return { flowId: a.flowId, owner };
   }
 
   function confirmedArg(value: unknown): { payTo: Address; payer: Address; amountRaw: string } | null {
@@ -585,11 +605,16 @@ export function createHskTools(config: HskToolsConfig) {
   }
 
   async function hspPrepare(a: Record<string, unknown>): Promise<ToolAnswer> {
-    const flowId = flowArg(a);
-    if (!flowId || typeof a.payer !== "string" || !isAddress(a.payer, { strict: false })) return refuse("invalid_arguments");
-    if (!flowToCommitment.has(flowId)) return refuse("unknown_flow");
-    const r = await config.hsp.prepare(flowId, getAddress(a.payer));
+    const owned = ownedFlow(a);
+    if ("ok" in owned) return owned;
+    if (typeof a.payer !== "string" || !isAddress(a.payer, { strict: false })) return refuse("invalid_arguments");
+    const payer = getAddress(a.payer);
+    // The first prepare fixes the payer; preparing again (a new quote) is for the same wallet only.
+    if (owned.owner.payer && !isAddressEqual(owned.owner.payer, payer)) return refuse("payer_mismatch");
+    const flowId = owned.flowId;
+    const r = await config.hsp.prepare(flowId, payer);
     if (!r.ok) return hspRefuse(r);
+    owned.owner.payer = payer;
     const p = r.value;
     return {
       ok: true,
@@ -609,29 +634,33 @@ export function createHskTools(config: HskToolsConfig) {
   }
 
   async function hspFinalize(a: Record<string, unknown>): Promise<ToolAnswer> {
-    const flowId = flowArg(a);
+    const owned = ownedFlow(a);
+    if ("ok" in owned) return owned;
+    const flowId = owned.flowId;
     const confirmed = confirmedArg(a.confirmed);
-    if (!flowId || !confirmed || typeof a.signature !== "string" || !isHex(a.signature, { strict: true }) || size(a.signature) !== 65) return refuse("invalid_arguments");
-    if (!flowToCommitment.has(flowId)) return refuse("unknown_flow");
+    if (!confirmed || typeof a.signature !== "string" || !isHex(a.signature, { strict: true }) || size(a.signature) !== 65) return refuse("invalid_arguments");
+    if (!owned.owner.payer || !isAddressEqual(owned.owner.payer, confirmed.payer)) return refuse("payer_mismatch");
     const r = await config.hsp.finalize(flowId, a.signature as Hex, confirmed);
     if (!r.ok) return hspRefuse(r);
     return { ok: true, card: { kind: "hsp_finalize", flowId, confirm: r.value } };
   }
 
   async function hspSubmit(a: Record<string, unknown>): Promise<ToolAnswer> {
-    const flowId = flowArg(a);
+    const owned = ownedFlow(a);
+    if ("ok" in owned) return owned;
+    const flowId = owned.flowId;
     const confirmed = confirmedArg(a.confirmed);
-    if (!flowId || !confirmed) return refuse("invalid_arguments");
-    if (!flowToCommitment.has(flowId)) return refuse("unknown_flow");
+    if (!confirmed) return refuse("invalid_arguments");
+    if (!owned.owner.payer || !isAddressEqual(owned.owner.payer, confirmed.payer)) return refuse("payer_mismatch");
     const r = await config.hsp.submit(flowId, confirmed);
     if (!r.ok) return hspRefuse(r);
     return { ok: true, card: { kind: "hsp_status", ...flowView(r.value), steps: paySteps(r.value), ready: paymentReady(r.value) } };
   }
 
   async function hspStatus(a: Record<string, unknown>): Promise<ToolAnswer> {
-    const flowId = flowArg(a);
-    if (!flowId) return refuse("invalid_arguments");
-    if (!flowToCommitment.has(flowId)) return refuse("unknown_flow");
+    const owned = ownedFlow(a);
+    if ("ok" in owned) return owned;
+    const flowId = owned.flowId;
     const r = await config.hsp.status(flowId, a.refresh === true);
     if (!r.ok) return hspRefuse(r);
     return { ok: true, card: { kind: "hsp_status", ...flowView(r.value), steps: paySteps(r.value), ready: paymentReady(r.value) } };

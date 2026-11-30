@@ -79,7 +79,7 @@ test("partial scene end to end: commitment, simulated payment, comparison, verdi
   const pay = ok(await t.run("hsp_pay", { commitmentId: id }));
   assert.equal(pay.kind, "hsp_payment");
   assert.equal(pay.steps[0].state, "done");
-  const prepared = ok(await t.run("hsp_prepare", { flowId: pay.flowId, payer: wallet.address }));
+  const prepared = ok(await t.run("hsp_prepare", { commitmentId: id, flowId: pay.flowId, payer: wallet.address }));
   const typed = prepared.typedData;
   const paySig = await wallet.signTypedData({
     domain: typed.domain,
@@ -88,8 +88,11 @@ test("partial scene end to end: commitment, simulated payment, comparison, verdi
     message: { ...typed.message, amount: BigInt(typed.message.amount) },
   });
   const confirmed = { payTo: prepared.payTo, payer: prepared.payer, amountRaw: prepared.amountRaw };
-  ok(await t.run("hsp_finalize", { flowId: pay.flowId, signature: paySig, confirmed }));
-  const status = ok(await t.run("hsp_submit", { flowId: pay.flowId, confirmed }));
+    // Another wallet cannot take over the payment once a payer is set.
+  const intruder = privateKeyToAccount(generatePrivateKey());
+  assert.equal((await t.run("hsp_prepare", { commitmentId: id, flowId: pay.flowId, payer: intruder.address }) as { error?: string }).error, "payer_mismatch");
+  ok(await t.run("hsp_finalize", { commitmentId: id, flowId: pay.flowId, signature: paySig, confirmed }));
+  const status = ok(await t.run("hsp_submit", { commitmentId: id, flowId: pay.flowId, confirmed }));
   assert.equal(status.ready, true);
   // Paying again returns the same order, not a second one.
   assert.equal(ok(await t.run("hsp_pay", { commitmentId: id })).flowId, pay.flowId);
@@ -149,6 +152,39 @@ test("a commitment can be handed back to another server instance, but not a chan
   changed.promise.promisedOut = "1";
   assert.equal((await second.t.run("hsp_pay", { commitmentId, commitment: changed }) as { error?: string }).error, "commitment_invalid");
   assert.equal(ok(await second.t.run("hsp_pay", { commitmentId, commitment })).kind, "hsp_payment");
+});
+
+test("a payment is reached only with the commitment that opened it", async () => {
+  const { t } = tools();
+  const a = await t.run("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453, scene: "good" });
+  const idA = (a as unknown as { commitmentId: string }).commitmentId;
+  const pay = ok(await t.run("hsp_pay", { commitmentId: idA }));
+  const otherId = `c_${"0".repeat(32)}`;
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  assert.equal((await t.run("hsp_prepare", { commitmentId: otherId, flowId: pay.flowId, payer: wallet.address }) as { error?: string }).error, "unknown_flow");
+  assert.equal((await t.run("hsp_status", { flowId: pay.flowId }) as { error?: string }).error, "invalid_arguments");
+  assert.equal(ok(await t.run("hsp_status", { commitmentId: idA, flowId: pay.flowId })).kind, "hsp_status");
+});
+
+test("live HSP: a handed-back commitment is never sent to the relay for signing", async () => {
+  const first = tools();
+  const commit = await first.t.run("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453, scene: "good" });
+  const { commitmentId, commitment } = commit as unknown as { commitmentId: string; commitment: Record<string, any> };
+  let orders = 0;
+  const sim = createSimulatedHspClient({ nowSec: () => recording.commitment.createdAt });
+  const live = { ...sim, mode: "live" as const, createOrder: async (...args: Parameters<typeof sim.createOrder>) => (orders++, sim.createOrder(...args)) };
+  const replay = replayFetch(recording);
+  const second = createHskTools({
+    baseRpc: { url: "https://mainnet.base.org", fetch: replay.fetch },
+    hsp: live,
+    settlement: { chainId: 11155111, rpc: null, escrow: null },
+    record177: { rpc: { url: "https://hsk.example", fetch: chain177 }, escrow: null },
+    ttlSeconds: 600,
+    now: () => createdMs,
+    market: { vendorOptions: { fetch: replay.fetch } },
+  });
+  assert.equal((await second.run("hsp_pay", { commitmentId, commitment }) as { error?: string }).error, "commitment_not_ours");
+  assert.equal(orders, 0);
 });
 
 test("bad input is refused with our sentence", async () => {

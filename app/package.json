@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@despell-lab/cmc": "workspace:*",
+    "@despell-lab/hsk": "workspace:*",
     "@despell-lab/reactive": "workspace:*",
     "@despell-lab/xlayer": "workspace:*",
     "@tanstack/react-query": "5.107.1",

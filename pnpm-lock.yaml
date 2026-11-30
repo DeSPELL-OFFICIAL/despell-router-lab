@@ -13,6 +13,9 @@ importers:
       '@despell-lab/cmc':
         specifier: workspace:*
         version: link:../cmc
+      '@despell-lab/hsk':
+        specifier: workspace:*
+        version: link:../hsk
       '@despell-lab/reactive':
         specifier: workspace:*
         version: link:../reactive
