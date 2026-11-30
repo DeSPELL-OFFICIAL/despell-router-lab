@@ -253,7 +253,8 @@ systemctl is-enabled despell-hsk-agent && systemctl status despell-hsk-agent --n
 
 The ledger is `/var/lib/despell-hsk-agent/flows.json` (systemd `StateDirectory`). It carries submitted payments across
 restarts and reboots and keeps a registered payment from registering again. **Never delete it.** `relay.lock.db` beside
-it is only the lock; it is empty and needs no care. If the unit fails with exit code 3, another relay is running on the
+it is only the lock, and SQLite may leave a small `relay.lock.db-journal` next to it after a kill (it is cleaned up by
+itself at the next start); neither holds anything and neither needs care. If the unit fails with exit code 3, another relay is running on the
 folder (`pgrep -fl relay/server.ts`): stop that one.
 
 ## Known limits
@@ -264,6 +265,9 @@ folder (`pgrep -fl relay/server.ts`): stop that one.
 - permit2 tokens are not taken. If HSP QA offers only permit2, orders are 409 and a person decides.
 - An uncertain submit stays closed until its signed `validBefore` passes (about the quote's 5 minutes), because until
   then HSP might still send it. The app's payment card says to check again later.
+- Reopening a lost submit reads the settlement chain at its latest block (plus the minute's margin). A reorganization
+  deeper than that margin could undo the read; on the test networks HSP QA settles on this is rare. Reading at the `safe`
+  block would remove the doubt but would keep a lost payment waiting several minutes longer.
 - The payment transaction is bound to the flow by HSP's `tx_signature`, the single payer-to-escrow `Transfer` in it, and
   the ledger's keys. Matching it to the signed authorization too (the token's `AuthorizationUsed(payer, nonce)` in the
   same receipt) waits for the first real HSP payment, whose receipt shows how the gateway settles.

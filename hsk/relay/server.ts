@@ -13,7 +13,7 @@
   Deployment, the HTTP API and what the relay holds to: hsk/relay/README.md.
 */
 
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import { privateKeyToAccount } from "viem/accounts";
 import { createMinuteLimiter } from "./auth.ts";
 import { READ_RATE_FACTOR, RELAY_ENV, readRelayConfig } from "./config.ts";
@@ -53,6 +53,30 @@ async function probe(): Promise<void> {
   } finally {
     await client.close();
   }
+}
+
+/**
+  Stops the relay once: no new work, the server closes, HSP's session is ended, then the process exits (5 seconds at
+  most). A signal may come at any moment, also before the server listens or the timer exists, so everything it needs
+  is optional, and a signal during start-up is remembered and acted on as soon as there is something to stop.
+*/
+function createStopper(parts: { server: Server; hsp: { close(): Promise<void> } }) {
+  let stopping = false;
+  return {
+    timer: undefined as NodeJS.Timeout | undefined,
+    requested: undefined as string | undefined,
+    run(signal: string): void {
+      if (stopping) return;
+      stopping = true;
+      this.requested = signal;
+      log({ event: "stopping", signal });
+      if (this.timer) clearInterval(this.timer);
+      const finish = () => void parts.hsp.close().finally(() => process.exit(0));
+      if (parts.server.listening) parts.server.close(finish);
+      else finish();
+      setTimeout(() => process.exit(0), 5_000).unref();
+    },
+  };
 }
 
 async function main(): Promise<void> {
@@ -117,6 +141,9 @@ async function main(): Promise<void> {
   });
   server.requestTimeout = 60_000;
   server.headersTimeout = 15_000;
+  const stopper = createStopper({ server, hsp });
+  process.on("SIGTERM", () => stopper.run("SIGTERM"));
+  process.on("SIGINT", () => stopper.run("SIGINT"));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(config.port, config.host, resolve);
@@ -133,24 +160,17 @@ async function main(): Promise<void> {
     rate_per_minute: config.ratePerMinute,
   });
 
-  // Before the checks below, which may wait on HSP: a stop at any moment from here on is a clean one.
+  // Ready to stop from here on: a signal at any moment, also right after the line above, is a clean stop (handlers are
+  // in place before anything that takes time, and before the log line says the relay listens).
   const timer = setInterval(() => {
     service.pollDue().catch((error: unknown) => log({ event: "poll_error", message: safeErrorText(error, 300) }));
   }, POLL_EVERY_MS);
-
-  let stopping = false;
-  const stop = (signal: string) => {
-    if (stopping) return;
-    stopping = true;
-    log({ event: "stopping", signal });
+  stopper.timer = timer;
+  // Told to stop while starting up: the process is already on its way out.
+  if (stopper.requested) {
     clearInterval(timer);
-    server.close(() => {
-      void hsp.close().finally(() => process.exit(0));
-    });
-    setTimeout(() => process.exit(0), 5_000).unref();
-  };
-  process.on("SIGTERM", () => stop("SIGTERM"));
-  process.on("SIGINT", () => stop("SIGINT"));
+    return;
+  }
 
   // Joins HSP once at start. If blocked (before HSP allows this IP), it only logs; nothing is retried in a loop.
   const tools = await service.listTools();
