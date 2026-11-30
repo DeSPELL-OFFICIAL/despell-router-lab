@@ -57,20 +57,23 @@ const NEXT: Record<Stage, ChatToolName[]> = {
 export type RefundChoice = "swap" | "next";
 
 /** What may come before the request itself. */
-const LEAD = "^\\W*(?:(?:ok|okay|yes|please|then|let['’]?s|i want to|i['’]?d like to|i would like to)\\W+)*";
+const LEAD = "^\\W*(?:(?:ok|okay|yes|please|then|let['’]?s|i want to|i['’]?d like to|i would like to|can you|could you)\\W+)*";
 const SWAP_WORDS = new RegExp(
   `${LEAD}(?:just\\s+)?swap\\s+(?:it\\s+)?(?:on|with|using|through|via)\\s+(?:the\\s+|that\\s+)?(?:best\\s+(?:other\\s+)?)?route\\b|${LEAD}just\\s+swap(?:\\s+(?:it|now|please))*\\W*$|^\\s*(?:찾은|최선).*경로.*스왑해`,
   "i",
 );
 const NEXT_WORDS = new RegExp(
-  `${LEAD}(?:try|ask|use|pick|go\\s+(?:on\\s+)?(?:to|with)|move\\s+on\\s+to|buy\\s+from)\\s+(?:the\\s+)?(?:another|next|other|different)\\s+seller\\b|${LEAD}(?:another|next|different)\\s+seller(?:\\s+please)?\\W*$|^\\s*(?:다른|다음) 판매자(?:로|에게|한테|\\s*$)`,
+  `${LEAD}(?:try|ask|use|pick|go\\s+(?:on\\s+)?(?:to|with)|move\\s+on\\s+to|buy\\s+from)\\s+(?:the\\s+|a\\s+)?(?:another|next|other|different)\\s+seller\\b|${LEAD}(?:another|next|different)\\s+seller(?:\\s+please)?\\W*$|^\\s*(?:다른|다음) 판매자(?:로|에게|한테|\\s*$)`,
   "i",
 );
+/** Both ways named anywhere in one message is no choice between them. */
+const SWAP_NAMED = /\bswap|스왑/i;
+const SELLER_NAMED = /\bsellers?\b|판매자/i;
 const NOT_A_CHOICE = /\?|\b(no|not|never|don['’]?t|won['’]?t|neither|stop|cancel|why|should|or)\b|싫|말고|마세요|지 마|하지 ?마/i;
 
 /** Which way on the person's words name, or null: a question, a refusal, both ways at once and anything else choose nothing. */
 export function refundChoice(text: string): RefundChoice | null {
-  if (NOT_A_CHOICE.test(text)) return null;
+  if (NOT_A_CHOICE.test(text) || (SWAP_NAMED.test(text) && SELLER_NAMED.test(text))) return null;
   const swap = SWAP_WORDS.test(text);
   const next = NEXT_WORDS.test(text);
   return swap === next ? null : swap ? "swap" : "next";
