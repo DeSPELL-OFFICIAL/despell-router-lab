@@ -55,7 +55,7 @@ type Commitment = {
   amountRaw: bigint;
   createdAt: number;
   card: CommitmentCard;
-  payment?: { flowId: string; payToken: string; orderId: Hex; payer?: Hex; signature?: Hex; confirmed?: boolean; submitted?: boolean; polls: number };
+  payment?: { flowId: string; orderId: Hex; payer?: Hex; signature?: Hex; confirmed?: boolean; submitted?: boolean; polls: number };
   comparison?: ComparisonCard;
   verdict?: VerdictCard;
 };
@@ -189,13 +189,23 @@ function sellerCommitment(args: Record<string, unknown>, now: number): ToolAnswe
     stub: true,
   };
   store.set(id, { id, scene, amountRaw, createdAt: now, card });
-  return { ok: true, commitmentId: id, commitment: { id }, card };
+  return { ok: true, commitmentId: id, card, state: { c: stateToken("c", id) } };
 }
+
+/** The stand-ins' state tokens: not signed (they stay in this process), only shaped like the tools' (state.ts). */
+const stateToken = (slot: string, id: string) => `stub1.${slot}.${id}`;
+const slotOf = (args: Record<string, unknown>, slot: string): string | null => {
+  const st = args.state as Record<string, unknown> | undefined;
+  return st && typeof st[slot] === "string" ? (st[slot] as string) : null;
+};
 
 function lookup(args: Record<string, unknown>, now: number): Commitment | ToolAnswer {
   const id = typeof args.commitmentId === "string" ? args.commitmentId : "";
   const c = store.get(id);
   if (!c) return err("unknown_commitment", "There is no commitment with that id. Ask the seller for a new one.");
+  const cTok = slotOf(args, "c");
+  if (!cTok) return { ...err("state_missing", "The commitment's state is missing."), slot: "c" } as ToolAnswer;
+  if (cTok !== stateToken("c", id)) return err("state_invalid", "The state is not this server's or belongs to another commitment.");
   if (c.card.expiresAt * 1000 <= now) return err("commitment_expired", "The commitment expired. Ask the seller for a new one.");
   return c;
 }
@@ -204,10 +214,9 @@ const isAnswer = (v: Commitment | ToolAnswer): v is ToolAnswer => "ok" in v;
 function hspPay(args: Record<string, unknown>, now: number): ToolAnswer {
   const c = lookup(args, now);
   if (isAnswer(c)) return c;
-  const opened = !c.payment;
   if (!c.payment) {
     const flowId = `f_${randomId()}`;
-    c.payment = { flowId, payToken: randomId(), orderId: hashOf(`${c.id}:order`), polls: 0 };
+    c.payment = { flowId, orderId: hashOf(`${c.id}:order`), polls: 0 };
     flows.set(flowId, c.id);
   }
   const card: PaymentCard = {
@@ -215,7 +224,6 @@ function hspPay(args: Record<string, unknown>, now: number): ToolAnswer {
     commitmentId: c.id,
     flowId: c.payment.flowId,
     orderId: c.payment.orderId,
-    payToken: opened ? c.payment.payToken : null,
     price: { usd: c.card.fee.formatted },
     payTo: STUB_ESCROW,
     settlement: { chainId: 0, network: "HSP QA simulated", token: USDC, decimals: 6 },
@@ -234,7 +242,7 @@ function hspPay(args: Record<string, unknown>, now: number): ToolAnswer {
     badges: badges(),
     stub: true,
   };
-  return { ok: true, card };
+  return { ok: true, card, state: { p: stateToken("p", `${c.payment.flowId}.0`) } };
 }
 
 function paymentTypedData(c: Commitment, payer: Hex): TypedData {
@@ -254,12 +262,15 @@ function paymentTypedData(c: Commitment, payer: Hex): TypedData {
   };
 }
 
-/** Every card action names the commitment, the flow and the pay token from the answer that opened it. */
+/** Every card action names the commitment and the flow, and carries the commitment's and the payment's state. */
 function flowOf(args: Record<string, unknown>, now: number): Commitment | ToolAnswer {
   const id = flows.get(typeof args.flowId === "string" ? args.flowId : "");
   if (!id || args.commitmentId !== id) return err("unknown_flow", "There is no payment with that id for this commitment.");
-  const c = lookup({ commitmentId: id }, now);
-  if (!isAnswer(c) && args.payToken !== c.payment?.payToken) return err("unknown_flow", "There is no payment with that id for this commitment.");
+  const c = lookup({ commitmentId: id, state: args.state }, now);
+  if (isAnswer(c)) return c;
+  const pTok = slotOf(args, "p");
+  if (!pTok) return { ...err("state_missing", "The payment's state is missing."), slot: "p" } as ToolAnswer;
+  if (!pTok.startsWith(stateToken("p", `${c.payment?.flowId}.`))) return err("unknown_flow", "There is no payment with that id for this commitment.");
   return c;
 }
 
@@ -267,6 +278,7 @@ async function cardAction(name: string, args: Record<string, unknown>, now: numb
   const c = flowOf(args, now);
   if (isAnswer(c)) return c;
   const p = c.payment!;
+  const pNext = () => ({ p: stateToken("p", `${p.flowId}.${++p.polls}`) });
   if (name === "hsp_prepare") {
     const payer = typeof args.payer === "string" && isAddress(args.payer) ? getAddress(args.payer) : null;
     if (!payer) return err("payer_invalid", "Connect a wallet to pay.");
@@ -282,6 +294,7 @@ async function cardAction(name: string, args: Record<string, unknown>, now: numb
       quoteExpiresAt: Math.floor(now / 1000) + 300,
       typedData: paymentTypedData(c, payer),
       balanceSufficient: true,
+      state: pNext(),
     } as unknown as ToolAnswer;
   }
   if (name === "hsp_finalize") {
@@ -290,7 +303,7 @@ async function cardAction(name: string, args: Record<string, unknown>, now: numb
     const ok = await verifyTypedData({ address: p.payer, ...asViem(paymentTypedData(c, p.payer)), signature: sig }).catch(() => false);
     if (!ok) return err("bad_signature", "The payment signature is not from the payer.");
     p.signature = sig;
-    return { ok: true, confirm: { payTo: STUB_ESCROW, payer: p.payer, amountRaw: FEE_RAW } } as unknown as ToolAnswer;
+    return { ok: true, confirm: { payTo: STUB_ESCROW, payer: p.payer, amountRaw: FEE_RAW }, state: pNext() } as unknown as ToolAnswer;
   }
   if (name === "hsp_submit") {
     const conf = args.confirmed as Record<string, unknown> | undefined;
@@ -298,11 +311,10 @@ async function cardAction(name: string, args: Record<string, unknown>, now: numb
       return err("wrong_stage", "Confirm the amount and recipient first.");
     }
     p.submitted = true;
-    return { ok: true, stage: "submitted", payment: { status: "payment-pending", attributionVerified: false, txHash: null }, registered: false, ready: false } as unknown as ToolAnswer;
+    return { ok: true, stage: "submitted", payment: { status: "payment-pending", attributionVerified: false, txHash: null }, registered: false, ready: false, state: pNext() } as unknown as ToolAnswer;
   }
   if (name === "hsp_status") {
     if (!p.submitted) return err("wrong_stage", "The payment was not submitted.");
-    p.polls += 1;
     p.confirmed = true;
     return {
       ok: true,
@@ -311,6 +323,7 @@ async function cardAction(name: string, args: Record<string, unknown>, now: numb
       registered: true,
       ready: true,
       pendingLabel: null,
+      state: pNext(),
     } as unknown as ToolAnswer;
   }
   return err("unknown_action", "Unknown payment step.");
@@ -360,7 +373,7 @@ function verifyBest(args: Record<string, unknown>, now: number): ToolAnswer {
   const c = lookup(args, now);
   if (isAnswer(c)) return c;
   c.comparison ??= comparisonFor(c);
-  return { ok: true, card: c.comparison };
+  return { ok: true, card: c.comparison, state: { k: stateToken("k", c.id) } };
 }
 
 export function shareFor(kind: VerdictKind, diffBps: number | null): number {
@@ -396,6 +409,7 @@ export const KIND_CODE: Record<VerdictKind, number> = { buy: 0, partial: 1, refu
 function verdict(args: Record<string, unknown>, now: number): ToolAnswer {
   const c = lookup(args, now);
   if (isAnswer(c)) return c;
+  if (!slotOf(args, "p")) return { ...err("state_missing", "Pay the route fee on the payment card first."), slot: "p" } as ToolAnswer;
   if (!c.payment?.payer || !c.payment.signature) return err("payment_missing", "Pay the route fee on the payment card first.");
   if (!c.payment.confirmed) return err("payment_not_confirmed", "The payment is not confirmed yet.");
   c.comparison ??= comparisonFor(c);
@@ -442,13 +456,14 @@ function verdict(args: Record<string, unknown>, now: number): ToolAnswer {
     stub: true,
   };
   c.verdict = card;
-  return { ok: true, card };
+  return { ok: true, card, state: { k: stateToken("k", c.id), v: stateToken("v", c.id) } };
 }
 
 async function settleAndRecord(args: Record<string, unknown>, now: number): Promise<ToolAnswer> {
   const c = lookup(args, now);
   if (isAnswer(c)) return c;
   if (!c.verdict) return err("verdict_missing", "Ask for the verdict first.");
+  if (slotOf(args, "v") !== stateToken("v", c.id)) return { ...err("state_missing", "The verdict's state is missing."), slot: "v" } as ToolAnswer;
   const sig = typeof args.verdictSig === "string" && /^0x[0-9a-fA-F]{130}$/.test(args.verdictSig) ? (args.verdictSig as Hex) : null;
   if (!sig) return err("bad_signature", "Sign the verdict on its card first.");
   const signer = await recoverTypedDataAddress({ ...asViem(c.verdict.typedData), signature: sig }).catch(() => null);

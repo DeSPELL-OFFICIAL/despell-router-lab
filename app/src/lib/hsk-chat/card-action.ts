@@ -8,11 +8,9 @@ import { CARD_ACTIONS } from "./types";
   older than 30 seconds is built and simulated again before sending). The
   cards call them, never the model.
 
-  They are served by the chat's own route (POST /api/hsk/chat?card=1), not a
-  route of their own: commitments and payment flows live in the memory of the
-  server instance that ran the chat's tools, and on Vercel a separate route is
-  a separate function whose instances do not share it (a payment step there
-  answered unknown_flow). Only these five names pass.
+  They are served by the chat's own route (POST /api/hsk/chat?card=1) and
+  carry the commitment's signed state (args.state, state.ts): the tools keep
+  nothing between calls, so any instance can answer. Only these five names pass.
 */
 
 const take = createChatGate();
@@ -20,7 +18,8 @@ const LIMITS = { perAddressPerMinute: 60, globalPerMinute: 600 };
 // swap_card also counts against the shared measuring counter inside runTool; this keeps one address from using it all.
 const takeMeasuring = createChatGate();
 const MEASURING = { perAddressPerMinute: 6, globalPerMinute: 30 };
-const MAX_BODY_BYTES = 64 * 1024;
+// A step carries the commitment's signed state (hsk/README.md, "State": at most about 50 KB per commitment).
+const MAX_BODY_BYTES = 128 * 1024;
 
 const refuse = (status: number, error: string, message: string) => Response.json({ ok: false, error, message }, { status });
 

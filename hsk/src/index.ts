@@ -22,4 +22,6 @@ export * from "./escrow.ts";
 export { buildSwapCard, SWAP_SLIPPAGE } from "./swap.ts";
 export type { SwapCard, SwapStep } from "./swap.ts";
 export { createHskTools, HSK_TOOLS, CHAT_TOOL_NAMES, CARD_ACTION_NAMES } from "./tools.ts";
+export { createStateSigner, stateBagOf, STATE_SLOTS, MIN_SECRET_CHARS } from "./state.ts";
+export type { StateSigner, StateBag, StateSlot } from "./state.ts";
 export type { HskTools, HskToolsConfig, ToolAnswer } from "./tools.ts";

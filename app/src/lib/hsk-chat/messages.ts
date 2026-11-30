@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai";
 import { z } from "zod";
 import type { FlowEvent } from "./flow";
+import { MAX_TOKEN_CHARS } from "./state";
 import { CHAT_TOOLS, type ChatToolName, type Hex } from "./types";
 
 /*
@@ -16,7 +17,8 @@ export const hskMetadataSchema = z
   .object({
     hsk: z
       .discriminatedUnion("step", [
-        z.object({ step: z.literal("payment"), commitmentId: z.string().max(80), flowId: z.string().max(128), payToken: z.string().max(128) }),
+        // The card's latest payment state (state.p, from its own steps) rides along so the server can check the payment.
+        z.object({ step: z.literal("payment"), commitmentId: z.string().max(80), flowId: z.string().max(128), state: z.record(z.string(), z.string().max(MAX_TOKEN_CHARS)) }),
         z.object({ step: z.literal("verdict"), commitmentId: z.string().max(80), signature: z.string().regex(HEX_SIG) }),
       ])
       .optional(),
@@ -48,7 +50,7 @@ export function eventsFromMessages(messages: readonly HskUIMessage[]): FlowEvent
       const s = m.metadata.hsk;
       events.push(
         s.step === "payment"
-          ? { type: "signed", step: "payment", commitmentId: s.commitmentId, flowId: s.flowId, payToken: s.payToken }
+          ? { type: "signed", step: "payment", commitmentId: s.commitmentId, flowId: s.flowId }
           : { type: "signed", step: "verdict", commitmentId: s.commitmentId, signature: s.signature as Hex },
       );
     }

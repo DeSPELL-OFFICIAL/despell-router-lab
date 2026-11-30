@@ -44,25 +44,33 @@ test("simulated HSP: the payment signs a no-value message and confirms only for 
   assert.ok(router.ok);
   const order = await hsp.createOrder({ promise: promiseFor(router.value), priceUsd: "0.10" });
   assert.ok(order.ok);
-  assert.equal(order.value.orderId, orderIdForFlow(order.value.flowId));
-  assert.equal(order.value.promiseSignature, null);
-  const prepared = await hsp.prepare(order.value.flowId, payer.address);
+  assert.equal(order.value.flow.orderId, orderIdForFlow(order.value.flow.flowId));
+  assert.equal(order.value.flow.promiseSignature, null);
+  const prepared = await hsp.prepare(order.value.known, payer.address);
   assert.ok(prepared.ok);
-  const typed = prepared.value.typedData as { domain: Record<string, unknown>; types: Record<string, unknown>; primaryType: string; message: Record<string, unknown> };
+  const typed = prepared.value.prepared.typedData as { domain: Record<string, unknown>; types: Record<string, unknown>; primaryType: string; message: Record<string, unknown> };
   assert.deepEqual(typed.domain, SIMULATED_DOMAIN);
   assert.equal("chainId" in typed.domain || "verifyingContract" in typed.domain, false, "no chain, no contract: the signature authorizes nothing");
-  assert.equal(prepared.value.amountRaw, "100000");
+  assert.equal(prepared.value.prepared.amountRaw, "100000");
   const sign = (who: typeof payer) =>
     who.signTypedData({ domain: SIMULATED_DOMAIN, types: { SimulatedHspPayment: typed.types.SimulatedHspPayment as never }, primaryType: "SimulatedHspPayment", message: { ...typed.message, amount: 100_000n } as never });
-  const confirmed = { payTo: prepared.value.payTo, payer: payer.address, amountRaw: "100000" };
-  const wrong = await hsp.finalize(order.value.flowId, await sign(stranger), confirmed);
+  const confirmed = { payTo: prepared.value.prepared.payTo, payer: payer.address, amountRaw: "100000" };
+  const known = prepared.value.known;
+  const wrong = await hsp.finalize(known, await sign(stranger), confirmed);
   assert.equal(!wrong.ok && wrong.error, "signature_not_from_payer");
-  const done = await hsp.finalize(order.value.flowId, await sign(payer), confirmed);
+  const done = await hsp.finalize(known, await sign(payer), confirmed);
   assert.ok(done.ok);
-  const submitted = await hsp.submit(order.value.flowId, confirmed);
+  // Nothing is kept between calls: submitting with the state from before finalize is refused, with the new one it goes.
+  assert.equal(((await hsp.submit(known, confirmed)) as { error?: string }).error, "wrong_stage");
+  const submitted = await hsp.submit(done.value.known, confirmed);
   assert.ok(submitted.ok);
-  assert.equal(paymentReady(submitted.value), true);
-  assert.equal(submitted.value.payer, payer.address);
+  assert.equal(paymentReady(submitted.value.flow), true);
+  assert.equal(submitted.value.flow.payer, payer.address);
+  // A second client (another server instance) carries on from the same state.
+  const other = createSimulatedHspClient({ nowSec: () => NOW });
+  const again = await other.status(submitted.value.known, false);
+  assert.ok(again.ok);
+  assert.equal(paymentReady(again.value.flow), true);
 });
 
 type FakeRelay = { fetch: Fetch; requests: { path: string; auth: string | null; body: unknown }[] };
@@ -169,15 +177,23 @@ test("live relay: a promise signed by the relay's router opens the order and the
   assert.ok(router.ok);
   const order = await hsp.createOrder({ promise: promiseFor(router.value), priceUsd: "0.10" });
   assert.ok(order.ok, JSON.stringify(order));
-  assert.ok(order.value.promiseSignature);
+  assert.ok(order.value.flow.promiseSignature);
   const payer = getAddress("0x00000000000000000000000000000000000000b1");
-  const prepared = await hsp.prepare("flow-1", payer);
+  const prepared = await hsp.prepare(order.value.known, payer);
   assert.ok(prepared.ok, JSON.stringify(prepared));
   const confirmed = { payTo: ESCROW, payer, amountRaw: "100000" };
-  assert.ok((await hsp.finalize("flow-1", `0x${"11".repeat(65)}`, confirmed)).ok);
-  const submitted = await hsp.submit("flow-1", confirmed);
+  const finalized = await hsp.finalize(prepared.value.known, `0x${"11".repeat(65)}`, confirmed);
+  assert.ok(finalized.ok);
+  // Another client instance (another server) continues from the carried state alone.
+  const elsewhere = relayClient(relay);
+  const submitted = await elsewhere.submit(finalized.value.known, confirmed);
   assert.ok(submitted.ok);
-  assert.equal(paymentReady(submitted.value), true);
+  assert.equal(paymentReady(submitted.value.flow), true);
+  // A carried payment that is not this relay's (another escrow) is refused before any call.
+  const before = relay.requests.length;
+  const foreign = await elsewhere.status({ ...submitted.value.known, payTo: TOKEN }, false);
+  assert.equal(!foreign.ok && foreign.error, "unknown_flow");
+  assert.equal(relay.requests.length, before);
   // The secret only ever travels in the Authorization header.
   for (const r of relay.requests) {
     assert.equal(r.auth, `Bearer ${SECRET}`);
@@ -210,8 +226,9 @@ test("live relay: a payment authorization for another amount or recipient never 
     const hsp = relayClient(relay);
     const router = await hsp.routerAddress();
     assert.ok(router.ok);
-    assert.ok((await hsp.createOrder({ promise: promiseFor(router.value), priceUsd: "0.10" })).ok);
-    const prepared = await hsp.prepare("flow-1", getAddress("0x00000000000000000000000000000000000000b1"));
+    const order = await hsp.createOrder({ promise: promiseFor(router.value), priceUsd: "0.10" });
+    assert.ok(order.ok);
+    const prepared = await hsp.prepare(order.value.known, getAddress("0x00000000000000000000000000000000000000b1"));
     assert.equal(!prepared.ok && prepared.error, error, tamper);
   }
 });
@@ -222,4 +239,18 @@ test("relay settings: https only (or localhost), and a long secret", () => {
   assert.equal(relayUrlAllowed("http://relay.example"), false);
   assert.equal(relayUrlAllowed("https://user:pw@relay.example"), false);
   assert.throws(() => createRelayHspClient({ url: "https://relay.example", secret: "short", escrow: ESCROW, chainId: CHAIN, token: TOKEN, decimals: 6 }));
+});
+
+test("live relay: the payment cap is the route fee, not whatever the carried payment state says", async () => {
+  // Review note 3 (cac5d4e): the cap came from known.priceRaw; a payment state with a raised cap (it is signed, but
+  // the cap should not rest on that alone) let a 5 USDC authorization through.
+  const relay = fakeRelay({ routerKey: generatePrivateKey(), tamper: "amount" });
+  const hsp = relayClient(relay);
+  const router = await hsp.routerAddress();
+  assert.ok(router.ok);
+  const order = await hsp.createOrder({ promise: promiseFor(router.value), priceUsd: "0.10" });
+  assert.ok(order.ok);
+  const raised = { ...order.value.known, priceRaw: "10000000" };
+  const prepared = await hsp.prepare(raised, getAddress("0x00000000000000000000000000000000000000b1"));
+  assert.equal(!prepared.ok && prepared.error, "payment_wrong_amount");
 });

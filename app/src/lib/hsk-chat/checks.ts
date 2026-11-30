@@ -1,6 +1,6 @@
 import { decodeFunctionData, erc20Abi, getAddress, hashTypedData, isAddress } from "viem";
 import { toViemTypedData } from "./typed-data";
-import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, SwapCardValues, TypedData, VerdictCard, VerdictKind } from "./types";
+import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, SwapCardValues, TcaMessage, TypedData, VerdictCard, VerdictKind } from "./types";
 
 /*
   The cards' own checks. A card trusts nothing the model said and checks
@@ -119,6 +119,13 @@ export function checkComparison(card: ComparisonCard, commitment: CommitmentCard
   return done(p);
 }
 
+const TCA_FIELDS = ["chainId", "blockNumber", "routeHash", "bestRouteHash", "routeOut", "bestOut", "diffBps"] as const;
+
+/** Field by field: the same record can come back from the signed state with its keys in another order. */
+function sameTca(a: TcaMessage, b: TcaMessage): boolean {
+  return TCA_FIELDS.every((f) => String(a[f]).toLowerCase() === String(b[f]).toLowerCase());
+}
+
 export function expectedVerdict(cmp: ComparisonCard): VerdictKind {
   return cmp.sold.verdict === "best" ? "buy" : cmp.sold.verdict === "within_tolerance" ? "partial" : "refund";
 }
@@ -143,10 +150,11 @@ export function checkVerdict(card: VerdictCard, commitment: CommitmentCard | und
   const cmp = comparison ?? card.comparison;
   const cmpCheck = checkComparison(cmp, commitment);
   p.push(...cmpCheck.problems);
-  if (comparison && JSON.stringify(comparison.tca.message) !== JSON.stringify(card.comparison.tca.message)) p.push("The verdict used another comparison.");
+  if (comparison && !sameTca(comparison.tca.message, card.comparison.tca.message)) p.push("The verdict used another comparison.");
   const kind = expectedVerdict(cmp);
   if (card.verdict !== kind) p.push(`The comparison says ${kind}, the verdict says ${card.verdict}.`);
-  const share = expectedShare(kind, cmp.sold.diffBps);
+  // The verdict is judged on judgedDiffBps when the tools give it (fresh quotes count only beyond an allowance).
+  const share = expectedShare(kind, cmp.sold.judgedDiffBps !== undefined ? cmp.sold.judgedDiffBps : cmp.sold.diffBps);
   if (card.sellerShareBps !== share) p.push("The seller's share does not follow the rule.");
   if ((BigInt(card.seller.raw) + BigInt(card.buyer.raw)).toString() !== commitment.fee.raw) p.push("The split does not add up to the route fee.");
   const t = card.typedData;

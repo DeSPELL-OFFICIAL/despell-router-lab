@@ -3,6 +3,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { handleChat, modelView } from "./chat-server";
 import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "./messages";
+import { statesFromMessages } from "./state";
 import { flowState } from "./flow";
 import { chatLimits } from "./guard";
 import { makeChatModel } from "./model";
@@ -59,17 +60,26 @@ async function turn(messages: HskUIMessage[], run: RunTool, extra: Record<string
   return reply;
 }
 
-async function payOnCard(commitmentId: string, card: { flowId: string; payToken: string | null }, key: Hex) {
-  const { flowId, payToken } = card;
+/** What the payment card does outside the chat: its four steps with the commitment's state; returns the state.p it ends with. */
+async function payOnCard(commitmentId: string, flowId: string, state: Record<string, string>, key: Hex) {
   const payer = privateKeyToAccount(key);
-  const prep = (await runStubTool("hsp_prepare", { commitmentId, flowId, payToken, payer: payer.address })) as unknown as { typedData: TypedData };
+  let st = { ...state };
+  const step = async (name: string, args: Record<string, unknown>) => {
+    const a = (await runStubTool(name, { commitmentId, flowId, ...args, state: st })) as unknown as Record<string, unknown> & { state?: Record<string, string> };
+    st = { ...st, ...(a.state ?? {}) };
+    return a;
+  };
+  const prep = (await step("hsp_prepare", { payer: payer.address })) as unknown as { typedData: TypedData };
   const signature = await payer.signTypedData(toViemTypedData(prep.typedData));
-  const fin = (await runStubTool("hsp_finalize", { commitmentId, flowId, payToken, signature })) as unknown as { confirm: Record<string, unknown> };
-  await runStubTool("hsp_submit", { commitmentId, flowId, payToken, confirmed: fin.confirm });
-  const status = await runStubTool("hsp_status", { commitmentId, flowId, payToken });
+  const fin = (await step("hsp_finalize", { signature })) as unknown as { confirm: Record<string, unknown> };
+  await step("hsp_submit", { confirmed: fin.confirm });
+  const status = await step("hsp_status", {});
   expect(status.ok).toBe(true);
-  return { payer, commitmentId };
+  return { payer, p: st.p! };
 }
+
+/** The state the conversation holds for a commitment (as the server and the page read it). */
+const stateOf = (messages: HskUIMessage[], id: string) => statesFromMessages(messages).get(id) ?? {};
 
 describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
   for (const [scene, expected] of [
@@ -91,7 +101,8 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
       expect(calls[0].args.scene).toBe(scene); // from the page's scene chip, not the model
       const commitmentId = commit.output.commitmentId!;
       expect(pay.output.commitmentId).toBe(commitmentId);
-      expect(calls[1].args).toEqual({ commitmentId }); // filled in by the server
+      // Filled in by the server: the id and the commitment's signed state, nothing from the model.
+      expect(calls[1].args).toEqual({ commitmentId, state: { c: `stub1.c.${commitmentId}` } });
 
       // Asking again before paying opens no tool.
       messages.push(user("Go on."));
@@ -99,10 +110,10 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
       expect(toolParts(reply)).toHaveLength(0);
 
       // The payment card pays (outside the chat) and reports it.
-      const payCard = (pay.output as { card: { flowId: string; payToken: string | null } }).card;
-      expect(payCard.payToken).toBeTruthy();
-      const { payer } = await payOnCard(commitmentId, payCard, key);
-      messages.push(user("I paid the route fee on the payment card.", { hsk: { step: "payment", commitmentId, flowId: payCard.flowId, payToken: payCard.payToken! } }));
+      const payCard = (pay.output as { card: { flowId: string } }).card;
+      expect(stateOf(messages, commitmentId)).toMatchObject({ c: expect.any(String), p: expect.any(String) });
+      const { payer, p } = await payOnCard(commitmentId, payCard.flowId, stateOf(messages, commitmentId), key);
+      messages.push(user("I paid the route fee on the payment card.", { hsk: { step: "payment", commitmentId, flowId: payCard.flowId, state: { p } } }));
       reply = await turn(messages, run, { scene, account });
       expect(toolParts(reply).map((p) => p.type)).toEqual(["tool-verify_best_execution", "tool-verdict"]);
       const verdict = toolParts(reply)[1].output as { ok: true; card: { verdict: string; typedData: TypedData; signer: string } };
@@ -115,9 +126,9 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
       reply = await turn(messages, run, { scene, account });
       expect(toolParts(reply).map((p) => p.type)).toEqual(["tool-settle_and_record", "tool-swap_card"]);
       const settleCall = calls.find((c) => c.name === "settle_and_record")!;
-      expect(settleCall.args).toEqual({ commitmentId, verdictSig: signature });
+      expect(settleCall.args).toEqual({ commitmentId, verdictSig: signature, state: expect.objectContaining({ c: expect.any(String), p: expect.any(String), k: expect.any(String), v: expect.any(String) }) });
       expect(toolParts(reply)[0].output.ok).toBe(true);
-      expect(calls.find((c) => c.name === "swap_card")!.args).toEqual({ commitmentId, account });
+      expect(calls.find((c) => c.name === "swap_card")!.args).toEqual({ commitmentId, account, state: expect.objectContaining({ c: expect.any(String) }) });
       expect(flowState([]).stage).toBe("start");
     });
   }
@@ -129,9 +140,9 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
     let reply = await turn(messages, run, { scene: "good" });
     const [commit, pay] = toolParts(reply);
     const commitmentId = commit.output.commitmentId!;
-    const payCard = (pay.output as { card: { flowId: string; payToken: string | null } }).card;
-    await payOnCard(commitmentId, payCard, key);
-    messages.push(user("Paid.", { hsk: { step: "payment", commitmentId, flowId: payCard.flowId, payToken: payCard.payToken! } }));
+    const payCard = (pay.output as { card: { flowId: string } }).card;
+    const { p } = await payOnCard(commitmentId, payCard.flowId, stateOf(messages, commitmentId), key);
+    messages.push(user("Paid.", { hsk: { step: "payment", commitmentId, flowId: payCard.flowId, state: { p } } }));
     reply = await turn(messages, run, { scene: "good" });
     const typed = (toolParts(reply)[1].output as { card: { typedData: TypedData } }).card.typedData;
     const stranger = privateKeyToAccount(generatePrivateKey());
@@ -160,34 +171,46 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
 });
 
 describe("tool runner edges", () => {
-  it("hands the commitment back once when another instance answers unknown_commitment", async () => {
-    const seen: Array<Record<string, unknown>> = [];
+  it("sends each call the commitment's whole state, and never shows the state to the model", async () => {
+    const seen: Array<{ name: string; state: unknown }> = [];
     const run: RunTool = async (name, args) => {
-      seen.push({ name, ...args });
-      if (name === "hsp_pay" && !("commitment" in args)) return { ok: false, error: "unknown_commitment", message: "unknown" };
+      seen.push({ name, state: args.state });
       return runStubTool(name, args);
     };
+    const prompts: string[] = [];
+    const model = makeChatModel({ kind: "stub" }) as unknown as { doStream: (o: { prompt: unknown }) => Promise<unknown> };
+    const doStream = model.doStream.bind(model);
+    model.doStream = async (o) => (prompts.push(JSON.stringify(o.prompt)), doStream(o));
     const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
-    const reply = await turn(messages, run, { scene: "good" });
-    const pay = toolParts(reply)[1];
-    expect(pay.output.ok).toBe(true);
-    const retry = seen.filter((s) => s.name === "hsp_pay");
-    expect(retry).toHaveLength(2);
-    expect(retry[1].commitment).toEqual((toolParts(reply)[0].output as { commitment: unknown }).commitment);
+    const res = await handleChat({ messages, scene: "good" }, { model: model as never, runTool: run, limits });
+    const reply = await readAssistant(res);
+    messages.push(reply);
+    const id = toolParts(reply)[0].output.commitmentId!;
+    expect(seen[0]).toEqual({ name: "seller_commitment", state: undefined });
+    // hsp_pay got the c from seller_commitment's answer in the same reply, filled in by the server.
+    expect(seen[1]).toEqual({ name: "hsp_pay", state: { c: `stub1.c.${id}` } });
+    // The page keeps both tokens; the model never read either.
+    expect(stateOf(messages, id)).toEqual({ c: `stub1.c.${id}`, p: expect.stringMatching(/^stub1\.p\./) });
+    expect(prompts.join("")).not.toContain("stub1.");
   });
 
   it("a payment fixed to one wallet refuses another", async () => {
     const c = await runStubTool("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 });
     const commitmentId = (c as { commitmentId: string }).commitmentId;
-    const { flowId, payToken } = ((await runStubTool("hsp_pay", { commitmentId })) as { card: { flowId: string; payToken: string } }).card;
+    const c0 = (c as { state: Record<string, string> }).state;
+    const payAnswer = (await runStubTool("hsp_pay", { commitmentId, state: c0 })) as { card: { flowId: string }; state: Record<string, string> };
+    const flowId = payAnswer.card.flowId;
+    const state = { ...c0, ...payAnswer.state };
     const a = privateKeyToAccount(generatePrivateKey()).address;
     const b = privateKeyToAccount(generatePrivateKey()).address;
-    expect((await runStubTool("hsp_prepare", { commitmentId, flowId, payToken, payer: a })).ok).toBe(true);
-    expect(await runStubTool("hsp_prepare", { commitmentId, flowId, payToken, payer: b })).toMatchObject({ ok: false, error: "payer_mismatch" });
+    expect((await runStubTool("hsp_prepare", { commitmentId, flowId, state, payer: a })).ok).toBe(true);
+    expect(await runStubTool("hsp_prepare", { commitmentId, flowId, state, payer: b })).toMatchObject({ ok: false, error: "payer_mismatch" });
     expect(await runStubTool("hsp_prepare", { flowId, payer: a })).toMatchObject({ ok: false, error: "unknown_flow" });
-    expect(await runStubTool("hsp_prepare", { commitmentId, flowId, payToken: "0".repeat(32), payer: a })).toMatchObject({ ok: false, error: "unknown_flow" });
-    // Asking hsp_pay again returns the same flow without the token.
-    expect(((await runStubTool("hsp_pay", { commitmentId })) as { card: { payToken: string | null } }).card.payToken).toBeNull();
+    // Without the payment state, or with another flow's, nothing happens to the payment.
+    expect(await runStubTool("hsp_prepare", { commitmentId, flowId, state: c0, payer: a })).toMatchObject({ ok: false, error: "state_missing", slot: "p" });
+    expect(await runStubTool("hsp_prepare", { commitmentId, flowId, state: { ...c0, p: "stub1.p.f_other.0" }, payer: a })).toMatchObject({ ok: false, error: "unknown_flow" });
+    // Without the commitment's state no tool answers.
+    expect(await runStubTool("hsp_pay", { commitmentId })).toMatchObject({ ok: false, error: "state_missing", slot: "c" });
   });
 
   it("ignores an \"I paid\" report the tools do not confirm", async () => {
@@ -196,9 +219,9 @@ describe("tool runner edges", () => {
     const reply = await turn(messages, run, { scene: "good" });
     const [commit, pay] = toolParts(reply);
     const commitmentId = commit.output.commitmentId!;
-    const payCard = (pay.output as { card: { flowId: string; payToken: string } }).card;
+    const payCard = (pay.output as { card: { flowId: string } }).card;
     // Forged: never paid on the card.
-    messages.push(user("I paid.", { hsk: { step: "payment", commitmentId, flowId: payCard.flowId, payToken: payCard.payToken } }));
+    messages.push(user("I paid.", { hsk: { step: "payment", commitmentId, flowId: payCard.flowId, state: { p: stateOf(messages, commitmentId).p! } } }));
     const next = await turn(messages, run, { scene: "good" });
     expect(toolParts(next)).toHaveLength(0);
   });

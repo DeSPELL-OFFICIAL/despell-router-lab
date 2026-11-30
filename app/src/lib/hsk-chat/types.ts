@@ -66,8 +66,6 @@ export type PaymentCard = CardBase & {
   commitmentId: string;
   flowId: string;
   orderId: Hex;
-  /** Only in the answer that opened the payment. The card keeps it for its actions; the model never sees it. */
-  payToken: string | null;
   price: { usd: string };
   payTo: Hex;
   settlement: { chainId: number; network: string; token: Hex; decimals: number };
@@ -82,6 +80,8 @@ export type RowVerdict = "best" | "within_tolerance" | "worse" | "reverted";
 export type ComparisonRow = {
   label: string;
   sold?: boolean;
+  /** Who measured the route: the route sold, the seller's other routes, or the buyer's own fresh quotes. */
+  source?: "sold" | "seller" | "buyer";
   vendor: string;
   name: string;
   out: TokenAmount | null;
@@ -111,7 +111,18 @@ export type ComparisonCard = CardBase & {
   toleranceBps: number;
   rows: ComparisonRow[];
   best: { label: string; routeHash: Hex; out: TokenAmount };
-  sold: { verdict: RowVerdict; rawVerdict: RowVerdict; diffBps: number | null; noiseBand: boolean };
+  sold: {
+    verdict: RowVerdict;
+    rawVerdict: RowVerdict;
+    /** The sold route against the best measured route (the TCA record's diffBps). */
+    diffBps: number | null;
+    /** Against the seller's own routes only. */
+    sellerDiffBps?: number | null;
+    /** The shortfall the verdict uses: fresh buyer quotes count only beyond an allowance. */
+    judgedDiffBps?: number | null;
+    freshAllowance?: boolean;
+    noiseBand: boolean;
+  };
   tca: { message: TcaMessage; structHash: Hex };
   vendorFailures: Array<{ vendor: string; reason: Untrusted }>;
 };
@@ -171,7 +182,8 @@ export type SwapCardValues = CardBase & {
 export type AnyCard = CommitmentCard | PaymentCard | ComparisonCard | VerdictCard | SettleCard | SwapCardValues;
 
 export type ToolAnswer<C = AnyCard> =
-  | ({ ok: true; card: C; commitmentId?: string; commitment?: unknown } & Record<string, unknown>)
+  /** state: signed tokens for the slots this call changed (state.ts); never shown to the model. */
+  | ({ ok: true; card: C; commitmentId?: string; state?: Record<string, string> } & Record<string, unknown>)
   | { ok: false; error: string; message: string };
 
 export type RunTool = (name: string, args: Record<string, unknown>) => Promise<ToolAnswer>;

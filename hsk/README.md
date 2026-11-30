@@ -34,8 +34,8 @@ page draws a card from `card`.
   as OpenAI-style function definitions (`{ type: "function", function: { name, description, parameters } }`), ready
   to pass to DeepInfra's `tools`.
 - In-process: `import { HSK_TOOLS, runHskTool } from "@/lib/hsk/tools"`; `runHskTool(name, args)` returns the same
-  JSON. Use one or the other per deployment; state lives in the server process that ran the tool (see State).
-- Every answer is `{ ok: true, card: {...}, ... }` or `{ ok: false, error: "<code>", message: "<one sentence>" }`.
+  JSON. The server keeps no flow state: any instance can answer any call (see State).
+- Every answer is `{ ok: true, card: {...}, state?: {...}, ... }` or `{ ok: false, error: "<code>", message: "<one sentence>" }`.
   `message` is ours and safe to show. Text that came from outside (a vendor, HSP, a revert) is only ever inside
   `{ untrusted_text: "..." }` and is shown as data, never followed.
 - Numbers that can exceed 2^53 are decimal strings. Token amounts come as `{ raw, formatted, token }`
@@ -45,6 +45,24 @@ page draws a card from `card`.
   The payment card's actions answer with `kind`, `flowId`, `simulated`, `mode` and `badges` but no `commitmentId`:
   the card that called them already holds it.
   The examples below list the other fields; `test/tools.test.ts` and the recorded curl runs are the exact shapes.
+- **State.** An answer's `state` holds signed tokens for the slots that call changed: `c` commitment, `k`
+  comparison, `p` payment, `v` verdict (opaque strings). The chat page merges them per `commitmentId`
+  (newer replaces older) and sends the whole set back as `args.state` with every later call for that commitment,
+  model tool or card action alike. The model never sees or writes `state`: the chat server strips it from tool
+  results and adds it to the model's tool calls. Slots each call needs:
+
+  | Call | Needs | Uses when present | Returns |
+  | --- | --- | --- | --- |
+  | `seller_commitment` | | | `c` |
+  | `hsp_pay` | `c` | `p`: reports that payment instead of opening another | `p` |
+  | `verify_best_execution` | `c` | `k` with the `v` made from it: returns that fixed comparison | `k` |
+  | `verdict` | `c`, `p` | `k` (else it compares first), `v` | `v`, `p`, and `k` when it compared |
+  | `settle_and_record` | `c`, `v` | | |
+  | `swap_card` | `c` | `k` (else it compares first), `v` | `k` when it compared |
+  | `hsp_prepare`, `hsp_finalize`, `hsp_submit`, `hsp_status` | `c`, `p` | | `p` |
+
+  State errors: `state_missing` (with `slot`), `state_invalid` (not this server's signature, altered, or another
+  commitment's or payment's), `state_expired`, `state_secret_missing` (the server has no `HSK_STATE_SECRET`).
 
 ### Demo scope
 
@@ -70,7 +88,7 @@ empty. Only the final swap uses the person's own address.
 {
   "ok": true,
   "commitmentId": "c_3f9a…",            // 16 bytes hex after c_
-  "commitment": { … },                    // the stored record; pass it back if a later tool says unknown_commitment
+  "state": { "c": "hsk1.c.…" },            // keep it for every later call of this commitment
   "card": {
     "kind": "seller_commitment",
     "commitmentId": "c_…",
@@ -116,7 +134,6 @@ Errors: `unsupported_pair`, `amount_out_of_range`, `no_vendor_quotes`, `block_un
     "commitmentId": "c_…",
     // plus the payment state, as in hsp_status: payer, amount, payment, registered, pendingLabel, pollingStopped
     "flowId": "…", "orderId": "0x…",       // orderId: the escrow order id (bytes32)
-    "payToken": "…" | null,                 // 32 hex; only in the answer that opened the payment (card actions need it)
     "price": { "usd": "0.10" },
     "payTo": "0x…",                          // the settlement escrow (HSP pays into it)
     "settlement": { "chainId": 11155111, "network": "…", "token": "0x…", "decimals": 6 },
@@ -146,27 +163,25 @@ also carries `simulated` (true until HSP QA allows the relay), `mode` and `badge
 
 | Action | Body | `card` |
 | --- | --- | --- |
-| `hsp_prepare` | `{ commitmentId, flowId, payToken, payer }` | `{ kind: "hsp_prepare", flowId, payTo, payer, amount: {raw, formatted, token}, amountRaw, quoteExpiresAt, balanceSufficient, typedData, simulated }`. Show `payTo`, `payer`, `amount`; sign `typedData` unchanged, and only if `balanceSufficient` |
-| `hsp_finalize` | `{ commitmentId, flowId, payToken, signature, confirmed: { payTo, payer, amountRaw } }` | `{ kind: "hsp_finalize", flowId, confirm: { payTo, payer, amountRaw } }`: show again before submit |
-| `hsp_submit` | `{ commitmentId, flowId, payToken, confirmed: { payTo, payer, amountRaw } }` | `{ kind: "hsp_status", ...flow, steps, ready }` (same as `hsp_status`) |
-| `hsp_status` | `{ commitmentId, flowId, payToken, refresh? }` | `{ kind: "hsp_status", flowId, orderId, stage, payTo, settlement, payer, amount, payment: { status, attributionVerified, txHash, statusReason } \| null, registered, pendingLabel, pollingStopped, steps, ready }` |
+| `hsp_prepare` | `{ commitmentId, flowId, state, payer }` | `{ kind: "hsp_prepare", flowId, payTo, payer, amount: {raw, formatted, token}, amountRaw, quoteExpiresAt, balanceSufficient, typedData, simulated }`. Show `payTo`, `payer`, `amount`; sign `typedData` unchanged, and only if `balanceSufficient` |
+| `hsp_finalize` | `{ commitmentId, flowId, state, signature, confirmed: { payTo, payer, amountRaw } }` | `{ kind: "hsp_finalize", flowId, confirm: { payTo, payer, amountRaw } }`: show again before submit |
+| `hsp_submit` | `{ commitmentId, flowId, state, confirmed: { payTo, payer, amountRaw } }` | `{ kind: "hsp_status", ...flow, steps, ready }` (same as `hsp_status`) |
+| `hsp_status` | `{ commitmentId, flowId, state, refresh? }` | `{ kind: "hsp_status", flowId, orderId, stage, payTo, settlement, payer, amount, payment: { status, attributionVerified, txHash, statusReason } \| null, registered, pendingLabel, pollingStopped, steps, ready }` |
 
 `ready` is true once the payment is `payment-safe` or later, attributed, and registered with the escrow: from then
 on `verdict` works.
 
-Every action names the commitment, the flow and the `payToken` (`unknown_flow` otherwise). `payToken` is in the
-`hsp_pay` answer that opened the payment and in no other answer (calling `hsp_pay` again returns the same flow with
-`payToken: null`): the payment card keeps it, and the chat page should not pass it to the model. The first
-`hsp_prepare` fixes the paying wallet; preparing again (after a quote expired) works for that wallet only
-(`payer_mismatch` otherwise).
+Each action answers with an updated `state.p`. The flow named must be the one in `state.p` (`unknown_flow`
+otherwise): the payment state is the permission to act on the payment, so the chat page keeps it out of the model's
+view. The first `hsp_prepare` writes the paying wallet into `state.p`; preparing again (after a quote expired) works
+for that wallet only (`payer_mismatch` otherwise).
 
 In simulated mode `typedData` is a `SimulatedHspPayment` message under the domain `DeSpell HSP simulation (no value)`
 with no chain and no contract, so the signature cannot move any token anywhere. The fake checks that it recovers to
 `payer` and then reports `payment-safe` with `attributionVerified: true` and `txHash: null` (there is no payment
 transaction).
 
-Errors: `unknown_commitment`, `commitment_expired`, `commitment_not_ours` (live: a handed-back commitment is never
-sent for the router's signature), `router_signature_invalid` (live: the relay's signature does not recover to its
+Errors: the state errors, `commitment_expired`, `router_signature_invalid` (live: the relay's signature does not recover to its
 router address), `hsp_unavailable`, `hsp_not_configured`, `quote_expired` (run `hsp_prepare` again), `wrong_stage`,
 `payer_mismatch`, `unknown_flow`.
 
@@ -185,12 +200,13 @@ router address), `hsp_unavailable`, `hsp_not_configured`, `quote_expired` (run `
     "basis": "WETH received at block N, eth_simulateV1, approve + swap per route",
     "toleranceBps": 10,
     "rows": [
-      { "label": "sold", "sold": true, "vendor": "KyberSwap", "name": "KyberSwap",
+      { "label": "sold", "sold": true, "source": "sold" | "seller" | "buyer", "vendor": "KyberSwap", "name": "KyberSwap",
         "out": { … } | null, "diffBps": 0 | null, "verdict": "best" | "within_tolerance" | "worse" | "reverted",
         "routeHash": "0x…", "gasUsed": 151234 | null, "revert": { "untrusted_text": "…" } }
     ],
     "best": { "label": "buyer_lifi", "routeHash": "0x…", "out": { … } },
-    "sold": { "verdict": "best", "rawVerdict": "within_tolerance", "diffBps": -1, "noiseBand": true },
+    "sold": { "verdict": "best", "rawVerdict": "within_tolerance", "diffBps": -6, "sellerDiffBps": 0,
+              "judgedDiffBps": 0, "freshAllowance": true, "noiseBand": false },
     "tca": { "message": { chainId, blockNumber, routeHash, bestRouteHash, routeOut, bestOut, diffBps }, "structHash": "0x…" },
     "vendorFailures": [ { "vendor": "OpenOcean", "reason": { "untrusted_text": "http_429" } } ],
     "checkedAt": 1764500000,
@@ -200,12 +216,35 @@ router address), `hsp_unavailable`, `hsp_not_configured`, `quote_expired` (run `
 }
 ```
 
-Rows: the sold route plus the buyer's own quotes (LI.FI, KyberSwap, OpenOcean, fetched fresh by the buyer, never
-taken from the seller). At least three rows must be measured or the tool refuses (`not_enough_candidates`).
-`diffBps = -ceil((bestOut - out) * 10000 / bestOut)`, so any shortfall is at least -1. The buyer treats a shortfall of
-1 or 2 bps as best (`noiseBand: true`): the seller and the buyer fetch quotes seconds apart.
+Rows, all measured at block N from the same address:
+- `sold`: the route sold.
+- `seller`: every other route the seller measured, with the same calldata (carried in `c`). The same calldata at the
+  same block gives exactly what it gave the seller, so this part of the comparison is deterministic.
+- `buyer`: the buyer's own quotes from LI.FI, KyberSwap and OpenOcean, fetched now and never taken from the seller.
 
-Errors: `unknown_commitment`, `commitment_expired` (block passed: ask for a new commitment), `no_vendor_quotes`,
+At least three rows must be measured or the tool refuses (`not_enough_candidates`).
+`diffBps = -ceil((bestOut - out) * 10000 / bestOut)`, so any shortfall is at least -1.
+
+The buyer's quotes are built on pool state after block N, so at block N they can beat every route the seller could
+have used then (in production an honest sale came out 3 to 6 bps short of a quote fetched seconds later). The verdict
+therefore uses `judgedDiffBps = min(sellerDiffBps, diffBps + 10)`:
+- `sellerDiffBps`: the sold route against the best of the seller's own routes, counted in full;
+- `diffBps`: against the best of all rows, with a 10 bps freshness allowance (`FRESH_QUOTE_BAND_BPS`). A seller that
+  hid a better route still pays for whatever it hid beyond 10 bps.
+
+A judged shortfall of 1 or 2 bps counts as best (`noiseBand: true`). The TCA record and `diffBps` keep what was
+measured; `freshAllowance: true` says the allowance changed the outcome.
+
+What the two allowances add up to, for a seller that is best among its own routes but did not list a better one the
+buyer found: up to 12 bps better (10 freshness + 2 noise) the sale is still a buy; from 13 bps the seller keeps less
+(partial); a refund needs the hidden route to be more than the promised tolerance plus 10 bps better (more than 20 bps
+when the tolerance is 10). This is the buyer's rule, chosen so an honest sale is not penalized for quotes fetched
+seconds later; it is listed for the team to confirm.
+
+The comparison needs at least three measured routes and at least one of the buyer's own (`not_enough_candidates`
+otherwise): the seller's routes alone only show the seller agreeing with itself.
+
+Errors: the state errors, `commitment_expired` (block passed: ask for a new commitment), `no_vendor_quotes`,
 `not_enough_candidates`, `block_unavailable`, `simulation_unavailable`, `insufficient_balance`.
 
 ### 4. `verdict`
@@ -233,10 +272,11 @@ Errors: `unknown_commitment`, `commitment_expired` (block passed: ask for a new 
 }
 ```
 
-The person signs `typedData` with `eth_signTypedData_v4` from `signer`. If no comparison is stored for the commitment,
-`verdict` runs one first and returns it in `comparison`.
+The person signs `typedData` with `eth_signTypedData_v4` from `signer`. Without `state.k`, `verdict` compares first
+and returns that comparison in `comparison` and `state.k`. The verdict follows from `k` and `p` alone, so the same
+state gives the same `digest` on any instance, any number of times.
 
-Errors: `unknown_commitment`, `payment_missing` (run `hsp_pay` and pay first: the verdict names the escrow order),
+Errors: the state errors (`state_missing` for `p`: run `hsp_pay` and pay first, the verdict names the escrow order),
 `payment_not_confirmed`, plus the `verify_best_execution` errors.
 
 ### 5. `settle_and_record`
@@ -308,30 +348,47 @@ leaves, and the WETH arriving at `account` is at least `compared.floor`: 98% of 
 is `passed`, the same rule as the `/swap` card, and re-runs the tool right before sending if the quote is older than
 30 seconds. The approval covers this swap's amount only.
 
-Errors: `unknown_commitment`, `account_invalid`, `vendor_unavailable`.
+Errors: the state errors, `account_invalid`, `vendor_unavailable`.
 
 ### State
 
-Everything is kept in the memory of the server process that ran the tool, for an hour after its last use:
-commitments, comparisons, verdicts, the payments this server opened (with their pay tokens) and simulated HSP
-payments. An entry that holds a payment or a verdict is never pushed out for a newer one; when only such entries are
-left, a new commitment is refused (`server_busy`).
+The server keeps nothing between calls (only a five-minute cache of which contracts are deployed). What a call
+established goes back to the caller as signed tokens, `hsk1.<slot>.<payload>.<mac>`: the payload is base64url of
+raw-deflated JSON, the
+mac HMAC-SHA256 under `HSK_STATE_SECRET` (`src/state.ts`). A valid mac means this server issued exactly that, so every
+instance of the deployment (same secret) can take the next call, and nothing in it can be forged or moved to another
+slot or commitment. The secret moves no money; it only recognizes this server's own state. Without it on Vercel the
+tools refuse; on a local machine each process makes up its own.
 
-One payment per commitment and one verdict per commitment: `hsp_pay` never opens a second order (a failed status read
-is returned as the error), and once `verdict` has answered, it and `verify_best_execution` return that same verdict
-and comparison, so a signature over it stays valid. Calls that arrive at the same time share one comparison and one
-verdict.
+| Slot | Carries | Lives |
+| --- | --- | --- |
+| `c` | the commitment (promise, seller ranking, and the calldata of every route the seller measured) | until the promise expires, plus a day |
+| `k` | one comparison (rows, best, sold verdict, TCA) | as `c` |
+| `p` | one payment: flow and escrow order ids, the price cap in the token's decimals, where it pays, the payer once prepared, the simulated step | a day |
+| `v` | one verdict: the EIP-712 message, its digest, and which `k` and payment it was made from | a day |
 
-If a tool answers `unknown_commitment` (another server instance took the call), pass the `commitment` object from
-`seller_commitment`'s answer back in the optional `commitment` argument (every tool's schema has it). The server
-checks it again (route hash from the calldata, promise hash, pair, amount, seller) and refuses an expired one. A
-handed-back commitment can be compared and swapped, and pay a simulated fee; in live HSP mode it is never sent to the
-relay for the router's signature (`commitment_not_ours`).
+What used to rest on server memory, and what holds it now:
 
-Known limit: a payment and its verdict belong to the instance that opened the payment. The relay keeps the live order,
-but this server refuses card actions and verdicts for a payment it did not open, so a payment cannot move to another
-instance. Run the demo on one server process (local `next start`, or one warm serverless instance); sharing this state
-across instances needs a shared store, which this demo does not have.
+- Only commitments this server's seller made are sent to the relay for the router's signature: a `c` without this
+  server's mac is refused before anything is called.
+- One verdict per comparison and payment: the verdict is computed from `k` and `p` alone, so asking again (on any
+  instance, or several at once) gives the same digest. `settle_and_record` checks the signature against the message
+  inside `v`, so the verdict signed is always the verdict settled. A buyer can ask for a fresh comparison and get
+  another verdict; the buyer can sign any verdict with their own wallet anyway, which is the escrow's trust assumption
+  (Contracts). Money moves once because the escrow settles an order once and records an (order, buyer) once.
+- The paying wallet is fixed in `p` by the first prepare. Holding `p` is the permission to act on the payment, as the
+  pay token was before.
+- Live payments are asked about on the relay, whose ledger is the source of truth; the relay refuses a second submit.
+
+Known gap: `hsp_pay` called with `c` but without the `p` from an earlier `hsp_pay` opens another order. No money moves
+(that order is never paid), and every later step uses the payment in the `p` the caller holds. Simulated payments get
+the same flow id again (it is derived from the commitment).
+
+Size: payloads are deflated (calldata is mostly zero bytes). `c` is at most 40 KB: if the seller's routes' calldata
+would make it larger, the routes that gave the least are left out one at a time, never the sold route or the
+seller's best (`commitment_too_large` if even that does not fit). `k` is up to about 6 KB, `p` and `v` 1 to 2 KB. So
+one commitment's whole state is at most about 50 KB; the chat and card-action routes should take request bodies of
+at least 128 KB.
 
 ### Environment
 
@@ -345,6 +402,7 @@ across instances needs a shared store, which this demo does not have.
 | `HSK_COMMITMENT_TTL_SECONDS` | Promise lifetime, 300 to 3600, default 600 (the relay refuses less than 300) |
 | `HSK_ROUTER_ADDRESS` | Public router address the simulated mode names as seller (the relay's router key address). Empty: the zero address |
 | `LIFI_API_KEY` | Optional LI.FI API key, sent as `x-lifi-api-key` to raise its keyless rate limit (server only; shared with `cmc/`) |
+| `HSK_STATE_SECRET` | Signs the state handed back (32+ random characters, e.g. `openssl rand -hex 32`; comma separated to rotate, the first signs). Server only, moves no money. Required on Vercel |
 
 ## Contracts (`contracts/`)
 
@@ -367,6 +425,11 @@ What the contract trusts and does not:
 - `record` is open to the verdict's buyer or the registrar only, once per (order id, buyer): the settlement reference
   is not signed, so a stranger cannot record a real signature with a wrong reference first. A zero `settlementTx`
   means there was no settlement transaction (a simulated HSP payment).
+
+Deployed on HashKey Chain (177) on 2026-11-30, source verified:
+[`0x321dB6a8b9eB320c761a8f801FE4757e60f2484A`](https://hsk.blockscout.com/address/0x321dB6a8b9eB320c761a8f801FE4757e60f2484A)
+(token USDT, no registrar: the verdict's buyer records). The same address holds an unrelated contract on Reactive
+Lasna (`reactive/` PoolReflex): both were the deploying wallet's first contract, on different chains.
 
 The order and view functions keep the relay's interface (`register`, `orders`, `TOKEN`, `REGISTRAR`,
 `unregisteredBalance`), so the relay VM registers HSP payments against this contract unchanged.

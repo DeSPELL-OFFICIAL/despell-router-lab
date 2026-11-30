@@ -11,7 +11,7 @@
 
 import { writeFileSync } from "node:fs";
 import { getAddress } from "viem";
-import { buyerCheck } from "../src/buyer.ts";
+import { buyerCheck, soldJudgement } from "../src/buyer.ts";
 import { DEFAULT_BASE_RPC_URL, ROUTE_FEE_RAW } from "../src/constants.ts";
 import { isScene, type Scene } from "../src/commitment.ts";
 import { rpcCall, type Fetch, type RpcOptions } from "../src/rpc.ts";
@@ -96,8 +96,10 @@ for (const scene of scenes.length > 0 ? scenes : (["good", "partial", "bad"] as 
   const k = checked.check;
   for (const row of k.rows) console.log(`    buyer   ${(row.sold ? "* " : "  ") + row.name.padEnd(22)} ${String(row.out).padStart(20)} ${String(row.diffBps).padStart(6)} ${row.verdict}${row.revert ? ` (${row.revert.slice(0, 50)})` : ""}`);
   if (k.vendorFailures.length) console.log("    buyer failures", k.vendorFailures);
-  const draft = verdictDraft({ verdict: k.sold.verdict, diffBps: k.sold.diffBps }, ROUTE_FEE_RAW);
-  console.log(`[${scene}] sold ${k.sold.rawVerdict} ${k.sold.diffBps} bps${k.sold.noiseBand ? " (noise band)" : ""} -> ${draft.kind} share ${draft.sellerShareBps}`);
+  const draft = verdictDraft(soldJudgement(k), ROUTE_FEE_RAW);
+  console.log(
+    `[${scene}] sold ${k.sold.rawVerdict} ${k.sold.diffBps} bps (seller routes ${k.sold.sellerDiffBps}, judged ${k.sold.judgedDiffBps})${k.sold.noiseBand ? " (noise band)" : ""} -> ${draft.kind} share ${draft.sellerShareBps}`,
+  );
   if (recordPath) {
     writeFileSync(recordPath, `${JSON.stringify({ scene, amount: amount.toString(), commitment: c, exchanges: slim(exchanges) }, null, 1)}\n`);
     console.log(`recorded ${exchanges.length} exchanges to ${recordPath}`);

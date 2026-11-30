@@ -5,7 +5,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { WagmiProvider } from "wagmi";
 import { makeWagmiConfig } from "@/components/wallet/config";
-import { checkCommitment, checkComparison, checkPaymentToSign, checkSwap } from "@/lib/hsk-chat/checks";
+import { checkCommitment, checkComparison, checkPaymentToSign, checkSwap, checkVerdict } from "@/lib/hsk-chat/checks";
 import { encodeFunctionData, erc20Abi, hashTypedData } from "viem";
 import { runStubTool } from "@/lib/hsk-chat/stub-tools";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
@@ -36,9 +36,15 @@ async function walk(scene: Scene) {
   if (!c.ok) throw new Error(c.message);
   const commitmentId = c.commitmentId as string;
   const commitment = { ...(c.card as CommitmentCard), commitmentId };
-  const pay = await runStubTool("hsp_pay", { commitmentId });
-  const payment = (pay as { card: PaymentCard }).card;
-  const prep = (await runStubTool("hsp_prepare", { commitmentId, flowId: payment.flowId, payToken: payment.payToken, payer: payer.address })) as unknown as {
+  let state: Record<string, string> = { ...(c as { state: Record<string, string> }).state };
+  const run = async (name: string, args: Record<string, unknown>) => {
+    const a = (await runStubTool(name, { commitmentId, ...args, state })) as unknown as Record<string, unknown> & { state?: Record<string, string> };
+    state = { ...state, ...(a.state ?? {}) };
+    return a;
+  };
+  const pay = await run("hsp_pay", {});
+  const payment = (pay as unknown as { card: PaymentCard }).card;
+  const prep = (await run("hsp_prepare", { flowId: payment.flowId, payer: payer.address })) as unknown as {
     payTo: Hex;
     payer: Hex;
     amount: { raw: string; formatted: string; token: string };
@@ -46,12 +52,12 @@ async function walk(scene: Scene) {
     balanceSufficient: boolean;
   };
   const signature = await payer.signTypedData(toViemTypedData(prep.typedData));
-  const fin = (await runStubTool("hsp_finalize", { commitmentId, flowId: payment.flowId, payToken: payment.payToken, signature })) as unknown as { confirm: unknown };
-  await runStubTool("hsp_submit", { commitmentId, flowId: payment.flowId, payToken: payment.payToken, confirmed: fin.confirm });
-  await runStubTool("hsp_status", { commitmentId, flowId: payment.flowId, payToken: payment.payToken });
-  const comparison = ((await runStubTool("verify_best_execution", { commitmentId })) as { card: ComparisonCard }).card;
-  const verdict = ((await runStubTool("verdict", { commitmentId })) as { card: VerdictCard }).card;
-  const swap = ((await runStubTool("swap_card", { commitmentId, account: payer.address })) as { card: SwapCardValues }).card;
+  const fin = (await run("hsp_finalize", { flowId: payment.flowId, signature })) as unknown as { confirm: unknown };
+  await run("hsp_submit", { flowId: payment.flowId, confirmed: fin.confirm });
+  await run("hsp_status", { flowId: payment.flowId });
+  const comparison = ((await run("verify_best_execution", {})) as unknown as { card: ComparisonCard }).card;
+  const verdict = ((await run("verdict", {})) as unknown as { card: VerdictCard }).card;
+  const swap = ((await run("swap_card", { account: payer.address })) as unknown as { card: SwapCardValues }).card;
   return { payer, commitment, payment, prep, comparison, verdict, swap };
 }
 
@@ -171,5 +177,47 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     expect(html).toContain("That signature was not accepted");
     expect(button(html, "sign")).not.toContain("disabled");
     expect(wrap(<VerdictView card={w.verdict} ctx={ctx({ ...base, reported: true })} />)).toContain("You signed this verdict");
+  });
+
+  it("takes the verdict's comparison as the same one when only the key order differs (state round trip)", async () => {
+    const w = await walk("partial");
+    const m = w.comparison.tca.message;
+    // The signed comparison token hands the same TCA record back with its keys in another order.
+    const reordered = { diffBps: m.diffBps, bestOut: m.bestOut, routeOut: m.routeOut, bestRouteHash: m.bestRouteHash, routeHash: m.routeHash, blockNumber: m.blockNumber, chainId: m.chainId };
+    const verdict: VerdictCard = { ...w.verdict, comparison: { ...w.verdict.comparison, tca: { ...w.verdict.comparison.tca, message: reordered } } };
+    expect(checkVerdict(verdict, w.commitment, w.comparison, w.payment)).toEqual({ ok: true, problems: [] });
+    // A different comparison is still caught.
+    const other: VerdictCard = { ...w.verdict, comparison: { ...w.verdict.comparison, tca: { ...w.verdict.comparison.tca, message: { ...m, bestOut: "1" } } } };
+    expect(checkVerdict(other, w.commitment, w.comparison, w.payment).problems).toContain("The verdict used another comparison.");
+  });
+
+  it("checks a partial verdict's share against the judged shortfall, not the raw one (fresh-quote allowance)", async () => {
+    const w = await walk("partial");
+    // The buyer's fresh quotes beat the sale by 12 bps, but only 5 of them count against the seller (judgedDiffBps).
+    expect(w.comparison.sold.diffBps).toBe(-12);
+    const comparison: ComparisonCard = { ...w.comparison, sold: { ...w.comparison.sold, judgedDiffBps: -5, freshAllowance: true } as ComparisonCard["sold"] };
+    const share = 10_000 - 5 * 200;
+    const fee = BigInt(w.commitment.fee.raw);
+    const seller = (fee * BigInt(share)) / 10_000n;
+    const typedData = { ...w.verdict.typedData, message: { ...w.verdict.typedData.message, sellerShareBps: share } };
+    const verdict: VerdictCard = {
+      ...w.verdict,
+      comparison,
+      sellerShareBps: share,
+      seller: { ...w.verdict.seller, raw: seller.toString() },
+      buyer: { ...w.verdict.buyer, raw: (fee - seller).toString() },
+      typedData,
+      digest: hashTypedData(toViemTypedData(typedData)),
+    };
+    expect(checkVerdict(verdict, w.commitment, comparison, w.payment)).toEqual({ ok: true, problems: [] });
+  });
+
+  it("labels who measured each comparison row", async () => {
+    const w = await walk("good");
+    const rows = w.comparison.rows.map((r, i) => ({ ...r, source: r.sold ? ("sold" as const) : i === 1 ? ("seller" as const) : ("buyer" as const) }));
+    const html = renderToStaticMarkup(<ComparisonView card={{ ...w.comparison, rows }} ctx={ctx({ commitment: w.commitment })} />);
+    expect(html).toContain("Sold · ");
+    expect(html).toContain("Seller · ");
+    expect(html).toContain("Yours · ");
   });
 });

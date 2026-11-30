@@ -48,6 +48,13 @@ export const PARTIAL_SHARE_K = 200;
 */
 export const NOISE_BAND_BPS = 2;
 
+/**
+  The buyer's own quotes are fetched after block N, on newer pool state, so at block N they can beat every route the
+  seller could have used then. Such a quote counts against the seller only by what it gains beyond this allowance.
+  The seller's own measured routes are re-run exactly and count in full.
+*/
+export const FRESH_QUOTE_BAND_BPS = 10;
+
 /** Promise lifetime. The relay refuses a promise that expires in under 300 seconds (the HSP quote lasts 5 minutes). */
 export const DEFAULT_TTL_SECONDS = 600;
 export const MIN_TTL_SECONDS = 300;
