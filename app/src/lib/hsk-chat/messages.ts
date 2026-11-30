@@ -1,8 +1,8 @@
 import type { UIMessage } from "ai";
 import { z } from "zod";
-import type { FlowEvent } from "./flow";
+import { refundChoice, type FlowEvent } from "./flow";
 import { MAX_TOKEN_CHARS } from "./state";
-import { CHAT_TOOLS, type ChatToolName, type Hex } from "./types";
+import { CHAT_TOOLS, type ChatToolName, type Hex, type VerdictKind } from "./types";
 
 /*
   The chat's message shape, shared by the server and the page: the cards
@@ -39,7 +39,15 @@ export function commitmentOf(output: unknown): string | null {
 export function toolEvent(name: string, output: unknown): FlowEvent | null {
   if (!(CHAT_TOOLS as readonly string[]).includes(name) || !output || typeof output !== "object") return null;
   const o = output as Record<string, unknown>;
-  return { type: "tool", name: name as ChatToolName, ok: o.ok === true, commitmentId: commitmentOf(o), error: typeof o.error === "string" ? o.error : undefined };
+  const verdict = (o.card as { verdict?: unknown } | undefined)?.verdict;
+  return {
+    type: "tool",
+    name: name as ChatToolName,
+    ok: o.ok === true,
+    commitmentId: commitmentOf(o),
+    error: typeof o.error === "string" ? o.error : undefined,
+    ...(name === "verdict" && (verdict === "buy" || verdict === "partial" || verdict === "refund") ? { verdict: verdict as VerdictKind } : {}),
+  };
 }
 
 /** Flow events from the conversation the page sent: tool answers and the cards' signature reports. */
@@ -54,6 +62,11 @@ export function eventsFromMessages(messages: readonly HskUIMessage[]): FlowEvent
           : { type: "signed", step: "verdict", commitmentId: s.commitmentId, signature: s.signature as Hex },
       );
     }
+    // Typed words only: a card's report is not something the person said.
+    if (m.role === "user" && !m.metadata?.hsk) {
+      const choice = refundChoice(m.parts.map((p) => (p.type === "text" ? p.text : "")).join(" "));
+      if (choice) events.push({ type: "choice", choice });
+    }
     if (m.role !== "assistant") continue;
     for (const p of m.parts) {
       if (!p.type.startsWith("tool-")) continue;
@@ -67,7 +80,7 @@ export function eventsFromMessages(messages: readonly HskUIMessage[]): FlowEvent
 }
 
 /**
- * Drops the parts of a tool call the model made to a name outside the chat's six tools (the SDK keeps it as a
+ * Drops the parts of a tool call the model made to a name outside the chat's own tools (the SDK keeps it as a
  * `dynamic-tool` error part, or a `tool-<name>` part). They carry nothing for the cards or the flow, and left in, they
  * would make every later request malformed. Works on the raw JSON the page sends, before validation; an assistant
  * message left with no parts is dropped.

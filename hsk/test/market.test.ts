@@ -8,7 +8,6 @@ import { promiseFromJson, promiseHash, promiseToJson, promiseTypedData, verifyPr
 import { netReceived, readSimulation, NATIVE_TRANSFER_ADDRESS } from "../src/simulate.ts";
 import { routeHash, tcaStructHash } from "../src/tca.ts";
 import { applyNoiseBand, partialShareBps, verdictDigest, verdictDraft } from "../src/verdict.ts";
-import { partialTolerance, pickSold } from "../src/seller.ts";
 import { checkedCandidate, uniswapDirectRoute } from "../src/vendors.ts";
 import { buildSwapCard } from "../src/swap.ts";
 import type { BuyerCheck } from "../src/buyer.ts";
@@ -140,20 +139,6 @@ test("a simulation is read from its transfer logs", () => {
   assert.deepEqual(reverted.kind === "reverted" && reverted.reason, "Too little received");
   assert.equal(readSimulation(leg, null).kind, "unavailable");
   assert.equal(netReceived([{ address: WETH, topics: [TRANSFER, "0xbad", topic(OWNER)], data: amount(1n) }], OWNER, WETH), null);
-});
-
-test("seller scenes: partial picks a route 3 to 49 bps worse, bad the worst", () => {
-  const route = (label: string) => ({ label, vendor: "LI.FI" as const, name: label, to: getAddress(POOL), data: "0x" as const, value: 0n, quotedOut: null });
-  const m = (label: string, diffBps: number) => ({ route: route(label), out: BigInt(10_000 + diffBps), diffBps });
-  const measured = [m("a", 0), m("b", -2), m("c", -26), m("d", -54), m("e", -108)];
-  assert.equal(pickSold("good", measured, measured[0]!).pick.route.label, "a");
-  const partial = pickSold("partial", measured, measured[0]!);
-  assert.equal(partial.pick.route.label, "c");
-  assert.equal(partial.toleranceBps, partialTolerance(-26));
-  assert.equal(partial.toleranceBps, 35);
-  assert.equal(pickSold("bad", measured, measured[0]!).pick.route.label, "e");
-  const noWindow = pickSold("partial", [m("a", 0), m("b", -1), m("e", -108)], measured[0]!);
-  assert.equal(noWindow.played, "good");
 });
 
 test("vendor answers are checked before they become routes", () => {

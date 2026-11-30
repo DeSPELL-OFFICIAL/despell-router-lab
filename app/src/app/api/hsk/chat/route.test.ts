@@ -21,7 +21,7 @@ describe("/api/hsk/chat cards' steps (?card=1)", () => {
     vi.stubEnv("HSK_CHAT_STUB_MODEL", "1");
     expect((await card(JSON.stringify({ action: "hsp_status", args: { pad: "x".repeat(140_000) } }))).status).toBe(413);
     expect((await card("{}", { "content-length": String(1_000_000) })).status).toBe(413);
-    expect((await card(JSON.stringify({ action: "seller_commitment", args: {} }))).status).toBe(400);
+    expect((await card(JSON.stringify({ action: "seller_offers", args: {} }))).status).toBe(400);
     const res = await card(JSON.stringify({ action: "hsp_status", args: { commitmentId: "c_0", flowId: "f_0", payToken: "x" } }));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ ok: false, error: "unknown_flow" });
@@ -33,7 +33,7 @@ describe("/api/hsk/chat cards' steps (?card=1)", () => {
       new Request("http://localhost/api/hsk/chat", {
         method: "POST",
         headers: { "content-type": "application/json", "x-forwarded-for": "10.1.1.1" },
-        body: JSON.stringify({ scene: "good", messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "Buy WETH with 5 USDC on Base." }] }] }),
+        body: JSON.stringify({ messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "Buy WETH with 5 USDC on Base." }] }] }),
       }),
     );
     const stream = await chat.text();

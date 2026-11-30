@@ -4,19 +4,21 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useConnection } from "wagmi";
+import { ChatLanding, PromptList, type LandingPrompt } from "@/components/landing/chat-landing";
 import { useWalletPicker } from "@/components/wallet/providers";
-import { flowState, type Stage } from "@/lib/hsk-chat/flow";
+import { flowState } from "@/lib/hsk-chat/flow";
 import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "@/lib/hsk-chat/messages";
+import { refusalText } from "@/lib/hsk-chat/refusals";
 import { statesFromMessages, type HskState } from "@/lib/hsk-chat/state";
-import type { AnyCard, CommitmentCard, ComparisonCard, Hex, PaymentCard, Scene, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
-import { CommitmentView, ComparisonView, explorerTx, PaymentView, SettleView, SwapView, VerdictView, type CardContext, type ConfirmedLineData } from "./cards";
+import type { AnyCard, ComparisonCard, Hex, OffersCard, PaymentCard, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
+import { ComparisonView, explorerTx, OffersView, PaymentView, SettleView, SwapView, VerdictView, type CardContext, type ConfirmedLineData } from "./cards";
 
 /*
-  The /hsk chat. The person types (or picks a seller with a chip), the model
-  answers and calls the one tool the server opened, and each tool answer is
-  drawn as a card. The cards report the person's two signatures back as
-  message metadata. The scene chip and the connected wallet travel in the
-  request body, beside the messages, so the model never picks them.
+  The /hsk chat. It opens as a plain chat: one line, the input, a few things to
+  type. The model answers and calls the one tool the server opened, and each
+  tool answer is drawn as a card. The cards report the person's two signatures
+  back as message metadata. The connected wallet travels in the request body,
+  beside the messages, so the model never picks it.
 */
 
 /** A confirmed transaction, as one line in the chat log. Written by the page; never sent to the model. */
@@ -45,30 +47,44 @@ export function placeConfirmation(list: Confirmation[], line: ConfirmedLineData,
   return list.some((c) => c.hash === line.hash) ? list : [...list, { ...line, after: count }];
 }
 
-export const SCENE_CHIPS: ReadonlyArray<{ scene: Scene; label: string; hint: string }> = [
-  { scene: "good", label: "Honest router", hint: "sells the best route it measured" },
-  { scene: "partial", label: "Slightly bad router", hint: "sells a route a few bps worse" },
-  { scene: "bad", label: "Bad router", hint: "sells its worst route as the best" },
+/** Things a person would type. None of them says how a seller will behave; each is something the chat can do now. */
+export const HOME_PROMPTS: readonly LandingPrompt[] = [
+  { text: "Swap 4 USDC to WETH on Base", mark: "USDC" },
+  { text: "Get me the best rate for 10 USDC into WETH on Base", mark: "WETH" },
+  { text: "Swap 5 USDC to WETH on Base, and get my fee back if the route falls short", mark: "USDC" },
+  { text: "How do you know a route is really the best one?", mark: "?" },
+  { text: "Show me what you've done onchain so far", mark: "TX" },
 ];
 
-// 4 USDC: the recorded demo swaps from a real wallet, and one transaction stays under $5 with gas.
-export const STARTER = "Buy WETH with 4 USDC on Base, under a best-execution promise.";
-
-const STEPS: ReadonlyArray<{ label: string; stages: Stage[] }> = [
-  { label: "Promise", stages: ["committed"] },
-  { label: "Pay", stages: ["awaiting_payment"] },
-  { label: "Check", stages: ["paid", "compared"] },
-  { label: "Verdict", stages: ["awaiting_verdict_signature"] },
-  { label: "Settle", stages: ["verdict_signed", "settled"] },
-  { label: "Swap", stages: ["done"] },
+/** The two ways on after a refund. Pressing one sends exactly these words, which the server reads as typed ones. */
+export const REFUND_PROMPTS: readonly LandingPrompt[] = [
+  { text: "Swap on the best route you found", mark: "SWAP" },
+  { text: "Try another seller", mark: "NEXT" },
 ];
+
+export function RefundChoice({ moreSellers, disabled, onPick }: { moreSellers: boolean; disabled: boolean; onPick: (text: string) => void }) {
+  return <PromptList prompts={moreSellers ? REFUND_PROMPTS : REFUND_PROMPTS.slice(0, 1)} disabled={disabled} onPick={onPick} />;
+}
+
+/** The model's words, with the proof page's own path (and nothing else) turned into a link. */
+export function proofParts(text: string): Array<string | { proof: true }> {
+  const parts: Array<string | { proof: true }> = [];
+  let from = 0;
+  for (const m of text.matchAll(/(?<![\w./:-])\/hsk\/proof(?![\w/-])/g)) {
+    if (m.index > from) parts.push(text.slice(from, m.index));
+    parts.push({ proof: true });
+    from = m.index + m[0].length;
+  }
+  if (from < text.length) parts.push(text.slice(from));
+  return parts;
+}
 
 type Report = { step: "payment" | "verdict"; commitmentId: string; signature?: Hex; flowId?: string; state?: HskState };
 
 type ToolPart = { type: string; toolCallId: string; state: string; output?: ToolAnswer & { commitmentId?: string }; errorText?: string };
 
 function cardsByCommitment(messages: readonly HskUIMessage[]) {
-  const commitments = new Map<string, CommitmentCard>();
+  const commitments = new Map<string, OffersCard>();
   const comparisons = new Map<string, ComparisonCard>();
   const verdicts = new Map<string, VerdictCard>();
   const payments = new Map<string, PaymentCard>();
@@ -80,7 +96,7 @@ function cardsByCommitment(messages: readonly HskUIMessage[]) {
       const id = part.output.commitmentId;
       const card = part.output.card as AnyCard;
       if (!id) continue;
-      if (card.kind === "seller_commitment") commitments.set(id, { ...card, commitmentId: id });
+      if (card.kind === "seller_offers") commitments.set(id, { ...card, commitmentId: id });
       if (card.kind === "same_block_comparison") comparisons.set(id, card);
       if (card.kind === "verdict") verdicts.set(id, card);
       // The first answer opened the payment; a later hsp_pay for the same promise names the same order.
@@ -91,7 +107,8 @@ function cardsByCommitment(messages: readonly HskUIMessage[]) {
 }
 
 const TOOL_RUNNING: Record<string, string> = {
-  seller_commitment: "Asking the seller router for a promise…",
+  seller_offers: "Asking three sellers for their promises…",
+  next_seller: "Going on to the next seller…",
   hsp_pay: "Opening the HSP payment…",
   verify_best_execution: "Simulating every route at the promise's block…",
   verdict: "Working out the verdict…",
@@ -103,7 +120,6 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
   const connection = useConnection();
   const account = connection.address as Hex | undefined;
   const { setOpen } = useWalletPicker();
-  const [scene, setScene] = useState<Scene>("good");
   const [input, setInput] = useState("");
   const [transport] = useState(
     () =>
@@ -115,9 +131,8 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
   );
   const chat = useChat<HskUIMessage>({ transport });
   const { messages, setMessages, status, error, stop } = chat;
-  // The scene chip and the wallet go beside the messages on every request, never through the model.
-  const sendMessage = (message: Parameters<typeof chat.sendMessage>[0], sceneNow: Scene = scene) =>
-    chat.sendMessage(message, { body: { scene: sceneNow, ...(account ? { account } : {}) } });
+  // The wallet goes beside the messages on every request, never through the model.
+  const sendMessage = (message: Parameters<typeof chat.sendMessage>[0]) => chat.sendMessage(message, { body: account ? { account } : {} });
   const busy = status === "submitted" || status === "streaming";
 
   const flow = useMemo(() => flowState(eventsFromMessages(messages)), [messages]);
@@ -130,6 +145,8 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     if (flow.stage === "awaiting_verdict_signature" && flow.rejectedSig && flow.commitmentId) set.delete(`verdict:${flow.commitmentId}`);
     return set;
   }, [messages, flow]);
+
+  const signedVerdicts = useMemo(() => new Set([...reported].filter((r) => r.startsWith("verdict:")).map((r) => r.slice(8))), [reported]);
 
   // Card reports wait until the chat is idle, and only the current commitment's reports are sent:
   // a card from a conversation that was reset, or an old promise, cannot start a model turn.
@@ -163,17 +180,48 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
   }, [messages.length]);
 
   const listRef = useRef<HTMLDivElement>(null);
+  // Follows the conversation to its end as it grows (words, cards, a card's next step), unless the person scrolled up
+  // or opened a card's details. At the end nothing lies under the input.
+  const follow = useRef(true);
+  const started = messages.length > 0;
   useEffect(() => {
-    listRef.current?.lastElementChild?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [messages.length, status]);
+    const list = listRef.current;
+    if (!list) return;
+    const end = () => document.documentElement.scrollHeight - window.innerHeight;
+    // Read from the person's own input, never from the scroll position: cards shrink and grow between two scroll
+    // events, and the position alone cannot tell that from a person moving up.
+    const onScroll = () => {
+      if (end() - window.scrollY < 8) follow.current = true;
+    };
+    const leave = (e: Event) => {
+      const up =
+        e instanceof WheelEvent ? e.deltaY < 0 : e instanceof KeyboardEvent ? ["PageUp", "ArrowUp", "Home"].includes(e.key) : e.type === "touchmove" || e.target === document.documentElement;
+      if (up) follow.current = false;
+    };
+    const inputs = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
+    const grown = new ResizeObserver(() => {
+      if (follow.current) window.scrollTo({ top: end() });
+    });
+    grown.observe(list);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    for (const t of inputs) window.addEventListener(t, leave, { passive: true });
+    return () => {
+      grown.disconnect();
+      window.removeEventListener("scroll", onScroll);
+      for (const t of inputs) window.removeEventListener(t, leave);
+    };
+  }, [started]);
+  useEffect(() => {
+    if (!busy) return;
+    follow.current = true;
+    window.scrollTo({ top: document.documentElement.scrollHeight });
+  }, [busy]);
 
-  const start = (next: Scene) => {
+  const newChat = () => {
     if (busy) return;
-    setScene(next);
     outbox.current = [];
     setConfirmations([]);
     setMessages([]);
-    void sendMessage({ text: STARTER }, next);
   };
 
   const onSubmit = (e: FormEvent) => {
@@ -204,42 +252,65 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
   });
 
   const closed = modelLabel === null;
-  const current = STEPS.findIndex((s) => s.stages.includes(flow.stage));
+
+  const composer = (
+    <form className="hsk-composer" onSubmit={onSubmit}>
+      <label className="lab-sr-only" htmlFor="hsk-input">
+        Message
+      </label>
+      <input
+        id="hsk-input"
+        className="hsk-input"
+        value={input}
+        onChange={(e) => setInput(e.target.value)}
+        placeholder={closed ? "LLM not configured" : "Ask DeSpell…"}
+        maxLength={400}
+        disabled={closed}
+        autoComplete="off"
+      />
+      {busy ? (
+        <button type="button" className="hsk-send is-stop" aria-label="Stop" onClick={() => void stop()}>
+          ■
+        </button>
+      ) : (
+        <button type="submit" className="hsk-send" aria-label="Send" disabled={closed || !input.trim()}>
+          ↑
+        </button>
+      )}
+    </form>
+  );
+
+  if (messages.length === 0) {
+    return (
+      <ChatLanding hero="What do you want to do onchain?" prompts={HOME_PROMPTS} disabled={closed || busy} onPick={(text) => void sendMessage({ text })}>
+        {composer}
+      </ChatLanding>
+    );
+  }
 
   return (
-    <section className="hsk-chat" aria-label="Chat with the buying agent">
-      <div className="hsk-chips" role="group" aria-label="Pick the seller router">
-        {SCENE_CHIPS.map((c) => (
-          <button key={c.scene} type="button" className="lab-intent hsk-chip" aria-pressed={messages.length > 0 && scene === c.scene} disabled={closed || busy} onClick={() => start(c.scene)} title={c.hint}>
-            {c.label}
-          </button>
-        ))}
+    <section className="hsk-chat" aria-label="Chat">
+      <div className="hsk-bar">
+        <button type="button" className="ds-btn" onClick={newChat} disabled={busy}>
+          New chat
+        </button>
       </div>
-
-      <ol className="hsk-rail" aria-label="Progress">
-        {STEPS.map((s, i) => (
-          <li key={s.label} data-state={current < 0 ? "todo" : i < current ? "done" : i === current ? "now" : "todo"}>
-            {s.label}
-          </li>
-        ))}
-      </ol>
-
-      <div className="hsk-log" ref={listRef} aria-live="polite">
-        {messages.length === 0 && (
-          <p className="hsk-empty">
-            {closed
-              ? "LLM not configured. The chat is closed on this deployment."
-              : `Pick a seller router above, or type a request. For example: "${STARTER}"`}
-          </p>
-        )}
+      <div
+        className="hsk-log"
+        ref={listRef}
+        aria-live="polite"
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("summary, [aria-expanded]")) follow.current = false;
+        }}
+      >
         {messages.map((m, mi) => (
           <Fragment key={m.id}>
           <div className={`hsk-msg is-${m.role}`} data-role={m.role}>
             {m.parts.map((p, i) => {
               if (p.type === "text") {
-                return p.text ? (
+                return p.text.trim() ? (
                   <p key={i} className="hsk-bubble">
-                    {p.text}
+                    {m.role === "assistant" ? proofParts(p.text.trim()).map((t, j) => (typeof t === "string" ? t : <a key={j} href="/hsk/proof">/hsk/proof</a>)) : p.text}
                   </p>
                 ) : null;
               }
@@ -264,7 +335,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
               if (!out.ok) {
                 return (
                   <p key={part.toolCallId} className="hsk-tool-line hsk-error" data-error={out.error}>
-                    {out.message}
+                    {refusalText(name, out)}
                   </p>
                 );
               }
@@ -272,8 +343,8 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
               const card = out.card as AnyCard;
               const key = part.toolCallId;
               switch (card.kind) {
-                case "seller_commitment":
-                  return <CommitmentView key={key} card={{ ...card, commitmentId: id }} />;
+                case "seller_offers":
+                  return <OffersView key={key} card={{ ...card, commitmentId: id }} signed={signedVerdicts} />;
                 case "hsp_payment":
                   return <PaymentView key={key} card={card} ctx={ctxFor(id, "payment")} />;
                 case "same_block_comparison":
@@ -294,6 +365,9 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
             ))}
           </Fragment>
         ))}
+        {flow.choose && !busy && (
+          <RefundChoice moreSellers={Boolean(flow.commitmentId && known.commitments.get(flow.commitmentId)?.offers.some((o) => o.status === "open"))} disabled={closed} onPick={(text) => void sendMessage({ text })} />
+        )}
         {status === "submitted" && <p className="hsk-tool-line" role="status">Thinking…</p>}
         {error && (
           <p className="hsk-tool-line hsk-error" role="alert">
@@ -302,30 +376,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
         )}
       </div>
 
-      <form className="hsk-composer" onSubmit={onSubmit}>
-        <label className="lab-sr-only" htmlFor="hsk-input">
-          Message
-        </label>
-        <input
-          id="hsk-input"
-          className="hsk-input"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder={closed ? "LLM not configured" : "Ask the buying agent…"}
-          maxLength={400}
-          disabled={closed}
-          autoComplete="off"
-        />
-        {busy ? (
-          <button type="button" className="ds-btn is-lg is-secondary" onClick={() => void stop()}>
-            Stop
-          </button>
-        ) : (
-          <button type="submit" className="ds-btn is-lg is-primary" disabled={closed || !input.trim()}>
-            Send
-          </button>
-        )}
-      </form>
+      {composer}
       <p className="hsk-foot">
         {modelLabel ?? "LLM not configured"}
         {toolsLabel ? ` · ${toolsLabel}` : ""} · The model only talks and picks the next step; every number on a card comes from the tools, and nothing moves until you sign.

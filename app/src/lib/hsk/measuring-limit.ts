@@ -10,7 +10,7 @@ import { createRateLimit } from "@/lib/rate-limit";
   instance has its own.
 */
 
-export const MEASURING_TOOLS: ReadonlySet<string> = new Set(["seller_commitment", "verify_best_execution", "verdict", "swap_card"]);
+export const MEASURING_TOOLS: ReadonlySet<string> = new Set(["seller_offers", "next_seller", "verify_best_execution", "verdict", "swap_card"]);
 export const MEASURING_PER_MINUTE = 30;
 /** The public /api/hsk/tools may use at most this many of them, so it can never empty the /hsk chat's share. */
 export const PUBLIC_MEASURING_PER_MINUTE = 10;

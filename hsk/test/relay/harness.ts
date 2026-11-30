@@ -144,7 +144,7 @@ export async function startHarness(
   };
 }
 
-/** A promise as the app's seller_commitment builds it (the relay sets the seller). */
+/** A promise as the app's seller round builds it (the relay sets the seller). */
 export function promiseFor(seller: Address, nowSec = Math.floor(Date.now() / 1000)): RouterPromise {
   return {
     chainId: 8453n,

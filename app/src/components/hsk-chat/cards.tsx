@@ -6,7 +6,7 @@ import { useConnection, usePublicClient, useSendTransaction, useSignTypedData, u
 import { SignCard } from "@/components/sign-card/sign-card";
 import {
   checkComparison,
-  checkCommitment,
+  checkOffers,
   checkPayment,
   checkPaymentToSign,
   checkRecord,
@@ -14,12 +14,13 @@ import {
   checkSwap,
   checkVerdict,
   HASHKEY_CHAIN_ID,
+  promiseResult,
   type Check,
 } from "@/lib/hsk-chat/checks";
 import { mergeState, type HskState } from "@/lib/hsk-chat/state";
 import { EMPTY_PROGRESS, isComplete, readPendingReceipt, sendSwapSteps, type SwapProgress } from "@/lib/hsk-chat/swap-steps";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
-import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
+import type { ComparisonCard, Hex, OffersCard, PastSale, PaymentCard, SellerOffer, SettleCard, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
 import { Badges, CardShell, CheckBox, Pill, Row, short, trimAmount } from "./card-parts";
 
 /*
@@ -32,7 +33,7 @@ import { Badges, CardShell, CheckBox, Pill, Row, short, trimAmount } from "./car
 
 export type CardContext = {
   account?: Hex;
-  commitment?: CommitmentCard;
+  commitment?: OffersCard;
   comparison?: ComparisonCard;
   verdict?: VerdictCard;
   /** The payment card of this commitment: the verdict must name its escrow order. */
@@ -54,11 +55,14 @@ export type CardContext = {
 
 const HSK_EXPLORER = "https://hsk.blockscout.com";
 
-const TX_EXPLORERS: Record<number, string> = { 8453: "https://base.blockscout.com", [HASHKEY_CHAIN_ID]: HSK_EXPLORER };
+const TX_EXPLORERS = new Map<number, string>([
+  [8453, "https://base.blockscout.com"],
+  [HASHKEY_CHAIN_ID, HSK_EXPLORER],
+]);
 
 /** A transaction on Blockscout (Base and HashKey Chain); null for a chain this page does not know, never a guessed link. */
 export function explorerTx(chainId: number, hash: string): string | null {
-  const base = TX_EXPLORERS[chainId];
+  const base = TX_EXPLORERS.get(chainId);
   return base ? `${base}/tx/${hash}` : null;
 }
 
@@ -77,36 +81,78 @@ function errorText(err: unknown): string {
   return "The wallet did not sign.";
 }
 
-export function CommitmentView({ card }: { card: CommitmentCard }) {
+/** An offer's line: what it claims, and where it stands. A refund counts only once the person signed its verdict. */
+function offerStatus(sellerId: string, status: SellerOffer["status"], past: PastSale[], signed: ReadonlySet<string>): string {
+  if (status === "chosen") return "picked";
+  if (status === "open") return "open";
+  if (status === "no_offer") return "no offer this time";
+  const sale = past.find((p) => p.sellerId === sellerId);
+  return sale && !signed.has(sale.commitmentId) ? "refund: waiting for your signature" : "refunded";
+}
+
+const REFUND_REASON: Record<PastSale["refundReason"], string> = { promise_broken: "the promise was broken", not_best: "it was not within its claim" };
+
+/** The three sellers' offers side by side and the pick, before paying. Everything that would say what is sold is still sealed. */
+export function OffersView({ card, signed = new Set() }: { card: OffersCard; signed?: ReadonlySet<string> }) {
   const now = useNow();
-  const check = checkCommitment(card, now);
+  const check = checkOffers(card, now);
   const left = Math.max(0, card.expiresAt - Math.floor(now / 1000));
+  // A renewed round leaves out the refunded sellers; they are still shown.
+  const gone = card.past.filter((p) => !card.offers.some((o) => o.sellerId === p.sellerId));
+  const rows: SellerOffer[] = [...card.offers, ...gone.map((p) => ({ sellerId: p.sellerId, name: p.name, toleranceBps: null, promiseHash: null, status: "refunded" as const }))];
   return (
-    <CardShell title="Seller's promise" scope={`· ${card.chain.name} · block ${card.blockNumber}`} kind="seller_commitment" meta={<Pill>{card.router.status.replace("_", " ")}</Pill>}>
+    <CardShell title="Sellers' offers" scope={`· ${card.chain.name} · block ${card.blockNumber}`} kind="seller_offers" meta={<Pill>{card.router.status.replace("_", " ")}</Pill>}>
+      <div className="lab-table-wrap">
+        <table className="lab-table hsk-table">
+          <thead>
+            <tr>
+              <th scope="col">Seller</th>
+              <th scope="col">Claims</th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((o) => (
+              <tr key={o.sellerId} data-seller={o.sellerId} data-status={o.status} data-sold={o.status === "chosen" || undefined}>
+                <td>{o.name}</td>
+                <td>{o.toleranceBps === null ? "—" : `within ${o.toleranceBps} bps of the best`}</td>
+                <td>{offerStatus(o.sellerId, o.status, card.past, signed)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <div className="ds-rows">
-        <Row k="Sends" note={`via ${card.route.vendor}`}>
+        <Row k="Sends" note="for WETH">
           {card.sell.formatted} {card.sell.token}
         </Row>
-        <Row k="Promised" note={`within ${card.toleranceBps} bps of best`}>
-          ≥ {trimAmount(card.promisedOut.formatted)} {card.promisedOut.token}
+        <Row k="Pick">
+          {card.choice.name}: {card.choice.reason}
         </Row>
-        <Row k="Route">{card.route.name}</Row>
+        <Row k="Route">opened after you pay the fee</Row>
         <Row k="Fee" note={`paid via ${card.fee.paidVia}`}>
           {card.fee.formatted} {card.fee.token}
         </Row>
         <Row k="Expires" note={left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left at draw` : "expired"}>
           {new Date(card.expiresAt * 1000).toISOString().slice(11, 19)} UTC
         </Row>
+        {card.past.map((p) => (
+          <Row key={p.commitmentId} k="Before">
+            {p.name}: {REFUND_REASON[p.refundReason]} at block {p.blockNumber}
+          </Row>
+        ))}
       </div>
+      {card.renewed && <p className="hsk-basis">The earlier offers were about to expire or their block was getting too old, so the sellers left were asked again at a new block.</p>}
+      <p className="hsk-basis">{card.demo.note}</p>
       <Badges badges={card.badges} />
       <CheckBox
         check={check}
-        okTitle="Promise reads back"
-        items="· hash · pair · block · route"
+        okTitle="The pick adds up"
+        items="· block hash · sellers left · hash"
         detail={[
-          ["Promised out", `${card.promisedOut.formatted} ${card.promisedOut.token} (${card.promisedOut.raw})`],
+          ["Block hash", card.choice.blockHash],
+          ["Rule", card.choice.rule === "only_one_left" ? "the only seller left" : `block hash mod ${card.choice.of} = ${card.choice.index}, in order of seller id`],
           ["Promise hash", card.promiseHash],
-          ["Route hash", card.route.routeHash],
           ["Router", card.router.address],
           ["Router signature", card.router.signature ?? card.router.status],
         ]}
@@ -272,12 +318,39 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
 
 const VERDICT_TEXT: Record<string, string> = { best: "Best", within_tolerance: "Within tolerance", worse: "Worse", reverted: "Reverted" };
 
+/** Counted from the rows (checks.ts); the answer's own word only when its promise card is not at hand. Null when there is none. */
+function countedPromise(card: ComparisonCard, commitment: OffersCard | undefined) {
+  return commitment ? promiseResult(card, commitment) : (card.promise ?? null);
+}
+
+/** "Best" only when the promise was kept and the sold route really gave the most; a route passed by the noise or the own-quote allowance says so. */
+export function comparisonPill(card: ComparisonCard, commitment?: OffersCard): string {
+  const promise = countedPromise(card, commitment);
+  if (!promise) return "Promise not checked";
+  if (!promise.kept) return "Promise broken";
+  return card.sold.verdict === "best" && card.sold.diffBps !== 0 ? "Within allowance" : VERDICT_TEXT[card.sold.verdict] ?? "";
+}
+
+function promiseNote(promise: ReturnType<typeof countedPromise>): string | undefined {
+  if (!promise || promise.shortBps === null) return undefined;
+  if (promise.shortBps === 0) return "at least what was promised";
+  return `${-promise.shortBps} bps less than promised${promise.noiseBand ? ", inside 2 bps noise" : ""}`;
+}
+
 export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardContext }) {
   const check = checkComparison(card, ctx.commitment);
-  const tone = card.sold.verdict === "best" ? "ok" : card.sold.verdict === "within_tolerance" ? "partial" : "stop";
+  const promise = countedPromise(card, ctx.commitment);
+  const tone = !promise?.kept ? "stop" : card.sold.verdict === "best" ? "ok" : card.sold.verdict === "within_tolerance" ? "partial" : "stop";
   return (
-    <CardShell title="Same-block check" scope={`· ${card.chain.name} · block ${card.blockNumber}`} kind="same_block_comparison" meta={<Pill accent={tone === "ok"}>{VERDICT_TEXT[card.sold.verdict]}</Pill>}>
+    <CardShell title="Same-block check" scope={`· ${card.chain.name} · block ${card.blockNumber}`} kind="same_block_comparison" meta={<Pill accent={tone === "ok"}>{comparisonPill(card, ctx.commitment)}</Pill>}>
       <p className="hsk-basis">{card.basis}. Tolerance {card.toleranceBps} bps.</p>
+      {card.seller && (
+        <div className="ds-rows">
+          <Row k="Seller" note="opened after payment">
+            {card.seller.name}, routes through {card.seller.source}
+          </Row>
+        </div>
+      )}
       <div className="lab-table-wrap">
         <table className="lab-table hsk-table">
           <thead>
@@ -302,6 +375,12 @@ export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardC
           </tbody>
         </table>
       </div>
+      <div className="ds-rows">
+        <Row k="Promise" note={promiseNote(promise)}>
+          {!promise ? "not checked" : promise.kept ? "kept" : "broken"}
+          {card.promise ? `: promised ${trimAmount(card.promise.promised.formatted)}, gave ${card.promise.measured ? trimAmount(card.promise.measured.formatted) : "nothing (reverted)"}` : ""}
+        </Row>
+      </div>
       {card.vendorFailures.length > 0 && (
         <p className="hsk-basis">Not measured: {card.vendorFailures.map((f) => `${f.vendor} (${f.reason.untrusted_text})`).join(", ")}</p>
       )}
@@ -310,9 +389,10 @@ export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardC
         check={check}
         okTitle="Same block as the promise"
         items={`· sold route ${card.sold.diffBps === 0 ? "is the best" : `${card.sold.diffBps} bps`}${
-          card.sold.freshAllowance && card.sold.judgedDiffBps != null ? `, judged ${card.sold.judgedDiffBps} bps (fresh-quote allowance)` : ""
+          card.sold.freshAllowance && card.sold.judgedDiffBps != null ? `, judged ${card.sold.judgedDiffBps} bps (own-quote allowance)` : ""
         }${card.sold.noiseBand ? " (inside 2 bps noise)" : ""}`}
         detail={[
+          ["Promise hash", card.promiseHash],
           ["TCA struct hash", card.tca.structHash],
           ["Sold route hash", card.tca.message.routeHash],
           ["Best route hash", card.tca.message.bestRouteHash],
@@ -357,10 +437,11 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
         <Row k="Seller gets" note={`${card.sellerShareBps / 100}% of the fee`}>
           {card.seller.formatted} {card.seller.token}
         </Row>
-        <Row k="You get back">
+        <Row k="You get back" note={card.verdict === "refund" && !signed ? "refund: waiting for your signature" : undefined}>
           {card.buyer.formatted} {card.buyer.token}
         </Row>
-        <Row k="Why">{card.reason}</Row>
+        <Row k="Promise">{card.why?.promise ?? "—"}</Row>
+        <Row k="Route">{card.why?.bestExecution ?? "—"}</Row>
         <Row k="Signer">
           <span className="ds-mono">{short(card.signer)}</span>
         </Row>
@@ -371,6 +452,7 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
         okTitle="Verdict follows the comparison"
         items="· kind · share · promise · TCA"
         detail={[
+          ["Reason", card.reason],
           ["Digest", card.digest],
           ["Domain", `${String(card.typedData.domain.name)} v${String(card.typedData.domain.version)}`],
           ["Promise hash", String(card.typedData.message.promiseHash)],
@@ -608,7 +690,7 @@ export function SettleView({ card, ctx }: { card: SettleCard; ctx: CardContext }
             </a>
           </Row>
         )}
-        <Row k="Settled on">{card.record.settlementNetwork}</Row>
+        <Row k="Network">{card.record.settlementNetwork}</Row>
       </div>
       <Badges badges={card.badges} />
       <CheckBox
@@ -650,7 +732,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
   const switchChain = useSwitchChain();
   const sendTx = useSendTransaction();
   const client = usePublicClient({ chainId: 8453 });
-  const check: Check = checkSwap(card, ctx.commitment, ctx.account);
+  const check: Check = checkSwap(card, ctx.commitment, ctx.account, ctx.comparison);
   const passed = card.simulation.status === "passed" && check.ok;
   const approve = card.steps.find((s) => s.kind === "approve");
   const hashesOf = (p: SwapProgress) => [...p.confirmed.map((c) => c.hash), ...(p.pending ? [p.pending.hash] : [])];
@@ -670,7 +752,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
         setCard(fresh);
         setFetchedAt(fresh.builtAt ? fresh.builtAt * 1000 : Date.now());
       }
-      const again = checkSwap(fresh, ctx.commitment, account);
+      const again = checkSwap(fresh, ctx.commitment, account, ctx.comparison);
       if (!again.ok || fresh.simulation.status !== "passed") throw new Error(again.problems.join(" ") || "The swap no longer passes its simulation.");
       const steps = fresh.steps.map((st) => st.tx);
       const result = await sendSwapSteps(steps, progressRef.current, {
@@ -735,7 +817,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
       <SignCard
         title={`${card.sends.token} → ${card.receives?.token ?? "WETH"}`}
         scope={`· ${card.chain.name}`}
-        meta={<Pill accent={passed}>{card.which === "bought" ? "Route you bought" : "Best route found"}</Pill>}
+        meta={<Pill accent={passed}>{card.which === "bought" ? "Route you bought" : "Best other route found"}</Pill>}
         sends={{ amount: `-${card.sends.formatted}`, token: card.sends.token, chain: card.chain.name }}
         receives={card.receives ? { amount: `+${trimAmount(card.receives.formatted)}`, token: card.receives.token, note: card.minReceives ? `min ${trimAmount(card.minReceives.formatted, 6)}` : undefined } : undefined}
         route={{ label: card.route.name, note: card.route.vendor }}

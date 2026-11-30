@@ -1,7 +1,7 @@
 /*
   Route calldata from public swap APIs that need no key: LI.FI, KyberSwap and
-  OpenOcean. The seller and the buyer each call them on their own; the buyer
-  never takes a route from the seller's list.
+  OpenOcean. The sellers and the buyer each call them on their own, at the same
+  moment; the buyer never takes a route from a seller's list.
 
   Nothing a vendor returns is trusted: the target must be an address, the
   calldata hex within 12 KB, the value and quoted output decimal. A vendor that

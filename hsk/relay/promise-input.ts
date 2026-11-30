@@ -8,6 +8,7 @@
 */
 
 import { getAddress, isAddress, isAddressEqual, isHex, size, type Address, type Hex } from "viem";
+import { PROMISE_TOLERANCE_MAX_BPS } from "../src/constants.ts";
 import type { RouterPromise } from "../src/promise.ts";
 
 /** The promise must still be good for this long when the order opens: there must be time to pay before it lapses. */
@@ -55,8 +56,8 @@ export function parsePromiseInput(raw: unknown, context: { seller: Address; nowS
   const promisedOut = uintField(input.promisedOut, "promisedOut", MAX_UINT256);
   if (!promisedOut.ok) return promisedOut;
   const toleranceBps = input.toleranceBps;
-  if (typeof toleranceBps !== "number" || !Number.isInteger(toleranceBps) || toleranceBps < 0 || toleranceBps > 10_000) {
-    return { ok: false, error: "toleranceBps must be an integer from 0 to 10000" };
+  if (typeof toleranceBps !== "number" || !Number.isInteger(toleranceBps) || toleranceBps < 0 || toleranceBps > PROMISE_TOLERANCE_MAX_BPS) {
+    return { ok: false, error: `toleranceBps must be an integer from 0 to ${PROMISE_TOLERANCE_MAX_BPS}` };
   }
   const expiresAt = uintField(input.expiresAt, "expiresAt", MAX_UINT64);
   if (!expiresAt.ok) return expiresAt;

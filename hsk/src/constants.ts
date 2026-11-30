@@ -35,28 +35,36 @@ export const ROUTE_FEE_RAW = 100_000n;
 export const ROUTE_FEE_USD = "0.10";
 export const ROUTE_FEE_DECIMALS = 6;
 
-/** Tolerance the seller offers on an honest sale (and on the bad one, which claims to be honest). */
+/** The tolerance every demo seller promises (sellers.ts uses it). */
 export const HONEST_TOLERANCE_BPS = 10;
+/** The widest tolerance a promise may carry: what the sellers use. A wider one would let a bad sale pass as within it. */
+export const PROMISE_TOLERANCE_MAX_BPS = HONEST_TOLERANCE_BPS;
+/** How many blocks old (Base: 2 seconds each, so 30 minutes) a promise's block may be when its fee is paid. */
+export const MAX_BLOCK_AGE = 900;
 
 /** Partial verdict: sellerShareBps = 10000 + diffBps * k, clamped to 1..9999. */
 export const PARTIAL_SHARE_K = 200;
 
 /**
-  The buyer counts a shortfall of 1 or 2 bps as best. The seller and the buyer
-  fetch vendor quotes seconds apart, and the same vendor's fresh calldata is often
-  a bit better; that alone should not turn an honest sale into a partial one.
+  The buyer counts a shortfall of 1 or 2 bps as best. The sellers and the buyer
+  each ask the vendors on their own, and two answers of one vendor can differ by a
+  bit; that alone should not turn an honest sale into a partial one.
 */
 export const NOISE_BAND_BPS = 2;
 
 /**
-  The buyer's own quotes are fetched after block N, on newer pool state, so at block N they can beat every route the
-  seller could have used then. Such a quote counts against the seller only by what it gains beyond this allowance.
-  The seller's own measured routes are re-run exactly and count in full.
+  The buyer's own quotes are taken with the offers, not after paying, so waiting gains nothing. But a vendor's quote is
+  built on its own view of the chain, some seconds before or after block N, and the best of several is taken: at block N
+  it can beat a route that was the best when it was asked for. Such a quote counts against the seller only by what it
+  gains beyond this allowance. The seller's own measured routes are re-run exactly and count in full.
 */
 export const FRESH_QUOTE_BAND_BPS = 10;
 
-/** Promise lifetime. The relay refuses a promise that expires in under 300 seconds (the HSP quote lasts 5 minutes). */
-export const DEFAULT_TTL_SECONDS = 600;
+/**
+  Promise lifetime. Long enough for a sale that ends in a refund and the next one after it (four signatures). The
+  relay signs a promise only while at least 60 seconds of it remain; an HSP quote lasts 5 minutes.
+*/
+export const DEFAULT_TTL_SECONDS = 1200;
 export const MIN_TTL_SECONDS = 300;
 export const MAX_TTL_SECONDS = 3600;
 
