@@ -37,8 +37,9 @@ page draws a card from `card`.
   `{ untrusted_text: "..." }` and is shown as data, never followed.
 - Numbers that can exceed 2^53 are decimal strings. Token amounts come as `{ raw, formatted, token }`
   (`raw` in base units, `formatted` already divided by decimals).
-- Every card carries `mode`: `{ hsp: "live" | "simulated", contracts: { settlement, record177 } }` where each
-  contract is `"deployed" | "not_deployed"`, and `badges: string[]` the card shows as-is.
+- Every card carries `kind`, `commitmentId`, `mode`: `{ hsp: "live" | "simulated", contracts: { settlement,
+  record177 } }` where each contract is `"deployed" | "not_deployed"`, and `badges: string[]` the card shows as-is.
+  The examples below list the other fields; `test/tools.test.ts` and the recorded curl runs are the exact shapes.
 
 ### Demo scope
 
@@ -67,7 +68,9 @@ empty. Only the final swap uses the person's own address.
   "commitment": { … },                    // the stored record; pass it back if a later tool says unknown_commitment
   "card": {
     "kind": "seller_commitment",
-    "scene": "good",
+    "commitmentId": "c_…",
+    "scene": "partial",
+    "scenePlayed": "partial",              // "good" when no route 3-49 bps worse existed at this block
     "chain": { "id": 8453, "name": "Base" },
     "sell": { "raw": "5000000", "formatted": "5", "token": "USDC", "address": "0x8335…" },
     "buy": { "token": "WETH", "address": "0x4200…0006", "decimals": 18 },
@@ -81,6 +84,7 @@ empty. Only the final swap uses the person's own address.
     "promise": { "domain": {…}, "types": {…}, "primaryType": "BestExecutionPromise", "message": {…} },
     "promiseHash": "0x…",                   // EIP-712 digest of `promise`
     "router": { "address": "0x…", "signature": null, "status": "pending_order" | "verified" | "simulated" },
+    "vendorFailures": [ { "vendor": "OpenOcean", "reason": { "untrusted_text": "http_429" } } ],
     "mode": { … }, "badges": [ … ]
   }
 }
@@ -105,6 +109,7 @@ Errors: `unsupported_pair`, `amount_out_of_range`, `no_vendor_quotes`, `block_un
   "card": {
     "kind": "hsp_payment",
     "commitmentId": "c_…",
+    // plus the payment state, as in hsp_status: payer, amount, payment, registered, pendingLabel, pollingStopped
     "flowId": "…", "orderId": "0x…",       // orderId: the escrow order id (bytes32)
     "payToken": "…" | null,                 // 32 hex; only in the answer that opened the payment (card actions need it)
     "price": { "usd": "0.10" },
@@ -129,12 +134,18 @@ Errors: `unsupported_pair`, `amount_out_of_range`, `no_vendor_quotes`, `block_un
 The payment card then drives four card actions itself (not chat tools, the model does not call them), on the same
 route `POST /api/hsk/tools/<action>`:
 
-| Action | Body | Answer |
+Each answer has the same envelope as the tools: `{ ok: true, card: { kind, ... } }`, or
+`{ ok: false, error, message }`. The fields below are inside `card`.
+
+| Action | Body | `card` |
 | --- | --- | --- |
-| `hsp_prepare` | `{ commitmentId, flowId, payToken, payer }` | `{ payTo, payer, amount: {raw, formatted, token}, amountRaw, quoteExpiresAt, typedData, balanceSufficient }`. Show the three values; sign `typedData` unchanged only if `balanceSufficient` |
-| `hsp_finalize` | `{ commitmentId, flowId, payToken, signature, confirmed: { payTo, payer, amountRaw } }` | `{ confirm: { payTo, payer, amountRaw } }` to show again before submit |
-| `hsp_submit` | `{ commitmentId, flowId, payToken, confirmed: { payTo, payer, amountRaw } }` | `{ stage, payment, registered, ready }` |
-| `hsp_status` | `{ commitmentId, flowId, payToken, refresh? }` | `{ stage, payment: { status, attributionVerified, txHash }, registered, ready, pendingLabel }` |
+| `hsp_prepare` | `{ commitmentId, flowId, payToken, payer }` | `{ kind: "hsp_prepare", flowId, payTo, payer, amount: {raw, formatted, token}, amountRaw, quoteExpiresAt, balanceSufficient, typedData, simulated }`. Show `payTo`, `payer`, `amount`; sign `typedData` unchanged, and only if `balanceSufficient` |
+| `hsp_finalize` | `{ commitmentId, flowId, payToken, signature, confirmed: { payTo, payer, amountRaw } }` | `{ kind: "hsp_finalize", flowId, confirm: { payTo, payer, amountRaw } }`: show again before submit |
+| `hsp_submit` | `{ commitmentId, flowId, payToken, confirmed: { payTo, payer, amountRaw } }` | `{ kind: "hsp_status", ...flow, steps, ready }` (same as `hsp_status`) |
+| `hsp_status` | `{ commitmentId, flowId, payToken, refresh? }` | `{ kind: "hsp_status", flowId, orderId, stage, payTo, settlement, payer, amount, payment: { status, attributionVerified, txHash, statusReason } \| null, registered, pendingLabel, pollingStopped, steps, ready }` |
+
+`ready` is true once the payment is `payment-safe` or later, attributed, and registered with the escrow: from then
+on `verdict` works.
 
 Every action names the commitment, the flow and the `payToken` (`unknown_flow` otherwise). `payToken` is in the
 `hsp_pay` answer that opened the payment and in no other answer (calling `hsp_pay` again returns the same flow with
@@ -174,6 +185,7 @@ router address), `hsp_unavailable`, `hsp_not_configured`, `quote_expired` (run `
     "sold": { "verdict": "best", "rawVerdict": "within_tolerance", "diffBps": -1, "noiseBand": true },
     "tca": { "message": { chainId, blockNumber, routeHash, bestRouteHash, routeOut, bestOut, diffBps }, "structHash": "0x…" },
     "vendorFailures": [ { "vendor": "OpenOcean", "reason": { "untrusted_text": "http_429" } } ],
+    "checkedAt": 1764500000,
     "mode": { … }, "badges": [ … ]
   }
 }
@@ -199,6 +211,7 @@ Errors: `unknown_commitment`, `commitment_expired` (block passed: ask for a new 
     "kind": "verdict",
     "verdict": "buy" | "partial" | "refund",
     "sellerShareBps": 10000,             // buy 10000, refund 0, partial 10000 + diffBps * 200 clamped to 1..9999
+    "clamped": false,                    // true when the partial formula fell below 1
     "seller": { "raw": "100000", "formatted": "0.10", "token": "USDC" },
     "buyer":  { "raw": "0", "formatted": "0", "token": "USDC" },
     "reason": "Sold route gave the best output at block 64138020.",
@@ -227,6 +240,7 @@ Errors: `unknown_commitment`, `payment_missing` (run `hsp_pay` and pay first: th
   "ok": true,
   "card": {
     "kind": "settle_and_record",
+    "verdict": "buy" | "partial" | "refund",
     "signer": { "address": "0x…", "verified": true },
     "settle": { "chain": { "id": 11155111, "name": "…" }, "escrow": "0x…" | null,
                 "status": "ready" | "not_deployed" | "simulated",
@@ -260,12 +274,15 @@ has no code is `not_deployed` and its `tx` is null.
     "kind": "swap_card",
     "chain": { "id": 8453, "name": "Base" },
     "account": "0x…",
+    "verdict": "buy" | "partial" | "refund",
     "which": "bought" | "best_found",     // buy: the route you bought; partial/refund: the best route the check found
     "route": { "vendor": "…", "name": "…" },
     "sends": { "raw": "5000000", "formatted": "5", "token": "USDC" },
-    "receives": { "raw": "…", "formatted": "…", "token": "WETH" },   // from the simulation below
+    "receives": { "raw": "…", "formatted": "…", "token": "WETH" } | null,   // from the simulation below
+    "minReceives": { … } | null,          // Uniswap v3 routes: the minimum written into the calldata
     "steps": [ { "kind": "approve", "tx": {…}, "spender": "0x…", "amount": "5000000" }, { "kind": "swap", "tx": {…} } ],
-    "simulation": { "status": "passed" | "failed", "block": "…", "reason": { "untrusted_text": "…" } | null },
+    "simulation": { "status": "passed" | "failed", "block": "latest", "reason": { "untrusted_text": "…" } | null },
+    "builtAt": 1764500000,
     "mode": { … }, "badges": [ … ]
   }
 }
