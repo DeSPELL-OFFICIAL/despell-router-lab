@@ -1,0 +1,268 @@
+/*
+  Holes found by review after the sellers were written: what a hash can give away, old signed state, and promises the
+  buyer must not take.
+*/
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { getAddress, type Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+import { buyerCheck } from "../src/buyer.ts";
+import { readCommitment, type Commitment } from "../src/commitment.ts";
+import { BASE_USDC, BASE_WETH, SIM_TAKER } from "../src/constants.ts";
+import { createSimulatedHspClient } from "../src/hsp.ts";
+import { promiseFromJson, promiseHash, type RouterPromise } from "../src/promise.ts";
+import { offerCommitment, sellerRound } from "../src/seller.ts";
+import { createStateSigner, type StateBag } from "../src/state.ts";
+import { createHskTools, type HskTools } from "../src/tools.ts";
+import { uniswapDirectRoute, type RouteCandidate } from "../src/vendors.ts";
+import { routeHash } from "../src/tca.ts";
+import { verdictDraft } from "../src/verdict.ts";
+import { soldJudgement } from "../src/buyer.ts";
+
+/** The widest tolerance a promise may have (the sellers use this), and how many blocks old its block may be when it is paid for. */
+const PROMISE_TOLERANCE_MAX_BPS = 10;
+const MAX_BLOCK_AGE = 900;
+const SECRET = "s".repeat(40);
+const ZERO = getAddress("0x0000000000000000000000000000000000000000");
+const KYBER = getAddress("0x6131B5fae19EA4f9D964eAc0408E4408b66337b5");
+const LIFI = getAddress("0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE");
+const OO = getAddress("0x6352a56caadC4F1E25CD6c75970Fa768A3304e64");
+const POOL = "Uniswap v3 0.05% pool";
+const UNIT = 100_000_000_000n;
+const OUTS: Record<string, bigint> = { "LI.FI": 29_700n, KyberSwap: 30_000n, OpenOcean: 29_995n, [POOL]: 29_998n, "Uniswap v3 0.3% pool": 29_600n, "Uniswap v3 1% pool": 29_300n };
+const hashFor = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}`;
+
+type Market = NonNullable<Parameters<typeof createHskTools>[0]["market"]>;
+
+/** Like the calls of a real route: the sold calldata is fixed, so it gives what it gives whatever amount is asked for. */
+function marketOf(options: { pick?: number; measure?: Market["measure"]; block?: () => Promise<bigint> } = {}): Market {
+  const leg = { chainId: 8453, sellToken: BASE_USDC.address, buyToken: BASE_WETH.address, sellAmount: 5_000_000n, taker: SIM_TAKER };
+  const route = (label: string, vendor: "LI.FI" | "KyberSwap" | "OpenOcean", to: string, salt: number): RouteCandidate => ({ ...uniswapDirectRoute(leg, label, 500), data: `0x${salt.toString(16).padStart(8, "0")}`, label, vendor, name: vendor, to: getAddress(to), quotedOut: 1n });
+  return {
+    block: options.block ?? (async () => 1_000n),
+    blockHash: async () => hashFor(options.pick ?? 2),
+    balance: async () => ({ ok: true, balance: 10n ** 12n }),
+    quote: async (_leg, prefix, only) => {
+      const wanted = (only ?? ["LI.FI", "KyberSwap", "OpenOcean"]) as readonly string[];
+      const all = [route(`${prefix}_lifi`, "LI.FI", LIFI, prefix === "seller" ? 1 : 11), route(`${prefix}_kyber`, "KyberSwap", KYBER, prefix === "seller" ? 2 : 12), route(`${prefix}_oo`, "OpenOcean", OO, prefix === "seller" ? 3 : 13)];
+      return { candidates: all.filter((c) => wanted.includes(c.vendor)), failures: [] };
+    },
+    measure: options.measure ?? (async (_l, r) => ({ kind: "ok", out: OUTS[r.name]! * UNIT, sent: 5_000_000n, gasUsed: 1 })),
+  };
+}
+
+function toolsOf(market: Market, options: { nowSec?: () => number; secrets?: string[] } = {}): HskTools {
+  const now = options.nowSec ?? (() => 1_000);
+  return createHskTools({
+    baseRpc: { url: "https://mainnet.base.org", fetch: async () => Promise.reject(new Error("offline")) },
+    hsp: createSimulatedHspClient({ nowSec: now }),
+    settlement: { chainId: 11155111, rpc: null, escrow: null },
+    record177: { rpc: { url: "https://hsk.example", fetch: async () => Promise.reject(new Error("offline")) }, escrow: null },
+    ttlSeconds: 600,
+    state: createStateSigner(options.secrets ?? [SECRET], now),
+    now: () => now() * 1000,
+    market,
+  });
+}
+
+type Answer = { ok: boolean; error?: string; card?: Record<string, any>; [key: string]: unknown };
+
+class Talk {
+  bag: StateBag = {};
+  cid = "";
+  private readonly tools: HskTools;
+  constructor(tools: HskTools) {
+    this.tools = tools;
+  }
+  async call(name: string, a: Record<string, unknown> = {}): Promise<Answer> {
+    const answer = (await this.tools.run(name, { ...a, ...(this.cid ? { commitmentId: this.cid } : {}), state: this.bag })) as Answer;
+    if (answer.ok && answer.state) Object.assign(this.bag, answer.state as StateBag);
+    if (answer.ok && name === "seller_offers") this.cid = answer.commitmentId as string;
+    return answer;
+  }
+  async offer() {
+    const a = await this.call("seller_offers", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 });
+    assert.equal(a.ok, true, JSON.stringify(a).slice(0, 200));
+    return a.card!;
+  }
+  async pay(wallet: PrivateKeyAccount = privateKeyToAccount(generatePrivateKey())) {
+    const payment = (await this.call("hsp_pay")).card!;
+    const prepared = (await this.call("hsp_prepare", { flowId: payment.flowId, payer: wallet.address })).card!;
+    const typed = prepared.typedData;
+    const signature = await wallet.signTypedData({ domain: typed.domain, types: { SimulatedHspPayment: typed.types.SimulatedHspPayment }, primaryType: "SimulatedHspPayment", message: { ...typed.message, amount: BigInt(typed.message.amount) } });
+    const confirmed = { payTo: prepared.payTo, payer: prepared.payer, amountRaw: prepared.amountRaw };
+    await this.call("hsp_finalize", { flowId: payment.flowId, signature, confirmed });
+    assert.equal((await this.call("hsp_submit", { flowId: payment.flowId, confirmed })).card!.ready, true);
+    return wallet;
+  }
+}
+
+// ------------------------------------------------------------------ what the hash may not give away
+
+test("the offer's hash cannot be matched to a public route: nobody learns the source or the output before paying", async () => {
+  const talk = new Talk(toolsOf(marketOf()));
+  const card = await talk.offer();
+  assert.equal(card.seller.id, "cedar");
+  // Everything a visitor sees, plus what anyone can build from the public pools and compute at block N.
+  const leg = { chainId: 8453, sellToken: BASE_USDC.address, buyToken: BASE_WETH.address, sellAmount: 5_000_000n, taker: SIM_TAKER };
+  const guesses: RouterPromise[] = [];
+  for (const [label, fee, out] of [["seller_uni5", 500, OUTS[POOL]], ["seller_uni30", 3000, OUTS["Uniswap v3 0.3% pool"]], ["seller_uni100", 10000, OUTS["Uniswap v3 1% pool"]]] as const) {
+    const r = uniswapDirectRoute(leg as never, label, fee);
+    guesses.push({
+      chainId: 8453n,
+      sellToken: BASE_USDC.address,
+      buyToken: BASE_WETH.address,
+      sellAmount: 5_000_000n,
+      blockNumber: 1_000n,
+      promisedOut: out! * UNIT,
+      toleranceBps: 10,
+      expiresAt: BigInt(card.expiresAt),
+      seller: getAddress(card.router.address),
+      routeHash: routeHash({ to: r.to, data: r.data, value: 0n }),
+    });
+  }
+  const matches = guesses.filter((g) => promiseHash(g) === card.promiseHash);
+  assert.equal(matches.length, 0, "the hash shown before paying was rebuilt from public data");
+  // The whole conversation so far (payment state included) has nothing that lets it be rebuilt either.
+  await talk.call("hsp_pay");
+  const again = new Talk(toolsOf(marketOf()));
+  const second = await again.offer();
+  assert.notEqual(second.promiseHash, card.promiseHash, "the same sale offered twice has a different hash");
+});
+
+test("the random tail changes nothing a route gives, and the buyer still runs exactly the sold calldata", async () => {
+  const round = await sellerRound({ sellAmount: 5_000_000n, routerAddress: ZERO, ttlSeconds: 600 }, { rpc: { url: "https://x" }, ...marketOf({ pick: 0 }) });
+  assert.ok(round.ok);
+  for (const o of round.round.offers) {
+    assert.equal(o.sold.data.length >= 2 + 2 * 32, true);
+    // No two routes share a tail.
+    assert.equal(new Set(o.candidates.map((c) => c.data.slice(-64))).size, o.candidates.length);
+    // The promise names exactly the calldata that is committed.
+    assert.equal(o.promise.routeHash, routeHash({ to: o.sold.to, data: o.sold.data, value: BigInt(o.sold.value) }));
+  }
+});
+
+// ------------------------------------------------------------------ old signed state
+
+/** The state a server of the first design signed for a buy verdict: no promise check in k or v. */
+test("a verdict signed before the promise was checked does not settle", async () => {
+  const signer = createStateSigner([SECRET], () => 1_000);
+  const talk = new Talk(toolsOf(marketOf({ measure: async (_l, r) => ({ kind: "ok", out: (r.label === "sold" ? 29_000n : OUTS[r.name]!) * UNIT, sent: 5_000_000n, gasUsed: 1 }) })));
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  await talk.offer();
+  await talk.pay(wallet);
+  const verdict = (await talk.call("verdict")).card!;
+  assert.equal(verdict.verdict, "refund");
+  const read = signer.read<Record<string, any>>("v", talk.bag.v);
+  assert.ok(read.ok);
+  // As an older server would have signed a buy for it: the marker is missing.
+  const { promiseKept: _kept, iat: _iat, exp: _exp, ...old } = read.value as Record<string, any>;
+  talk.bag.v = signer.sign("v", { ...old, draft: { ...old.draft, kind: "buy", kindCode: 0, sellerShareBps: 10000, sellerAmount: "100000", buyerAmount: "0" } }, 600);
+  delete talk.bag.k;
+  const sig = await wallet.signTypedData({ domain: verdict.typedData.domain, types: { Verdict: verdict.typedData.types.Verdict, TcaRecord: verdict.typedData.types.TcaRecord }, primaryType: "Verdict", message: verdict.typedData.message });
+  const answer = await talk.call("settle_and_record", { verdictSig: sig });
+  assert.deepEqual([answer.ok, answer.error], [false, "state_invalid"]);
+});
+
+test("verify_best_execution ignores a comparison from before the promise was checked and measures again", async () => {
+  const signer = createStateSigner([SECRET], () => 1_000);
+  const talk = new Talk(toolsOf(marketOf()));
+  await talk.offer();
+  await talk.pay();
+  await talk.call("verify_best_execution");
+  const read = signer.read<Record<string, any>>("k", talk.bag.k);
+  assert.ok(read.ok);
+  const { promise: _promise, ...check } = read.value.check;
+  talk.bag.k = signer.sign("k", { cid: read.value.cid, promiseHash: read.value.promiseHash, check }, 600);
+  const again = await talk.call("verify_best_execution");
+  assert.equal(again.ok, true, JSON.stringify(again).slice(0, 200));
+  assert.equal(again.card!.promise.kept, true);
+  // But nothing is decided from it: a verdict still refuses the old comparison.
+  talk.bag.k = signer.sign("k", { cid: read.value.cid, promiseHash: read.value.promiseHash, check }, 600);
+  assert.equal((await talk.call("verdict")).error, "state_invalid");
+});
+
+// ------------------------------------------------------------------ promises the buyer must not take
+
+async function commitmentWith(change: (c: Commitment, promise: RouterPromise) => void | Record<string, unknown>): Promise<{ commitment: Commitment; context: { routerAddress: `0x${string}`; nowSec: number } }> {
+  const round = await sellerRound({ sellAmount: 5_000_000n, routerAddress: ZERO, ttlSeconds: 600 }, { rpc: { url: "https://x" }, ...marketOf({ pick: 2 }) });
+  assert.ok(round.ok);
+  const offer = round.round.offers.find((o) => o.sellerId === "cedar")!;
+  const commitment = offerCommitment(offer, round.round);
+  const promise = promiseFromJson(commitment.promise)!;
+  change(commitment, promise);
+  return { commitment, context: { routerAddress: ZERO, nowSec: round.round.createdAt } };
+}
+
+test("a promise with a tolerance over our own, or promising nothing, is refused", async () => {
+  const base = await commitmentWith(() => {});
+  assert.ok(readCommitment(base.commitment, base.context));
+  assert.ok(PROMISE_TOLERANCE_MAX_BPS <= 10, "no wider than the sellers use");
+  for (const toleranceBps of [PROMISE_TOLERANCE_MAX_BPS + 1, 10_000]) {
+    const { commitment, context } = await commitmentWith((c) => {
+      (c as any).promise = { ...c.promise, toleranceBps };
+      (c as any).promiseHash = promiseHash(promiseFromJson((c as any).promise)!);
+    });
+    assert.equal(readCommitment(commitment, context), null, `tolerance ${toleranceBps}`);
+  }
+  const nothing = await commitmentWith((c) => {
+    (c as any).promise = { ...c.promise, promisedOut: "0" };
+    (c as any).promiseHash = promiseHash(promiseFromJson((c as any).promise)!);
+  });
+  assert.equal(readCommitment(nothing.commitment, nothing.context), null);
+});
+
+test("a promise of an old or a future block is not paid for", async () => {
+  for (const [age, error] of [[0, null], [MAX_BLOCK_AGE, null], [MAX_BLOCK_AGE + 1, "promise_block_stale"], [-10, "promise_block_stale"]] as const) {
+    let head = 1_000_000n;
+    const talk = new Talk(toolsOf(marketOf({ block: async () => head })));
+    await talk.offer();
+    head = 1_000_000n + BigInt(age);
+    const answer = await talk.call("hsp_pay");
+    assert.equal(answer.error ?? null, error, `age ${age}: ${JSON.stringify(answer).slice(0, 160)}`);
+  }
+  // And when the head cannot be read, nothing is paid for.
+  let readable = true;
+  const unread = new Talk(toolsOf(marketOf({ block: async () => { if (!readable) throw new Error("rpc"); return 1_000_000n; } })));
+  await unread.offer();
+  readable = false;
+  assert.equal((await unread.call("hsp_pay")).ok, false);
+});
+
+// ------------------------------------------------------------------ the buyer's own rows, and the amount
+
+test("a buyer whose own quotes all reverted has no comparison", async () => {
+  const market = marketOf({ measure: async (_l, r) => (r.label.startsWith("buyer_") ? { kind: "reverted", cause: "execution", reason: "no", gasUsed: null } : { kind: "ok", out: OUTS[r.name]! * UNIT, sent: 5_000_000n, gasUsed: 1 }) });
+  const talk = new Talk(toolsOf(market));
+  await talk.offer();
+  await talk.pay();
+  assert.equal((await talk.call("verify_best_execution")).error, "not_enough_candidates");
+});
+
+test("a promise of another amount than the calldata's is a refund, whichever way it is wrong", async () => {
+  // Measured on Base (read only): calldata for 5 USDC in a promise for 10 gave half of the buyer's 10-USDC quotes,
+  // worse by about 50 percent; in a promise for 2.5 it overspends and reverts. Both end as a refund here.
+  const scale = async (promised: bigint, kind: "more" | "less") => {
+    const round = await sellerRound({ sellAmount: 5_000_000n, routerAddress: ZERO, ttlSeconds: 600 }, { rpc: { url: "https://x" }, ...marketOf({ pick: 2 }) });
+    assert.ok(round.ok);
+    const offer = round.round.offers.find((o) => o.sellerId === "cedar")!;
+    const commitment = offerCommitment({ ...offer, promise: { ...offer.promise, sellAmount: promised } }, round.round);
+    // The sold calldata is for 5 USDC: it gives OUTS at 5, and the buyer's quotes scale with the amount asked for.
+    const measure: Market["measure"] = async (leg, r) => {
+      const ask = leg.sellAmount;
+      if (r.label === "sold" && ask < 5_000_000n) return { kind: "reverted", cause: "overspent", reason: "spends more than the amount", gasUsed: null };
+      const scaled = r.label === "sold" ? OUTS[r.name]! : (OUTS[r.name]! * ask) / 5_000_000n;
+      return { kind: "ok", out: scaled * UNIT, sent: ask, gasUsed: 1 };
+    };
+    const checked = await buyerCheck(commitment, { rpc: { url: "https://x" }, ...marketOf({ pick: 2, measure }) });
+    assert.ok(checked.ok, kind);
+    assert.equal(verdictDraft(soldJudgement(checked.check), 100_000n).kind, "refund", kind);
+    return checked.check;
+  };
+  const more = await scale(10_000_000n, "more");
+  assert.equal(more.sold.verdict, "worse");
+  const less = await scale(2_500_000n, "less");
+  assert.equal(less.promise.kept, false);
+  assert.equal(less.sold.verdict, "reverted");
+});
