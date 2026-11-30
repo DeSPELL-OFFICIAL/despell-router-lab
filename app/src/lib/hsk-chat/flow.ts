@@ -49,8 +49,8 @@ const NEXT: Record<Stage, ChatToolName[]> = {
   done: ["seller_commitment"],
 };
 
-/** A tool answer that means "this commitment is gone": start again from a new promise. */
-const RESTART_ERRORS = new Set(["unknown_commitment", "commitment_expired"]);
+/** A tool answer that means "this commitment is gone" (or its signed state is no longer usable): start again from a new promise. */
+const RESTART_ERRORS = new Set(["unknown_commitment", "commitment_expired", "state_expired", "state_invalid"]);
 
 export function flowState(events: readonly FlowEvent[]): FlowState {
   let stage: Stage = "start";

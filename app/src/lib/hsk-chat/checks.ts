@@ -11,6 +11,9 @@ import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, Swap
 
 export type Check = { ok: boolean; problems: string[] };
 
+/** hsk/src/constants.ts: the buyer's fresh quotes count against the seller only beyond this many bps. */
+export const FRESH_QUOTE_BAND_BPS = 10;
+
 /** approve, transfer, transferFrom, increaseAllowance, permit (EIP-2612), permit (DAI): never a swap. */
 const TOKEN_SELECTORS = new Set(["0x095ea7b3", "0xa9059cbb", "0x23b872dd", "0x39509351", "0xd505accf", "0x8fcbaf0c"]);
 
@@ -110,6 +113,17 @@ export function checkComparison(card: ComparisonCard, commitment: CommitmentCard
   if (sold?.out) {
     const d = diffBps(BigInt(sold.out.raw), bestOut);
     if (d !== card.sold.diffBps || sold.diffBps !== d) p.push("The sold route's difference does not add up.");
+  }
+  // The verdict uses judgedDiffBps: the sold route against the seller's own routes, with the buyer's fresh quotes
+  // counting only beyond FRESH_QUOTE_BAND_BPS. Count it again from the rows when they say who measured them.
+  if (sold?.out && card.sold.judgedDiffBps != null && card.rows.some((r) => r.source)) {
+    const sellerRows = card.rows.filter((r) => (r.source === "sold" || r.source === "seller" || r.sold) && r.out && r.verdict !== "reverted");
+    const sellerBest = sellerRows.reduce((m, r) => (BigInt(r.out!.raw) > m ? BigInt(r.out!.raw) : m), 0n);
+    const sellerDiff = diffBps(BigInt(sold.out.raw), sellerBest);
+    const judged = card.sold.diffBps == null ? sellerDiff : Math.min(sellerDiff, Math.min(0, card.sold.diffBps + FRESH_QUOTE_BAND_BPS));
+    if (judged !== card.sold.judgedDiffBps || (card.sold.sellerDiffBps != null && card.sold.sellerDiffBps !== sellerDiff)) {
+      p.push("The judged shortfall does not add up from the rows.");
+    }
   }
   const t = card.tca.message;
   if (t.blockNumber !== card.blockNumber || String(t.chainId) !== String(card.chain.id)) p.push("The TCA record names another block.");
@@ -216,5 +230,91 @@ export function checkSwap(card: SwapCardValues, commitment: CommitmentCard | und
     if (TOKEN_SELECTORS.has(swap.tx.data.slice(0, 10).toLowerCase())) p.push("The swap step is a token approval or transfer.");
   }
   if (card.simulation.status !== "passed" || !card.receives) p.push("The swap did not pass its simulation.");
+  return done(p);
+}
+
+const TCA_COMPONENTS = [
+  { name: "chainId", type: "uint256" },
+  { name: "blockNumber", type: "uint256" },
+  { name: "routeHash", type: "bytes32" },
+  { name: "bestRouteHash", type: "bytes32" },
+  { name: "routeOut", type: "uint256" },
+  { name: "bestOut", type: "uint256" },
+  { name: "diffBps", type: "int32" },
+] as const;
+
+/** BestExecutionEscrow.record (hsk/src/escrow.ts): writes the verdict and its TCA record on HashKey Chain, moves nothing. */
+export const RECORD_ABI = [
+  {
+    type: "function",
+    name: "record",
+    stateMutability: "nonpayable",
+    inputs: [
+      {
+        name: "verdict",
+        type: "tuple",
+        components: [
+          { name: "orderId", type: "bytes32" },
+          { name: "buyer", type: "address" },
+          { name: "promiseHash", type: "bytes32" },
+          { name: "settlementChainId", type: "uint256" },
+          { name: "escrow", type: "address" },
+          { name: "kind", type: "uint8" },
+          { name: "sellerShareBps", type: "uint16" },
+          { name: "tca", type: "tuple", components: TCA_COMPONENTS },
+        ],
+      },
+      { name: "buyerSignature", type: "bytes" },
+      { name: "settlementNetwork", type: "string" },
+      { name: "settlementTx", type: "bytes32" },
+    ],
+    outputs: [],
+  },
+] as const;
+
+export const HASHKEY_CHAIN_ID = 177;
+
+/**
+ * The record contract on HashKey Chain the card will send to (BestExecutionEscrow, hsk/README.md). Pinned here, not
+ * taken from the tool's answer, so an answer cannot point the person's wallet at another contract. A redeploy sets
+ * NEXT_PUBLIC_HSK_177_ESCROW (public, read at build time).
+ */
+export const HSK_177_RECORD_ESCROW: Hex = (() => {
+  const v = process.env.NEXT_PUBLIC_HSK_177_ESCROW?.trim();
+  return v && isAddress(v) ? (getAddress(v) as Hex) : "0x321dB6a8b9eB320c761a8f801FE4757e60f2484A";
+})();
+
+/**
+ * The record transaction the settlement card offers to send: on HashKey Chain, to the record escrow, no value, from the
+ * verdict's buyer, and carrying exactly the verdict the person signed and the settlement the card shows.
+ */
+export function checkRecord(card: SettleCard, verdict: VerdictCard | undefined, account: string | undefined): Check {
+  const p: string[] = [];
+  const r = card.record;
+  if (!verdict) return done(["No verdict for this record."]);
+  if (r.status !== "ready" || !r.tx) return done(["The record is not ready to send."]);
+  if (r.chain.id !== HASHKEY_CHAIN_ID) p.push("The record is not on HashKey Chain.");
+  if (!sameAddress(r.tx.to, HSK_177_RECORD_ESCROW) || (r.escrow && !sameAddress(r.escrow, HSK_177_RECORD_ESCROW))) p.push("The record does not go to the known record contract.");
+  if (r.tx.value !== "0") p.push("The record sends value.");
+  if (!account || !sameAddress(account, verdict.signer)) p.push("The record must be sent from the wallet that signed the verdict.");
+  try {
+    const d = decodeFunctionData({ abi: RECORD_ABI, data: r.tx.data });
+    const [v, , network, settlementTx] = d.args;
+    const m = verdict.typedData.message;
+    const t = m.tca as Record<string, unknown>;
+    const same =
+      String(v.orderId).toLowerCase() === String(m.orderId).toLowerCase() &&
+      sameAddress(v.buyer, m.buyer) &&
+      String(v.promiseHash).toLowerCase() === String(m.promiseHash).toLowerCase() &&
+      String(v.settlementChainId) === String(m.settlementChainId) &&
+      sameAddress(v.escrow, m.escrow) &&
+      Number(v.kind) === Number(m.kind) &&
+      Number(v.sellerShareBps) === Number(m.sellerShareBps) &&
+      TCA_FIELDS.every((f) => String(v.tca[f]).toLowerCase() === String(t[f]).toLowerCase());
+    if (!same) p.push("The record carries another verdict than the one you signed.");
+    if (network !== r.settlementNetwork || String(settlementTx).toLowerCase() !== String(r.settlementTx).toLowerCase()) p.push("The record names another settlement.");
+  } catch {
+    p.push("The record transaction cannot be read.");
+  }
   return done(p);
 }

@@ -5,12 +5,13 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { WagmiProvider } from "wagmi";
 import { makeWagmiConfig } from "@/components/wallet/config";
-import { checkCommitment, checkComparison, checkPaymentToSign, checkSwap, checkVerdict } from "@/lib/hsk-chat/checks";
+import { checkCommitment, checkComparison, checkPaymentToSign, checkRecord, checkSwap, checkVerdict, RECORD_ABI } from "@/lib/hsk-chat/checks";
 import { encodeFunctionData, erc20Abi, hashTypedData } from "viem";
+import type { SettleCard } from "@/lib/hsk-chat/types";
 import { runStubTool } from "@/lib/hsk-chat/stub-tools";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, Scene, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
-import { CommitmentView, ComparisonView, SwapView, VerdictView, type CardContext } from "./cards";
+import { CommitmentView, ComparisonView, SettleView, SwapView, VerdictView, type CardContext } from "./cards";
 
 /*
   Card rendering and the sign gate: a card drawn from consistent tool answers
@@ -219,5 +220,88 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     expect(html).toContain("Sold · ");
     expect(html).toContain("Seller · ");
     expect(html).toContain("Yours · ");
+  });
+
+  it("counts the judged shortfall again from the rows and stops a comparison that does not add up", async () => {
+    const w = await walk("partial");
+    // Sold -12 against the best overall; the seller's own routes are the sold one and one 2 bps under it.
+    const rows = w.comparison.rows.map((r, i) => ({ ...r, source: r.sold ? ("sold" as const) : i === 3 ? ("seller" as const) : ("buyer" as const) }));
+    const soldOut = BigInt(rows[0].out!.raw);
+    rows[3] = { ...rows[3], out: { ...rows[3].out!, raw: ((soldOut * 9_998n) / 10_000n).toString() } };
+    // Seller's own best is the sold route: sellerDiffBps 0, judged = min(0, min(0, -12 + 10)) = -2.
+    const ok: ComparisonCard = { ...w.comparison, rows, sold: { ...w.comparison.sold, sellerDiffBps: 0, judgedDiffBps: -2, freshAllowance: true } };
+    expect(checkComparison(ok, w.commitment).problems).toEqual([]);
+    const wrong: ComparisonCard = { ...ok, sold: { ...ok.sold, judgedDiffBps: 0 } };
+    expect(checkComparison(wrong, w.commitment).problems).toContain("The judged shortfall does not add up from the rows.");
+  });
+
+  describe("record on HashKey Chain", () => {
+    // The record contract deployed on HashKey Chain (hsk/README.md).
+    const ESCROW177 = "0x321dB6a8b9eB320c761a8f801FE4757e60f2484A" as Hex;
+    async function readyRecord() {
+      const w = await walk("good");
+      const m = w.verdict.typedData.message as Record<string, unknown>;
+      const t = m.tca as Record<string, unknown>;
+      const signature = await w.payer.signTypedData(toViemTypedData(w.verdict.typedData));
+      const zero = `0x${"0".repeat(64)}` as Hex;
+      const data = encodeFunctionData({
+        abi: RECORD_ABI,
+        functionName: "record",
+        args: [
+          {
+            orderId: m.orderId as Hex,
+            buyer: m.buyer as Hex,
+            promiseHash: m.promiseHash as Hex,
+            settlementChainId: BigInt(String(m.settlementChainId)),
+            escrow: m.escrow as Hex,
+            kind: Number(m.kind),
+            sellerShareBps: Number(m.sellerShareBps),
+            tca: {
+              chainId: BigInt(String(t.chainId)),
+              blockNumber: BigInt(String(t.blockNumber)),
+              routeHash: t.routeHash as Hex,
+              bestRouteHash: t.bestRouteHash as Hex,
+              routeOut: BigInt(String(t.routeOut)),
+              bestOut: BigInt(String(t.bestOut)),
+              diffBps: Number(t.diffBps),
+            },
+          },
+          signature,
+          "HSP QA simulated",
+          zero,
+        ],
+      });
+      const card: SettleCard = {
+        kind: "settle_and_record",
+        signer: { address: w.payer.address, verified: true },
+        settle: { chain: { id: 11155111, name: "Ethereum Sepolia" }, escrow: null, status: "simulated", tx: null },
+        record: { chain: { id: 177, name: "HashKey Chain" }, escrow: ESCROW177, status: "ready", settlementNetwork: "HSP QA simulated", settlementTx: zero, tx: { to: ESCROW177, data, value: "0" } },
+        mode: w.verdict.mode,
+        badges: [],
+      };
+      return { w, card };
+    }
+
+    it("passes a record call that carries exactly the signed verdict, sent by its buyer to the escrow", async () => {
+      const { w, card } = await readyRecord();
+      expect(checkRecord(card, w.verdict, w.payer.address)).toEqual({ ok: true, problems: [] });
+      const other = privateKeyToAccount(generatePrivateKey()).address;
+      expect(checkRecord(card, w.verdict, other).ok).toBe(false);
+      expect(checkRecord({ ...card, record: { ...card.record, tx: { ...card.record.tx!, to: other } } }, w.verdict, w.payer.address).ok).toBe(false);
+      expect(checkRecord({ ...card, record: { ...card.record, tx: { ...card.record.tx!, value: "1" } } }, w.verdict, w.payer.address).ok).toBe(false);
+      const otherVerdict: VerdictCard = { ...w.verdict, typedData: { ...w.verdict.typedData, message: { ...w.verdict.typedData.message, sellerShareBps: 1 } } };
+      expect(checkRecord(card, otherVerdict, w.payer.address).ok).toBe(false);
+      expect(checkRecord({ ...card, record: { ...card.record, status: "not_deployed", tx: null } }, w.verdict, w.payer.address).ok).toBe(false);
+      // The tool's own escrow field cannot vouch for the target: another contract named in both places is refused.
+      expect(checkRecord({ ...card, record: { ...card.record, escrow: other, tx: { ...card.record.tx!, to: other } } }, w.verdict, w.payer.address).ok).toBe(false);
+    });
+
+    it("shows Send record off until its simulation passes, and only for a ready record", async () => {
+      const { w, card } = await readyRecord();
+      const html = wrap(<SettleView card={card} ctx={ctx({ verdict: w.verdict, account: w.payer.address })} />);
+      expect(button(html, "send-record")).toContain("disabled");
+      const notReady = wrap(<SettleView card={{ ...card, record: { ...card.record, status: "not_deployed", tx: null } }} ctx={ctx({ verdict: w.verdict, account: w.payer.address })} />);
+      expect(button(notReady, "send-record")).toBe("");
+    });
   });
 });
