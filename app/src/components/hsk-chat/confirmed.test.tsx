@@ -1,0 +1,27 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { explorerTx } from "./cards";
+import { ConfirmedLine } from "./hsk-chat";
+
+/*
+  Explorer links open in an automated browser (Blockscout for Base and HashKey Chain), and a confirmed swap or record
+  adds one line to the chat log that the page writes itself: no model call, nothing sent to the server.
+*/
+
+const HASH = `0x${"ab".repeat(32)}` as const;
+
+describe("confirmed lines", () => {
+  it("links Base and HashKey Chain transactions to their Blockscout explorers", () => {
+    expect(explorerTx(8453, HASH)).toBe(`https://base.blockscout.com/tx/${HASH}`);
+    expect(explorerTx(177, HASH)).toBe(`https://hsk.blockscout.com/tx/${HASH}`);
+  });
+
+  it("draws a confirmed swap or record as a short line with its transaction", () => {
+    const swap = renderToStaticMarkup(<ConfirmedLine line={{ kind: "swap", chainId: 8453, hash: HASH }} />);
+    expect(swap).toContain("Swap confirmed on Base");
+    expect(swap).toContain(`href="https://base.blockscout.com/tx/${HASH}"`);
+    const record = renderToStaticMarkup(<ConfirmedLine line={{ kind: "record", chainId: 177, hash: HASH }} />);
+    expect(record).toContain("Verdict recorded on HashKey Chain");
+    expect(record).toContain(`href="https://hsk.blockscout.com/tx/${HASH}"`);
+  });
+});
