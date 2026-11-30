@@ -4,7 +4,7 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useConnection } from "wagmi";
-import { ChatLanding, type LandingPrompt } from "@/components/landing/chat-landing";
+import { ChatLanding, PromptList, type LandingPrompt } from "@/components/landing/chat-landing";
 import { useWalletPicker } from "@/components/wallet/providers";
 import { flowState } from "@/lib/hsk-chat/flow";
 import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "@/lib/hsk-chat/messages";
@@ -54,6 +54,16 @@ export const HOME_PROMPTS: readonly LandingPrompt[] = [
   { text: "How do you know a route is really the best one?", mark: "?" },
   { text: "Show me what you've done onchain so far", mark: "TX" },
 ];
+
+/** The two ways on after a refund. Pressing one sends exactly these words, which the server reads as typed ones. */
+export const REFUND_PROMPTS: readonly LandingPrompt[] = [
+  { text: "Swap on the best route you found", mark: "SWAP" },
+  { text: "Try another seller", mark: "NEXT" },
+];
+
+export function RefundChoice({ moreSellers, disabled, onPick }: { moreSellers: boolean; disabled: boolean; onPick: (text: string) => void }) {
+  return <PromptList prompts={moreSellers ? REFUND_PROMPTS : REFUND_PROMPTS.slice(0, 1)} disabled={disabled} onPick={onPick} />;
+}
 
 /** The model's words, with the proof page's own path (and nothing else) turned into a link. */
 export function proofParts(text: string): Array<string | { proof: true }> {
@@ -354,6 +364,9 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
             ))}
           </Fragment>
         ))}
+        {flow.choose && !busy && (
+          <RefundChoice moreSellers={Boolean(flow.commitmentId && known.commitments.get(flow.commitmentId)?.offers.some((o) => o.status === "open"))} disabled={closed} onPick={(text) => void sendMessage({ text })} />
+        )}
         {status === "submitted" && <p className="hsk-tool-line" role="status">Thinking…</p>}
         {error && (
           <p className="hsk-tool-line hsk-error" role="alert">

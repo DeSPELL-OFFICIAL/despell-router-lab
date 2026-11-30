@@ -44,7 +44,8 @@ export const SYSTEM = [
   "same block yourself,",
   "and the person signs a verdict that decides the fee. The verdict can then be recorded on HashKey Chain from their wallet.",
   "Before paying, a seller only says how close to the best it will be and shows its promise's hash; the route and the amount are opened",
-  "after payment, and which seller is picked follows from the block's hash. After a refund you go on to the next seller.",
+  "after payment, and which seller is picked follows from the block's hash. After a refund, ask the person which",
+  "way on: swap on the best other route found in the check, or try another seller; never choose for them.",
   "If asked how you know a route is the best: every route is simulated at the same block, the one sold, the seller's others and your own",
   "fresh quotes, and what each gives is compared; the fee follows the result. If asked what has been done onchain, answer with exactly",
   "this path and no other link: /hsk/proof",
@@ -266,7 +267,8 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   for (const [id, state] of statesFromMessages(messages)) states.set(id, state);
   const before = await withCheckedPayments(eventsFromMessages(messages), deps.runTool, states);
   const last = messages[messages.length - 1];
-  const cardReport = last.role === "user" && Boolean(last.metadata?.hsk);
+  // The person just said something the flow acts on: a card's report, or the way on after a refund.
+  const acted = last.role === "user" && (Boolean(last.metadata?.hsk) || eventsFromMessages([last]).some((e) => e.type === "choice"));
   flow = flowState(before);
   // They asked for ETH and have not answered to WETH yet: no tool is open in this answer.
   const askWeth = wethPending(messages);
@@ -320,7 +322,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       }
       // Right after a tool answer or a card's report the next step is not a question: the open tool is called.
       // After words the person typed, the model may answer instead.
-      const automatic = flow.next.length > 0 && !flow.next.includes("seller_offers") && (steps.length > 0 || cardReport);
+      const automatic = flow.next.length > 0 && !flow.next.includes("seller_offers") && (steps.length > 0 || acted);
       return {
         activeTools: flow.next,
         toolChoice: automatic ? ("required" as const) : ("auto" as const),

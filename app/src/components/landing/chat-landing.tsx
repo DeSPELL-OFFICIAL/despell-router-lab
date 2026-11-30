@@ -8,6 +8,27 @@ import type { ReactNode } from "react";
 
 export type LandingPrompt = { text: string; /** Short mark before the line, e.g. a token symbol. */ mark: string };
 
+/** The lines themselves, for a first screen or wherever a chat offers the person ways on. */
+export function PromptList({ prompts, onPick, disabled = false }: { prompts: readonly LandingPrompt[]; onPick: (text: string) => void; disabled?: boolean }) {
+  return (
+    <ul className="landing-prompts">
+      {prompts.map((p) => (
+        <li key={p.text}>
+          <button type="button" className="landing-prompt" data-prompt={p.mark} disabled={disabled} onClick={() => onPick(p.text)}>
+            <span className="landing-token" aria-hidden="true">
+              {p.mark}
+            </span>
+            <span className="landing-text">{p.text}</span>
+            <span className="landing-arrow" aria-hidden="true">
+              ↖
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function ChatLanding({
   hero,
   prompts,
@@ -27,21 +48,7 @@ export function ChatLanding({
       <span className="landing-mark" aria-hidden="true" />
       <h1 className="landing-hero">{hero}</h1>
       {children}
-      <ul className="landing-prompts">
-        {prompts.map((p) => (
-          <li key={p.text}>
-            <button type="button" className="landing-prompt" data-prompt={p.mark} disabled={disabled} onClick={() => onPick(p.text)}>
-              <span className="landing-token" aria-hidden="true">
-                {p.mark}
-              </span>
-              <span className="landing-text">{p.text}</span>
-              <span className="landing-arrow" aria-hidden="true">
-                ↖
-              </span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      <PromptList prompts={prompts} onPick={onPick} disabled={disabled} />
     </section>
   );
 }

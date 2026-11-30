@@ -1,6 +1,6 @@
 import type { UIMessage } from "ai";
 import { z } from "zod";
-import type { FlowEvent } from "./flow";
+import { refundChoice, type FlowEvent } from "./flow";
 import { MAX_TOKEN_CHARS } from "./state";
 import { CHAT_TOOLS, type ChatToolName, type Hex, type VerdictKind } from "./types";
 
@@ -61,6 +61,11 @@ export function eventsFromMessages(messages: readonly HskUIMessage[]): FlowEvent
           ? { type: "signed", step: "payment", commitmentId: s.commitmentId, flowId: s.flowId }
           : { type: "signed", step: "verdict", commitmentId: s.commitmentId, signature: s.signature as Hex },
       );
+    }
+    // Typed words only: a card's report is not something the person said.
+    if (m.role === "user" && !m.metadata?.hsk) {
+      const choice = refundChoice(m.parts.map((p) => (p.type === "text" ? p.text : "")).join(" "));
+      if (choice) events.push({ type: "choice", choice });
     }
     if (m.role !== "assistant") continue;
     for (const p of m.parts) {

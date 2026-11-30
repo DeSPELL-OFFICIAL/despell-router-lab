@@ -20,7 +20,7 @@ export function makeChatModel(config: Exclude<ChatModelConfig, { kind: "off" }>)
 
 const LINES: Record<string, string> = {
   seller_offers: "I'll ask three sellers for their promises for that swap.",
-  next_seller: "That sale is a refund. I'll go on to the next seller.",
+  next_seller: "I'll ask the next seller.",
   hsp_pay: "The offers are in and one is picked. The route fee is paid through HSP, so I'm opening the payment card.",
   verify_best_execution: "Payment confirmed. Now I check the promise myself: every route simulated at the same block.",
   verdict: "Here is the verdict from that comparison. You sign it, not me.",
@@ -31,6 +31,7 @@ const LINES: Record<string, string> = {
 const WAIT: Record<string, string> = {
   hsp_pay: "Pay the route fee on the payment card. I'll continue once the card confirms it.",
   verdict: "Sign the verdict on its card when you have read it. Nothing settles without your signature.",
+  settle_and_record: "That fee is a refund. Swap on the best other route found in the check, or try another seller?",
   swap_card: "That's the whole flow: promise, payment, same-block check, your signed verdict, settlement and record. Nothing moved without your signature.",
 };
 

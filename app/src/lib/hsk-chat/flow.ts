@@ -2,7 +2,8 @@ import type { ChatToolName, Hex, VerdictKind } from "./types";
 
 /*
   Where the conversation is in the offers -> pay -> check -> verdict ->
-  settle -> swap flow (after a refund: the next seller, then pay again), worked out from what already happened (tool answers
+  settle -> swap flow (after a refund the person says which way on: the swap,
+  or the next seller and pay again), worked out from what already happened (tool answers
   and the person's signatures), never from what the model says.
 
   The server opens only the next tool(s) to the model. The two steps that
@@ -12,6 +13,8 @@ import type { ChatToolName, Hex, VerdictKind } from "./types";
 
 export type FlowEvent =
   | { type: "tool"; name: ChatToolName; ok: boolean; commitmentId?: string | null; error?: string; /** A verdict answer's kind. */ verdict?: VerdictKind }
+  /** What the person typed (or pressed, which sends the same words) after a refund. */
+  | { type: "choice"; choice: RefundChoice }
   | { type: "signed"; step: "payment"; commitmentId: string; flowId?: string }
   | { type: "signed"; step: "verdict"; commitmentId: string; signature: Hex };
 
@@ -35,6 +38,8 @@ export type FlowState = {
   rejectedSig: Hex | null;
   /** The tools the model may call next. */
   next: ChatToolName[];
+  /** After a signed refund: the person has not said yet whether to swap on the best route found or try another seller. */
+  choose: boolean;
 };
 
 const NEXT: Record<Stage, ChatToolName[]> = {
@@ -49,11 +54,22 @@ const NEXT: Record<Stage, ChatToolName[]> = {
   done: ["seller_offers"],
 };
 
-/** The next seller cannot be asked at all: go on to the swap. */
-const NO_NEXT_SELLER = new Set(["no_more_sellers", "seller_not_refunded"]);
+export type RefundChoice = "swap" | "next";
+
+const SWAP_WORDS = /\bswap\b.*\b(best route|route you found|you found)\b|\bjust swap\b|찾은.*스왑|최선.*스왑/i;
+const NEXT_WORDS = /\b(another|next|other|different) seller\b|(다른|다음) 판매자/i;
+const NOT_A_CHOICE = /\?|\b(no|not|never|don'?t|won'?t|neither|stop|cancel|why|should)\b|싫|말고|마세요|지 마|하지 ?마/i;
+
+/** Which way on the person's words name, or null: a question, a refusal, both ways at once and anything else choose nothing. */
+export function refundChoice(text: string): RefundChoice | null {
+  if (NOT_A_CHOICE.test(text)) return null;
+  const swap = SWAP_WORDS.test(text);
+  const next = NEXT_WORDS.test(text);
+  return swap === next ? null : swap ? "swap" : "next";
+}
 
 /** A tool answer that means "this commitment is gone" (or its signed state is no longer usable): start again from a new promise. */
-const RESTART_ERRORS = new Set(["unknown_commitment", "commitment_expired", "state_expired", "state_invalid"]);
+const RESTART_ERRORS = new Set(["unknown_commitment", "commitment_expired", "state_expired", "state_invalid", "promise_block_stale"]);
 
 export function flowState(events: readonly FlowEvent[]): FlowState {
   let stage: Stage = "start";
@@ -61,15 +77,16 @@ export function flowState(events: readonly FlowEvent[]): FlowState {
   let verdictSig: Hex | null = null;
   let rejectedSig: Hex | null = null;
   let restartable = false;
-  // The current sale's verdict was a refund: after it is signed and settled, the next seller is asked.
+  // The current sale's verdict was a refund: after it is signed and settled, the person chooses the way on.
   let refunded = false;
-  let nextFailed: "none" | "retry" | "over" = "none";
+  let choice: RefundChoice | null = null;
 
   for (const e of events) {
     if (e.type === "tool") {
       if (!e.ok) {
         if (e.error && RESTART_ERRORS.has(e.error)) restartable = true;
-        if (e.name === "next_seller" && stage === "settled") nextFailed = NO_NEXT_SELLER.has(e.error ?? "") ? "over" : "retry";
+        // The way chosen did not open: the person is asked again.
+        if (e.name === "next_seller" || e.name === "swap_card") choice = null;
         // The verdict signature was refused: back to the verdict card, which can be signed again.
         if (e.name === "settle_and_record" && e.error === "bad_signature" && stage === "verdict_signed" && (!e.commitmentId || e.commitmentId === commitmentId)) {
           stage = "awaiting_verdict_signature";
@@ -81,7 +98,7 @@ export function flowState(events: readonly FlowEvent[]): FlowState {
       if (e.name === "seller_offers" || e.name === "next_seller") {
         if (!e.commitmentId) continue;
         refunded = false;
-        nextFailed = "none";
+        choice = null;
         commitmentId = e.commitmentId;
         verdictSig = null;
         rejectedSig = null;
@@ -101,6 +118,10 @@ export function flowState(events: readonly FlowEvent[]): FlowState {
       else if (e.name === "swap_card" && stage === "settled") stage = "done";
       continue;
     }
+    if (e.type === "choice") {
+      if (stage === "settled" && refunded) choice = e.choice;
+      continue;
+    }
     if (e.commitmentId !== commitmentId) continue;
     if (e.step === "payment" && stage === "awaiting_payment") stage = "paid";
     else if (e.step === "verdict" && stage === "awaiting_verdict_signature") {
@@ -110,9 +131,10 @@ export function flowState(events: readonly FlowEvent[]): FlowState {
   }
 
   let next = [...NEXT[stage]];
-  if (stage === "settled" && refunded) next = nextFailed === "none" ? ["next_seller"] : nextFailed === "retry" ? ["next_seller", "swap_card"] : ["swap_card"];
+  const choose = stage === "settled" && refunded && choice === null;
+  if (stage === "settled" && refunded) next = choice === "swap" ? ["swap_card"] : choice === "next" ? ["next_seller"] : [];
   if (restartable && !next.includes("seller_offers")) next.push("seller_offers");
-  return { stage, commitmentId, verdictSig, rejectedSig, next };
+  return { stage, commitmentId, verdictSig, rejectedSig, next, choose };
 }
 
 /** One line the model reads each step, so it knows what the person sees and what is allowed. */
@@ -135,8 +157,11 @@ export function stageNote(s: FlowState): string {
     case "verdict_signed":
       return "The person signed the verdict. Call settle_and_record.";
     case "settled":
+      if (s.choose) {
+        return "The refund is signed and its settlement and HashKey Chain record are on screen. Do not call any tool. Ask the person which way on, without recommending one: swap on the best other route found in the check, or try another seller.";
+      }
       return s.next[0] === "next_seller"
-        ? "The refund is signed and its settlement and HashKey Chain record are on screen. Call next_seller to go on to the next seller."
+        ? "The person chose to try another seller. Call next_seller."
         : "Settlement and the HashKey Chain record are on screen. Call swap_card for the swap card.";
     case "done":
       return "The flow is complete. Sum up in two sentences. If the swap card says its check failed, say its button stays off. Start a new purchase only when the person asks for one.";
