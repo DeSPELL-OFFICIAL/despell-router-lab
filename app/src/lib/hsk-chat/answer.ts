@@ -17,6 +17,8 @@ export const WETH_LINE = "This demo gives WETH, not ETH. Shall I go ahead with W
 
 /** How long the model may be silent: normally it starts in a second or two, an overloaded one took 11 to 17. */
 export const MODEL_WAIT_MS = 12_000;
+/** For a person's own words, until the model's first sign: nothing can stand in for it there. */
+export const FIRST_WAIT_MS = 25_000;
 /** After this long no more is left to the model in an answer: the rest must fit the function's 60 seconds. */
 export const MODEL_TOTAL_MS = 35_000;
 
@@ -40,6 +42,8 @@ export type AnswerDeps = {
   /** Date.now() at which the answer is closed. */
   deadline: number;
   waitMs: number;
+  /** The same until the model's first words or call in this answer. */
+  firstWaitMs: number;
   totalMs: number;
   /** The person stopped the answer, or the page is gone. */
   signal?: AbortSignal;
@@ -98,6 +102,7 @@ export async function* answer(d: AnswerDeps): AsyncGenerator<UIMessageChunk> {
     let started = false;
     let inStep = false;
     let since = Date.now();
+    let silent = true;
     const running = () => [...calls.keys()].some((id) => d.runs.get(id)?.done === false);
     const reader = d.model.stream.getReader();
     let next: Promise<ReadableStreamReadResult<UIMessageChunk>> | null = null;
@@ -105,7 +110,7 @@ export async function* answer(d: AnswerDeps): AsyncGenerator<UIMessageChunk> {
       next ??= reader.read();
       const busy = running();
       if (busy) since = Date.now();
-      const ms = busy ? Math.min(TICK_MS, left()) : Math.min(d.waitMs - (Date.now() - since), until - Date.now(), left());
+      const ms = busy ? Math.min(TICK_MS, left()) : Math.min((silent ? d.firstWaitMs : d.waitMs) - (Date.now() - since), until - Date.now(), left());
       const read = await within(next, ms, d.signal).catch(() => null);
       for (const [id, c] of calls) {
         if (c.shown || c.answered || !d.runs.has(id)) continue;
@@ -126,6 +131,7 @@ export async function* answer(d: AnswerDeps): AsyncGenerator<UIMessageChunk> {
       const { done, value: chunk } = read;
       if (done) break;
       since = Date.now();
+      if (chunk.type.startsWith("text-") || chunk.type.startsWith("tool-")) silent = false;
       switch (chunk.type) {
         case "error":
         case "abort":

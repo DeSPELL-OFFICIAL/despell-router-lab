@@ -12,7 +12,7 @@ import {
 import { z } from "zod";
 import { getAddress, isAddress } from "viem";
 import { wethPending } from "./weth";
-import { answer, ANSWER_MS, LATE_LINE, MODEL_TOTAL_MS, MODEL_WAIT_MS, SLOW_LINE, streamOf, WETH_LINE, type Run } from "./answer";
+import { answer, ANSWER_MS, FIRST_WAIT_MS, LATE_LINE, MODEL_TOTAL_MS, MODEL_WAIT_MS, SLOW_LINE, streamOf, WETH_LINE, type Run } from "./answer";
 import { closingText, isClosed, refusal, type Result } from "./closing";
 import { refusalText } from "./refusals";
 import { verdictWords } from "./verdict-words";
@@ -151,6 +151,7 @@ export type ChatDeps = {
   abortSignal?: AbortSignal;
   /** How long the model may be silent, and how long it may take in all (answer.ts); tests pass their own. */
   modelWaitMs?: number;
+  modelFirstWaitMs?: number;
   modelTotalMs?: number;
   /** When an answer is closed, from when the request came; tests pass their own. */
   answerMs?: number;
@@ -467,6 +468,8 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       },
     },
     waitMs: deps.modelWaitMs ?? MODEL_WAIT_MS,
+    // What follows a payment, a choice or "go on" the server can do itself.
+    firstWaitMs: acted ? (deps.modelWaitMs ?? MODEL_WAIT_MS) : (deps.modelFirstWaitMs ?? FIRST_WAIT_MS),
     totalMs: deps.modelTotalMs ?? MODEL_TOTAL_MS,
     signal: deps.abortSignal,
     runs,
