@@ -2,7 +2,7 @@ import { readUIMessageStream, type UIMessageChunk } from "ai";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { handleChat, modelView } from "./chat-server";
-import { dropStrayToolParts, type HskUIMessage } from "./messages";
+import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "./messages";
 import { flowState } from "./flow";
 import { chatLimits } from "./guard";
 import { makeChatModel } from "./model";
@@ -141,6 +141,13 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
     const settle = toolParts(reply)[0];
     expect(settle.type).toBe("tool-settle_and_record");
     expect(settle.output).toMatchObject({ ok: false, error: "bad_signature" });
+
+    // The verdict card can be signed again, and the right signature settles.
+    expect(flowState(eventsFromMessages(messages))).toMatchObject({ stage: "awaiting_verdict_signature", verdictSig: null, rejectedSig: signature });
+    const good = await privateKeyToAccount(key).signTypedData(toViemTypedData(typed));
+    messages.push(user("Signed again.", { hsk: { step: "verdict", commitmentId, signature: good } }));
+    reply = await turn(messages, run, { scene: "good" });
+    expect(toolParts(reply)[0].output.ok).toBe(true);
   });
 
   it("closes a malformed request and an over-long message", async () => {
