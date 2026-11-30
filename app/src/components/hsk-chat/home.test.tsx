@@ -1,0 +1,89 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { ChatLanding } from "@/components/landing/chat-landing";
+import { brandFor } from "@/components/shell/brand";
+import { WalletProviders } from "@/components/wallet/providers";
+import { modelView, SYSTEM } from "@/lib/hsk-chat/chat-server";
+import type { ComparisonCard, ToolAnswer } from "@/lib/hsk-chat/types";
+import { comparisonPill } from "./cards";
+import { HskChat, HOME_PROMPTS, proofParts } from "./hsk-chat";
+
+/*
+  The first screen: one line, one input, five things a person would type. What the page can do shows up as the answer
+  to a plain request; nobody picks the outcome. And the words around it say only what happened.
+*/
+
+const page = (modelLabel: string | null) =>
+  renderToStaticMarkup(
+    <QueryClientProvider client={new QueryClient()}>
+      <WalletProviders>
+        <HskChat modelLabel={modelLabel} toolsLabel={null} />
+      </WalletProviders>
+    </QueryClientProvider>,
+  );
+
+describe("/hsk first screen", () => {
+  it("is one line, one input and five prompts, with nothing to pick an outcome from", () => {
+    const html = page("Model: test");
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(html.match(/data-prompt=/g)).toHaveLength(5);
+    expect(html).toContain('id="hsk-input"');
+    expect(html).not.toMatch(/Honest router|Slightly bad router|Bad router/);
+    expect(html).not.toContain("hsk-rail");
+  });
+
+  it("does not say in a prompt whether a seller is honest", () => {
+    expect(HOME_PROMPTS).toHaveLength(5);
+    for (const p of HOME_PROMPTS) expect(p.text).not.toMatch(/honest|bad|dishonest|cheat/i);
+  });
+
+  it("stays closed without a model: the input and the prompts are off", () => {
+    const html = page(null);
+    expect(html).toContain("LLM not configured");
+    expect(html.match(/<button[^>]*data-prompt=[^>]*disabled/g)).toHaveLength(5);
+  });
+
+  it("is a component any page can use with its own words", () => {
+    const html = renderToStaticMarkup(
+      <ChatLanding hero="Hello" prompts={[{ text: "One", mark: "A" }]} onPick={() => {}}>
+        <form data-composer />
+      </ChatLanding>,
+    );
+    expect(html.indexOf("Hello")).toBeLessThan(html.indexOf("data-composer"));
+    expect(html.indexOf("data-composer")).toBeLessThan(html.indexOf("One"));
+  });
+
+  it("drops Router Lab from the header on /hsk only", () => {
+    expect(brandFor("/hsk")).toBeNull();
+    expect(brandFor("/hsk/proof")).toBeNull();
+    for (const p of ["/", "/reactive", "/hskx", null]) expect(brandFor(p)).toBe("Router Lab");
+  });
+
+  it("links only the proof page's own path in the model's words", () => {
+    expect(proofParts("See /hsk/proof.")).toEqual(["See ", { proof: true }, "."]);
+    expect(proofParts("See https://evil.example/hsk/proof or /hsk/proofs")).toEqual(["See https://evil.example/hsk/proof or /hsk/proofs"]);
+  });
+});
+
+describe("words say only what happened", () => {
+  const comparison = (sold: Partial<ComparisonCard["sold"]>) =>
+    ({ ok: true, card: { kind: "same_block_comparison", sold: { verdict: "best", rawVerdict: "best", diffBps: 0, noiseBand: false, ...sold }, badges: [] } }) as unknown as ToolAnswer;
+
+  it("tells the model if the promise is signed, and if the sold route gave the most", () => {
+    const promise = { ok: true, card: { kind: "seller_commitment", router: { status: "simulated" }, badges: [] } } as unknown as ToolAnswer;
+    expect(modelView(promise)).toMatchObject({ promiseSignature: "simulated" });
+    expect(modelView(comparison({}))).toMatchObject({ soldGaveTheMost: true });
+    expect(modelView(comparison({ diffBps: -2, freshAllowance: true }))).toMatchObject({ soldRoute: "best", soldGaveTheMost: false });
+    expect(SYSTEM).toContain("soldGaveTheMost");
+    expect(SYSTEM).toContain("promiseSignature");
+    expect(SYSTEM).not.toMatch(/signed best-execution promise|is recorded on HashKey Chain/);
+  });
+
+  it("calls a route Best only when it gave the most; passed by the allowance it says so", () => {
+    const c = (s: Partial<ComparisonCard["sold"]>) => (comparison(s) as unknown as { card: ComparisonCard }).card;
+    expect(comparisonPill(c({}))).toBe("Best");
+    expect(comparisonPill(c({ diffBps: -2 }))).toBe("Within allowance");
+    expect(comparisonPill(c({ verdict: "worse", diffBps: -145 }))).toBe("Worse");
+  });
+});
