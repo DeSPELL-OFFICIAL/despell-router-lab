@@ -9,4 +9,15 @@ describe("shared measuring counter", () => {
     expect(takeMeasuringCall("hsp_status")).toBe(true);
     expect(takeMeasuringCall("hsp_pay")).toBe(true);
   });
+
+  it("lets the public route use only its share, never the chat's rest", async () => {
+    // A fresh module, so the counters start at zero.
+    const { vi } = await import("vitest");
+    vi.resetModules();
+    const m = await import("./measuring-limit");
+    for (let i = 0; i < m.PUBLIC_MEASURING_PER_MINUTE; i++) expect(m.takeMeasuringCall("verdict", "public")).toBe(true);
+    expect(m.takeMeasuringCall("verdict", "public")).toBe(false);
+    for (let i = 0; i < m.MEASURING_PER_MINUTE - m.PUBLIC_MEASURING_PER_MINUTE; i++) expect(m.takeMeasuringCall("verdict", "chat")).toBe(true);
+    expect(m.takeMeasuringCall("verdict", "chat")).toBe(false);
+  });
 });

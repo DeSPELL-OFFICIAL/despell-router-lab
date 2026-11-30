@@ -140,8 +140,12 @@ export function createBudget(now: () => number = Date.now) {
   };
 }
 
-/** The caller's address as the platform reports it (first hop of x-forwarded-for). Unknown callers share one slot. */
+/**
+ * The caller's address from headers the platform sets: Vercel's x-vercel-forwarded-for and x-real-ip first (it
+ * overwrites both, so a client cannot choose them), then the first hop of x-forwarded-for (also rewritten on Vercel;
+ * only trusted as a last resort, e.g. locally). Unknown callers share one slot; the global limits hold either way.
+ */
 export function callerAddress(headers: Headers): string {
-  const fwd = headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return fwd || headers.get("x-real-ip")?.trim() || "unknown";
+  const first = (name: string) => headers.get(name)?.split(",")[0]?.trim();
+  return first("x-vercel-forwarded-for") || first("x-real-ip") || first("x-forwarded-for") || "unknown";
 }
