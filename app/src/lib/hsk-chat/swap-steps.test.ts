@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_PROGRESS, readPendingReceipt, resumeFrom, sendSwapSteps, type Receipt, type StepTx, type SwapProgress } from "./swap-steps";
+import { EMPTY_PROGRESS, isComplete, readPendingReceipt, resumeFrom, sendSwapSteps, type Receipt, type StepTx, type SwapProgress } from "./swap-steps";
 
 /*
   The swap card's send-and-wait loop, with the wallet and the chain injected. The path from review t11p on 0f78260:
@@ -47,7 +47,7 @@ describe("swap steps", () => {
     expect(resumeFrom(progress, STEPS)).toBe(1);
     const second = await sendSwapSteps(STEPS, progress, { send: (tx) => c.send(tx), wait: async (hash) => c.receipt(hash), onProgress: track });
     expect(second.outcome).toBe("unconfirmed");
-    expect(progress.pending).toEqual({ step: 1, hash: h(2) });
+    expect(progress.pending).toEqual({ step: 1, hash: h(2), tx: SWAP });
 
     // 4. While a step waits for its receipt, nothing is sent again.
     const blocked = await sendSwapSteps(STEPS, progress, { send: (tx) => c.send(tx), wait: async (hash) => c.receipt(hash), onProgress: track });
@@ -73,5 +73,25 @@ describe("swap steps", () => {
     const out = await sendSwapSteps(STEPS, progress, { send: (tx) => c.send(tx), wait: async (hash) => c.receipt(hash), onProgress: (p) => (progress = p) });
     expect(out.outcome).toBe("reverted");
     expect(progress).toEqual({ confirmed: [], pending: null });
+  });
+
+  it("sends nothing once the swap is confirmed, even with a new quote whose calldata differs (review t11p on 4e10846)", async () => {
+    const c = chain({ [h(1)]: ["success"], [h(2)]: ["success"] });
+    let progress: SwapProgress = EMPTY_PROGRESS;
+    const io = { send: (tx: StepTx) => c.send(tx), wait: async (hash: `0x${string}`) => c.receipt(hash), onProgress: (p: SwapProgress) => (progress = p) };
+    expect((await sendSwapSteps(STEPS, progress, io)).outcome).toBe("done");
+    expect(isComplete(progress, STEPS.length)).toBe(true);
+    // 30 seconds later the card builds a fresh quote: new calldata for both steps.
+    const fresh = [{ ...APPROVE, data: "0x095ea7b3dd" as `0x${string}` }, { ...SWAP, data: "0xe21fd0e9ee" as `0x${string}` }];
+    const again = await sendSwapSteps(fresh, progress, io);
+    expect(again.outcome).toBe("done");
+    expect(c.sent).toEqual([APPROVE, SWAP]);
+  });
+
+  it("keeps the pending step's transaction with it", async () => {
+    const c = chain({ [h(1)]: ["missing"] });
+    let progress: SwapProgress = EMPTY_PROGRESS;
+    await sendSwapSteps(STEPS, progress, { send: (tx) => c.send(tx), wait: async (hash) => c.receipt(hash), onProgress: (p) => (progress = p) });
+    expect(progress.pending).toEqual({ step: 0, hash: h(1), tx: APPROVE });
   });
 });
