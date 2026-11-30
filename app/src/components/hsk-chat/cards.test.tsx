@@ -11,7 +11,7 @@ import type { SettleCard } from "@/lib/hsk-chat/types";
 import { runStubTool } from "@/lib/hsk-chat/stub-tools";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, Scene, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
-import { CommitmentView, ComparisonView, SettleView, SwapView, VerdictView, type CardContext } from "./cards";
+import { CommitmentView, ComparisonView, recordButton, recordNote, SettleView, SwapView, VerdictView, type CardContext } from "./cards";
 
 /*
   Card rendering and the sign gate: a card drawn from consistent tool answers
@@ -294,6 +294,24 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
       expect(checkRecord({ ...card, record: { ...card.record, status: "not_deployed", tx: null } }, w.verdict, w.payer.address).ok).toBe(false);
       // The tool's own escrow field cannot vouch for the target: another contract named in both places is refused.
       expect(checkRecord({ ...card, record: { ...card.record, escrow: other, tx: { ...card.record.tx!, to: other } } }, w.verdict, w.payer.address).ok).toBe(false);
+    });
+
+    it("offers Check again after a failed simulation, and says what sending costs and leaves behind", async () => {
+      const base = { hasAccount: true, checkOk: true, onChain: true, sending: false, done: false };
+      expect(recordButton({ ...base, sim: "failed" })).toEqual({ kind: "recheck", label: "Check again", disabled: false });
+      expect(recordButton({ ...base, sim: "passed" })).toEqual({ kind: "send", label: "Send record", disabled: false });
+      expect(recordButton({ ...base, sim: "pending" })).toMatchObject({ kind: "send", disabled: true });
+      expect(recordButton({ ...base, sim: "passed", onChain: false })).toMatchObject({ kind: "switch" });
+      expect(recordButton({ ...base, sim: "passed", hasAccount: false })).toMatchObject({ kind: "connect" });
+      expect(recordButton({ ...base, sim: "failed", checkOk: false })).toMatchObject({ kind: "send", disabled: true });
+      const { w, card } = await readyRecord();
+      const note = recordNote(card);
+      expect(note).toContain("HashKey Chain gas");
+      expect(note).toContain("once per order and buyer");
+      expect(note).toContain("zero settlement hash");
+      const live = recordNote({ ...card, record: { ...card.record, settlementTx: `0x${"ab".repeat(32)}` } });
+      expect(live).not.toContain("zero settlement hash");
+      expect(wrap(<SettleView card={card} ctx={ctx({ verdict: w.verdict, account: w.payer.address })} />)).toContain("HashKey Chain gas");
     });
 
     it("shows Send record off until its simulation passes, and only for a ready record", async () => {
