@@ -10,15 +10,12 @@
 
 export type Hex = `0x${string}`;
 
-export const CHAT_TOOLS = ["seller_commitment", "hsp_pay", "verify_best_execution", "verdict", "settle_and_record", "swap_card"] as const;
+export const CHAT_TOOLS = ["seller_offers", "hsp_pay", "verify_best_execution", "verdict", "settle_and_record", "next_seller", "swap_card"] as const;
 export type ChatToolName = (typeof CHAT_TOOLS)[number];
 
 /** Payment card steps the card drives itself (never the model). */
 export const CARD_ACTIONS = ["hsp_prepare", "hsp_finalize", "hsp_submit", "hsp_status"] as const;
 export type CardActionName = (typeof CARD_ACTIONS)[number];
-
-export const SCENES = ["good", "partial", "bad"] as const;
-export type Scene = (typeof SCENES)[number];
 
 export type TokenAmount = { raw: string; formatted: string; token: string };
 export type Untrusted = { untrusted_text: string };
@@ -39,22 +36,50 @@ export type TypedData = {
   message: Record<string, unknown>;
 };
 
-export type CommitmentCard = CardBase & {
-  kind: "seller_commitment";
+export type SellerOffer = {
+  sellerId: string;
+  name: string;
+  /** null for a seller with nothing to offer this time. */
+  toleranceBps: number | null;
+  promiseHash: Hex | null;
+  status: "chosen" | "open" | "refunded" | "no_offer";
+};
+
+/** An earlier sale of this conversation that ended in a refund. */
+export type PastSale = {
+  sellerId: string;
+  name: string;
+  commitmentId: string;
+  blockNumber: string;
+  promised: TokenAmount;
+  measured: TokenAmount | null;
+  shortBps: number | null;
+  promiseKept: boolean;
+  refundReason: "promise_broken" | "not_best";
+};
+
+/**
+ * The sellers' offers and the agent's pick, before paying: no route, no source and no amount, only what every seller
+ * claims (within toleranceBps of the best at block N) and the hash of the promise that will be opened after payment.
+ */
+export type OffersCard = CardBase & {
+  kind: "seller_offers";
   commitmentId?: string;
-  scene: Scene;
   chain: { id: number; name: string };
   sell: TokenAmount & { address: Hex };
   buy: { token: string; address: Hex; decimals: number };
   blockNumber: string;
-  promisedOut: TokenAmount;
+  offers: SellerOffer[];
+  choice: { sellerId: string; name: string; rule: "block_hash" | "only_one_left"; blockHash: Hex; index: number; of: number; reason: string };
+  past: PastSale[];
+  /** Asked again at a new block because the round was about to expire. */
+  renewed: boolean;
+  demo: { operator: string; note: string };
+  /** The pick's terms. */
   toleranceBps: number;
   fee: TokenAmount & { paidVia: string };
   /** Unix seconds. */
   expiresAt: number;
-  route: { vendor: string; name: string; to: Hex; routeHash: Hex };
-  sellerRanking: Array<{ vendor: string; name: string; out: TokenAmount | null; diffBps: number | null }>;
-  promise: TypedData;
   promiseHash: Hex;
   router: { address: Hex; signature: Hex | null; status: "pending_order" | "verified" | "simulated" };
 };
@@ -120,6 +145,12 @@ export type ComparisonCard = CardBase & {
   chain: { id: number; name: string };
   blockNumber: string;
   basis: string;
+  /** What was sealed before paying: the promise in full (it must hash to the one shown then), who sold it and from where. */
+  promiseDoc: TypedData;
+  promiseHash: Hex;
+  seller: { id: string; name: string; source: string };
+  /** The route sold, and where its swap is sent. */
+  route?: { to: Hex; routeHash: Hex };
   toleranceBps: number;
   rows: ComparisonRow[];
   best: { label: string; routeHash: Hex; out: TokenAmount };
@@ -195,7 +226,7 @@ export type SwapCardValues = CardBase & {
   builtAt?: number;
 };
 
-export type AnyCard = CommitmentCard | PaymentCard | ComparisonCard | VerdictCard | SettleCard | SwapCardValues;
+export type AnyCard = OffersCard | PaymentCard | ComparisonCard | VerdictCard | SettleCard | SwapCardValues;
 
 export type ToolAnswer<C = AnyCard> =
   /** state: signed tokens for the slots this call changed (state.ts); never shown to the model. */

@@ -1,6 +1,6 @@
 import { decodeFunctionData, erc20Abi, getAddress, hashTypedData, isAddress } from "viem";
 import { toViemTypedData } from "./typed-data";
-import type { CommitmentCard, ComparisonCard, ComparisonRow, Hex, PaymentCard, RowVerdict, SettleCard, SwapCardValues, TcaMessage, TypedData, VerdictCard, VerdictKind } from "./types";
+import type { ComparisonCard, ComparisonRow, Hex, OffersCard, PaymentCard, RowVerdict, SettleCard, SwapCardValues, TcaMessage, TypedData, VerdictCard, VerdictKind } from "./types";
 
 /*
   The cards' own checks. A card trusts nothing the model said and checks
@@ -47,26 +47,54 @@ export function diffBps(out: bigint, best: bigint): number {
   return -Number(((best - out) * 10_000n + best - 1n) / best);
 }
 
-export function checkCommitment(card: CommitmentCard, nowMs: number): Check {
+const HASH = /^0x[0-9a-f]{64}$/i;
+
+/** hsk/src/promise.ts, field for field. Pinned: a document that named its own fields could leave one out of its hash. */
+export const PROMISE_DOMAIN = { name: "DeSpellRouterPromise", version: "1" };
+export const PROMISE_FIELDS = [
+  { name: "chainId", type: "uint256" },
+  { name: "sellToken", type: "address" },
+  { name: "buyToken", type: "address" },
+  { name: "sellAmount", type: "uint256" },
+  { name: "blockNumber", type: "uint256" },
+  { name: "promisedOut", type: "uint256" },
+  { name: "toleranceBps", type: "uint16" },
+  { name: "expiresAt", type: "uint64" },
+  { name: "seller", type: "address" },
+  { name: "routeHash", type: "bytes32" },
+];
+
+/** The promise's digest over the pinned type and domain, whatever the answer says they are. */
+function promiseDigest(doc: TypedData | undefined): Hex | null {
+  return doc?.message ? digestOf({ domain: PROMISE_DOMAIN, types: { BestExecutionPromise: PROMISE_FIELDS }, primaryType: "BestExecutionPromise", message: doc.message }) : null;
+}
+
+/**
+ * The offers before paying: who was picked, counted again. The sellers left (chosen or open) in order of id, and the
+ * block hash modulo how many there are, must land on the chosen one, whose hash and terms are the card's own.
+ */
+export function checkOffers(card: OffersCard, nowMs: number): Check {
   const p: string[] = [];
   if (card.chain.id !== BASE_CHAIN_ID) p.push("Not on Base.");
   if (!sameAddress(card.sell.address, BASE_USDC) || card.sell.token !== "USDC") p.push("The sell token is not Base USDC.");
   if (!sameAddress(card.buy.address, BASE_WETH)) p.push("The buy token is not Base WETH.");
   if (card.expiresAt * 1000 <= nowMs) p.push("The promise expired.");
-  if (digestOf(card.promise) !== card.promiseHash) p.push("The promise hash does not match the promise.");
-  const m = card.promise.message;
-  if (String(m.blockNumber) !== card.blockNumber) p.push("The promise names another block.");
-  if (String(m.sellAmount) !== card.sell.raw) p.push("The promise names another amount.");
-  if (String(m.promisedOut) !== card.promisedOut.raw) p.push("The promise names another output.");
-  if (String(m.routeHash).toLowerCase() !== card.route.routeHash.toLowerCase()) p.push("The promise names another route.");
-  if (String(m.chainId) !== String(card.chain.id)) p.push("The promise names another chain.");
-  if (!sameAddress(m.sellToken, card.sell.address) || !sameAddress(m.buyToken, card.buy.address)) p.push("The promise names other tokens.");
-  if (Number(m.toleranceBps) !== card.toleranceBps) p.push("The promise names another tolerance.");
-  if (String(m.expiresAt) !== String(card.expiresAt)) p.push("The promise names another expiry.");
+  const ids = card.offers.map((o) => o.sellerId);
+  if (new Set(ids).size !== ids.length) p.push("A seller is listed twice.");
+  const left = card.offers.filter((o) => o.status === "chosen" || o.status === "open").sort((a, b) => (a.sellerId < b.sellerId ? -1 : 1));
+  const chosen = left.filter((o) => o.status === "chosen");
+  if (chosen.length !== 1) return done([...p, "The offers do not name one chosen seller."]);
+  if (left.some((o) => !o.promiseHash || !HASH.test(o.promiseHash) || !Number.isInteger(o.toleranceBps))) p.push("An offer has no promise.");
+  if (chosen[0].promiseHash !== card.promiseHash || chosen[0].toleranceBps !== card.toleranceBps) p.push("The chosen offer is not the card's promise.");
+  const c = card.choice;
+  const index = HASH.test(c.blockHash) ? Number(BigInt(c.blockHash) % BigInt(left.length)) : -1;
+  if (c.of !== left.length || c.index !== index || left[index] !== chosen[0] || c.sellerId !== chosen[0].sellerId) p.push("The pick does not follow from the block hash.");
+  if (c.rule !== (left.length === 1 ? "only_one_left" : "block_hash")) p.push("The pick names another rule.");
+  if (card.past.some((s) => left.some((o) => o.sellerId === s.sellerId))) p.push("A refunded seller is offered again.");
   return done(p);
 }
 
-export function checkPayment(card: PaymentCard, commitment: CommitmentCard | undefined): Check {
+export function checkPayment(card: PaymentCard, commitment: OffersCard | undefined): Check {
   const p: string[] = [];
   if (!commitment) return done(["No promise for this payment."]);
   if (card.commitmentId !== commitment.commitmentId) p.push("The payment is for another promise.");
@@ -80,7 +108,7 @@ export function checkPayment(card: PaymentCard, commitment: CommitmentCard | und
 export function checkPaymentToSign(
   prep: { payTo: string; payer: string; amount: { raw: string }; typedData: TypedData; balanceSufficient: boolean },
   card: PaymentCard,
-  commitment: CommitmentCard,
+  commitment: OffersCard,
   account: string | undefined,
 ): Check {
   const p: string[] = [];
@@ -101,15 +129,37 @@ export function checkPaymentToSign(
   return done(p);
 }
 
+/** The promised output of the opened promise; null unless it hashes to the one shown before paying. */
+function promisedOut(card: ComparisonCard, commitment: OffersCard): string | null {
+  const raw = card.promiseDoc?.message?.promisedOut;
+  if (typeof raw !== "string" || !/^[1-9]\d{0,77}$/.test(raw)) return null;
+  return promiseDigest(card.promiseDoc) === commitment.promiseHash ? raw : null;
+}
+
+/** The promise opened after payment: the one shown before paying (by its hash), for this swap, and for the route sold. */
+function promiseProblems(card: ComparisonCard, commitment: OffersCard): string[] {
+  const p: string[] = [];
+  if (promiseDigest(card.promiseDoc) !== commitment.promiseHash || card.promiseHash !== commitment.promiseHash) return ["The promise is not the one shown before paying."];
+  const m = card.promiseDoc.message;
+  if (String(m.blockNumber) !== commitment.blockNumber) p.push("The promise names another block.");
+  if (String(m.sellAmount) !== commitment.sell.raw) p.push("The promise names another amount.");
+  if (String(m.chainId) !== String(commitment.chain.id)) p.push("The promise names another chain.");
+  if (!sameAddress(m.sellToken, commitment.sell.address) || !sameAddress(m.buyToken, commitment.buy.address)) p.push("The promise names other tokens.");
+  if (Number(m.toleranceBps) !== commitment.toleranceBps) p.push("The promise names another tolerance.");
+  if (String(m.expiresAt) !== String(commitment.expiresAt)) p.push("The promise names another expiry.");
+  if (!sameAddress(m.seller, commitment.router.address)) p.push("The promise names another router.");
+  if (card.seller?.id !== commitment.choice.sellerId) p.push("The promise is another seller's.");
+  return p;
+}
+
 /**
  * Was the promised output kept, counted from the signed promise and the sold route's own row, not from what the answer
  * says about it. Null when there is nothing to count from: no promised amount, one that is not the hashed promise's, or
  * no sold row.
  */
-export function promiseResult(card: ComparisonCard, commitment: CommitmentCard): { kept: boolean; shortBps: number | null; noiseBand: boolean } | null {
-  const raw = commitment.promisedOut?.raw;
-  if (typeof raw !== "string" || !/^[1-9]\d{0,77}$/.test(raw)) return null;
-  if (String(commitment.promise.message.promisedOut) !== raw || digestOf(commitment.promise) !== commitment.promiseHash) return null;
+export function promiseResult(card: ComparisonCard, commitment: OffersCard): { kept: boolean; shortBps: number | null; noiseBand: boolean } | null {
+  const raw = promisedOut(card, commitment);
+  if (raw === null) return null;
   const sold = card.rows.find((r) => r.sold);
   if (!sold) return null;
   if (!sold.out || sold.verdict === "reverted") return { kept: false, shortBps: null, noiseBand: false };
@@ -119,11 +169,12 @@ export function promiseResult(card: ComparisonCard, commitment: CommitmentCard):
 }
 
 /**
- * Where the sold route ranks, counted from the rows and the promise's own tolerance (hsk/src/buyer.ts): against the
+ * Where the sold route ranks, counted from the rows and the hashed promise's tolerance (hsk/src/buyer.ts): against the
  * seller's own routes exactly, against the buyer's fresh quotes beyond FRESH_QUOTE_BAND_BPS, and a shortfall inside
- * NOISE_BAND_BPS is best. Null when the rows do not say who measured them.
+ * NOISE_BAND_BPS is best. Null when the rows do not say who measured
+ * them, or none of the buyer's own routes ran.
  */
-export function rankResult(card: ComparisonCard, commitment: CommitmentCard): { verdict: RowVerdict; sellerDiffBps: number | null; judgedDiffBps: number | null; noiseBand: boolean } | null {
+export function rankResult(card: ComparisonCard, commitment: OffersCard): { verdict: RowVerdict; sellerDiffBps: number | null; judgedDiffBps: number | null; noiseBand: boolean } | null {
   const sold = card.rows.filter((r) => r.sold || r.source === "sold");
   if (sold.length !== 1 || !sold[0].sold || sold[0].source !== "sold") return null;
   if (!card.rows.every((r) => r.source === "sold" || r.source === "seller" || r.source === "buyer")) return null;
@@ -132,21 +183,27 @@ export function rankResult(card: ComparisonCard, commitment: CommitmentCard): { 
   const bestOf = (rows: ComparisonRow[]) => rows.filter(ok).reduce((m, r) => (BigInt(r.out!.raw) > m ? BigInt(r.out!.raw) : m), 0n);
   const out = BigInt(sold[0].out!.raw);
   if (out <= 0n) return { verdict: "worse", sellerDiffBps: null, judgedDiffBps: null, noiseBand: false };
+  // The tolerance is the hashed promise's own, not a number drawn beside it.
+  const tolerance = promiseDigest(card.promiseDoc) === commitment.promiseHash ? Number(card.promiseDoc.message.toleranceBps) : NaN;
+  if (!Number.isInteger(tolerance) || tolerance < 0 || tolerance > 10_000) return null;
+  // Without one route the buyer measured itself, the seller's routes would only be compared with each other.
+  if (!card.rows.some((r) => r.source === "buyer" && ok(r))) return null;
   const sellerDiffBps = diffBps(out, bestOf(card.rows.filter((r) => r.source !== "buyer")));
   const judgedDiffBps = Math.min(sellerDiffBps, Math.min(0, diffBps(out, bestOf(card.rows)) + FRESH_QUOTE_BAND_BPS));
   const noiseBand = judgedDiffBps < 0 && judgedDiffBps >= -NOISE_BAND_BPS;
-  const verdict = judgedDiffBps === 0 || noiseBand ? "best" : judgedDiffBps >= -commitment.toleranceBps ? "within_tolerance" : "worse";
+  const verdict = judgedDiffBps === 0 || noiseBand ? "best" : judgedDiffBps >= -tolerance ? "within_tolerance" : "worse";
   return { verdict, sellerDiffBps, judgedDiffBps, noiseBand };
 }
 
-export function checkComparison(card: ComparisonCard, commitment: CommitmentCard | undefined): Check {
+export function checkComparison(card: ComparisonCard, commitment: OffersCard | undefined): Check {
   const p: string[] = [];
   if (!commitment) return done(["No promise for this comparison."]);
   if (card.chain.id !== commitment.chain.id) p.push("Compared on another chain.");
+  p.push(...promiseProblems(card, commitment));
   if (card.blockNumber !== commitment.blockNumber) p.push("Not compared at the promise's block.");
   const sold = card.rows.find((r) => r.sold);
   if (!sold) p.push("The sold route is missing.");
-  else if (sold.routeHash.toLowerCase() !== commitment.route.routeHash.toLowerCase()) p.push("The sold route is not the promised route.");
+  else if (sold.routeHash.toLowerCase() !== String(card.promiseDoc?.message?.routeHash).toLowerCase() || card.route?.routeHash.toLowerCase() !== sold.routeHash.toLowerCase()) p.push("The sold route is not the promised route.");
   const measured = card.rows.filter((r) => r.out && r.verdict !== "reverted");
   if (measured.length < 3) p.push("Fewer than three routes were measured.");
   const bestOut = measured.reduce((m, r) => (BigInt(r.out!.raw) > m ? BigInt(r.out!.raw) : m), 0n);
@@ -171,7 +228,7 @@ export function checkComparison(card: ComparisonCard, commitment: CommitmentCard
     (said.kept !== counted.kept ||
       said.shortBps !== counted.shortBps ||
       said.noiseBand !== counted.noiseBand ||
-      said.promised?.raw !== commitment.promisedOut.raw ||
+      said.promised?.raw !== promisedOut(card, commitment) ||
       (said.measured?.raw ?? null) !== (counted.shortBps === null ? null : sold!.out!.raw))
   ) {
     p.push("The promise result does not match the rows.");
@@ -194,7 +251,7 @@ function sameTca(a: TcaMessage, b: TcaMessage): boolean {
 }
 
 /** Counted, never taken from the answer: a broken promise is a refund whatever the route's rank, and what cannot be counted is never a sale. */
-export function expectedVerdict(cmp: ComparisonCard, commitment: CommitmentCard): VerdictKind {
+export function expectedVerdict(cmp: ComparisonCard, commitment: OffersCard): VerdictKind {
   if (!promiseResult(cmp, commitment)?.kept) return "refund";
   const rank = rankResult(cmp, commitment)?.verdict;
   return rank === "best" ? "buy" : rank === "within_tolerance" ? "partial" : "refund";
@@ -208,7 +265,7 @@ export function expectedShare(kind: VerdictKind, diff: number | null): number {
 
 const KIND_CODE: Record<VerdictKind, number> = { buy: 0, partial: 1, refund: 2 };
 
-export function checkVerdict(card: VerdictCard, commitment: CommitmentCard | undefined, comparison: ComparisonCard | undefined, payment: PaymentCard | undefined): Check {
+export function checkVerdict(card: VerdictCard, commitment: OffersCard | undefined, comparison: ComparisonCard | undefined, payment: PaymentCard | undefined): Check {
   const p: string[] = [];
   if (!commitment) return done(["No promise for this verdict."]);
   if (!payment) return done(["No payment for this verdict."]);
@@ -258,7 +315,7 @@ export function checkSettle(card: SettleCard, verdict: VerdictCard | undefined):
   return done(p);
 }
 
-export function checkSwap(card: SwapCardValues, commitment: CommitmentCard | undefined, account: string | undefined): Check {
+export function checkSwap(card: SwapCardValues, commitment: OffersCard | undefined, account: string | undefined, comparison?: ComparisonCard): Check {
   const p: string[] = [];
   if (!commitment) return done(["No promise for this swap."]);
   if (card.stub) p.push("Stand-in tool: nothing was simulated, so there is nothing to sign.");
@@ -281,7 +338,7 @@ export function checkSwap(card: SwapCardValues, commitment: CommitmentCard | und
       p.push("The approval cannot be read.");
     }
     if (!sameAddress(swap.tx.to, approve.spender)) p.push("The swap does not go to the approved spender.");
-    if (card.which === "bought" && !sameAddress(swap.tx.to, commitment.route.to)) p.push("The swap does not go to the route the seller promised.");
+    if (card.which === "bought" && !sameAddress(swap.tx.to, comparison?.route?.to)) p.push("The swap does not go to the route the seller promised.");
     if (sameAddress(swap.tx.to, BASE_USDC) || sameAddress(swap.tx.to, BASE_WETH)) p.push("The swap calls a token contract.");
     if (TOKEN_SELECTORS.has(swap.tx.data.slice(0, 10).toLowerCase())) p.push("The swap step is a token approval or transfer.");
   }

@@ -1,12 +1,12 @@
 import { encodeFunctionData, erc20Abi, getAddress, hashTypedData, isAddress, keccak256, recoverTypedDataAddress, stringToHex, verifyTypedData } from "viem";
 import type {
   CardMode,
-  CommitmentCard,
   ComparisonCard,
   ComparisonRow,
   Hex,
+  OffersCard,
+  PastSale,
   PaymentCard,
-  Scene,
   SettleCard,
   SwapCardValues,
   ToolAnswer,
@@ -14,7 +14,7 @@ import type {
   VerdictCard,
   VerdictKind,
 } from "./types";
-import { SCENES } from "./types";
+import { PROMISE_DOMAIN, PROMISE_FIELDS } from "./checks";
 import { toViemTypedData } from "./typed-data";
 
 /*
@@ -38,7 +38,8 @@ const FEE_RAW = "100000";
 const ZERO_HASH: Hex = `0x${"0".repeat(64)}`;
 const STUB_ROUTER: Hex = "0x000000000000000000000000000000000000de51";
 const STUB_ESCROW: Hex = "0x000000000000000000000000000000000000e5c0";
-const TTL_SECONDS = 600;
+const TTL_SECONDS = 1200;
+const TOLERANCE_BPS = 10;
 
 export const STUB_BADGE = "Stub tool · made-up numbers";
 const HSP_BADGE = "HSP QA not allowed yet · simulated";
@@ -49,12 +50,19 @@ const badges = (...more: string[]) => [STUB_BADGE, HSP_BADGE, ...more];
 /** WETH per 1 USDC in wei, for the made-up quotes (about 3,000 USDC per WETH). */
 const WEI_PER_USDC = 333_380_000_000_000n;
 
+/** What the made-up market does to a sale: sold the best, a little less, or a lot less. */
+export type Outcome = "good" | "partial" | "bad";
+type Round = { amountRaw: bigint; blockHash: Hex; past: PastSale[] };
+
 type Commitment = {
   id: string;
-  scene: Scene;
+  scene: Outcome;
   amountRaw: bigint;
-  createdAt: number;
-  card: CommitmentCard;
+  round: Round;
+  seller: { id: string; name: string };
+  doc: TypedData;
+  routeHash: Hex;
+  card: OffersCard;
   payment?: { flowId: string; orderId: Hex; payer?: Hex; signature?: Hex; confirmed?: boolean; submitted?: boolean; polls: number };
   comparison?: ComparisonCard;
   verdict?: VerdictCard;
@@ -99,11 +107,11 @@ function token(value: unknown): "USDC" | "WETH" | null {
 }
 
 /** Quotes the buyer measures at the block, and the route each scene's seller sells. */
-function quotes(amountRaw: bigint, scene: Scene) {
+function quotes(amountRaw: bigint, scene: Outcome) {
   const best = (amountRaw * WEI_PER_USDC) / 1_000_000n;
   const kyber = best - (best * 4n) / 10_000n;
   const openocean = best - (best * 9n) / 10_000n;
-  const soldOut = scene === "good" ? best : scene === "partial" ? best - (best * 12n) / 10_000n : best - (best * 85n) / 10_000n;
+  const soldOut = scene === "good" ? best : scene === "partial" ? best - (best * 8n) / 10_000n : best - (best * 85n) / 10_000n;
   const sold =
     scene === "good"
       ? { vendor: "LI.FI", name: "LI.FI · Uniswap v3 0.05%" }
@@ -113,42 +121,92 @@ function quotes(amountRaw: bigint, scene: Scene) {
   return { best, kyber, openocean, soldOut, sold };
 }
 
-function promiseTypedData(c: { amountRaw: bigint; promisedOut: bigint; toleranceBps: number; routeHash: Hex; expiresAt: number }): TypedData {
+function promiseTypedData(c: { amountRaw: bigint; promisedOut: bigint; routeHash: Hex; expiresAt: number }): TypedData {
   return {
-    domain: { name: "DeSpellBestExecution", version: "1" },
-    types: {
-      BestExecutionPromise: [
-        { name: "chainId", type: "uint256" },
-        { name: "blockNumber", type: "uint256" },
-        { name: "sellToken", type: "address" },
-        { name: "buyToken", type: "address" },
-        { name: "sellAmount", type: "uint256" },
-        { name: "promisedOut", type: "uint256" },
-        { name: "toleranceBps", type: "uint16" },
-        { name: "routeHash", type: "bytes32" },
-        { name: "expiresAt", type: "uint64" },
-        { name: "seller", type: "address" },
-      ],
-    },
+    domain: PROMISE_DOMAIN,
+    types: { BestExecutionPromise: PROMISE_FIELDS },
     primaryType: "BestExecutionPromise",
     message: {
       chainId: String(BASE.id),
-      blockNumber: BLOCK,
       sellToken: USDC,
       buyToken: WETH,
       sellAmount: c.amountRaw.toString(),
+      blockNumber: BLOCK,
       promisedOut: c.promisedOut.toString(),
-      toleranceBps: c.toleranceBps,
-      routeHash: c.routeHash,
+      toleranceBps: TOLERANCE_BPS,
       expiresAt: String(c.expiresAt),
       seller: STUB_ROUTER,
+      routeHash: c.routeHash,
     },
   };
 }
 
 const asViem = toViemTypedData;
 
-function sellerCommitment(args: Record<string, unknown>, now: number): ToolAnswer {
+const SELLERS = [
+  { id: "alder", name: "Alder" },
+  { id: "birch", name: "Birch" },
+  { id: "cedar", name: "Cedar" },
+] as const;
+const SELLERS_BADGE = "Demo sellers run by DeSpell";
+const SELLERS_NOTE = "Alder, Birch and Cedar are demo sellers run by DeSpell.";
+
+/** What the made-up market does to the sale of a seller, and the block's hash; tests pass their own. */
+export type StubMarket = { outcome?: Outcome; blockHash?: Hex };
+const OUTCOMES: Record<string, Outcome> = { alder: "good", birch: "partial", cedar: "bad" };
+
+function pick(round: Round, market: StubMarket, now: number, id = `c_${randomId()}`): ToolAnswer {
+  const left = SELLERS.filter((s) => !round.past.some((p) => p.sellerId === s.id));
+  if (left.length === 0) return err("no_more_sellers", "Every seller's sale in this conversation ended in a refund.");
+  const index = Number(BigInt(round.blockHash) % BigInt(left.length));
+  const seller = left[index];
+  const outcome = market.outcome ?? OUTCOMES[seller.id];
+  const q = quotes(round.amountRaw, outcome);
+  const routeHash = hashOf(`${id}:sold`);
+  const expiresAt = Math.floor(now / 1000) + TTL_SECONDS;
+  // Every seller promises what its route gave.
+  const doc = promiseTypedData({ amountRaw: round.amountRaw, promisedOut: q.soldOut, routeHash, expiresAt });
+  const promiseHash = hashTypedData(asViem(doc));
+  const card: OffersCard = {
+    kind: "seller_offers",
+    commitmentId: id,
+    chain: { ...BASE },
+    sell: { ...usdc(round.amountRaw), address: USDC },
+    buy: { token: "WETH", address: WETH, decimals: 18 },
+    blockNumber: BLOCK,
+    offers: SELLERS.map((s) => ({
+      sellerId: s.id,
+      name: s.name,
+      toleranceBps: TOLERANCE_BPS,
+      promiseHash: s.id === seller.id ? promiseHash : hashOf(`${round.blockHash}:${s.id}`),
+      status: s.id === seller.id ? ("chosen" as const) : left.includes(s) ? ("open" as const) : ("refunded" as const),
+    })),
+    choice: {
+      sellerId: seller.id,
+      name: seller.name,
+      rule: left.length === 1 ? "only_one_left" : "block_hash",
+      blockHash: round.blockHash,
+      index,
+      of: left.length,
+      reason: left.length === 1 ? `${seller.name} is the only seller left.` : `The hash of block N modulo ${left.length} gives ${index}, which is ${seller.name}.`,
+    },
+    past: round.past,
+    renewed: false,
+    demo: { operator: "DeSpell", note: SELLERS_NOTE },
+    toleranceBps: TOLERANCE_BPS,
+    fee: { ...usdc(BigInt(FEE_RAW)), paidVia: "HSP" },
+    expiresAt,
+    promiseHash,
+    router: { address: STUB_ROUTER, signature: null, status: "simulated" },
+    mode: MODE,
+    badges: [SELLERS_BADGE, ...badges()],
+    stub: true,
+  };
+  store.set(id, { id, scene: outcome, amountRaw: round.amountRaw, round, seller, doc, routeHash, card });
+  return { ok: true, commitmentId: id, card, state: { c: stateToken("c", id) } };
+}
+
+function sellerOffers(args: Record<string, unknown>, now: number, market: StubMarket): ToolAnswer {
   if (token(args.sellToken) !== "USDC" || token(args.buyToken) !== "WETH" || Number(args.chainId ?? BASE.id) !== BASE.id) {
     return err("unsupported_pair", "This demo sells one route: USDC to WETH on Base.");
   }
@@ -157,39 +215,28 @@ function sellerCommitment(args: Record<string, unknown>, now: number): ToolAnswe
   const [whole, frac = ""] = amount.split(".");
   const amountRaw = BigInt(whole) * 1_000_000n + BigInt(frac.padEnd(6, "0"));
   if (amountRaw < 1_000_000n || amountRaw > 100_000_000n) return err("amount_out_of_range", "The amount must be between 1 and 100 USDC.");
-  const scene: Scene = (SCENES as readonly string[]).includes(String(args.scene)) ? (args.scene as Scene) : "good";
+  return pick({ amountRaw, blockHash: market.blockHash ?? hashOf(`block ${BLOCK}`), past: [] }, market, now);
+}
 
-  const q = quotes(amountRaw, scene);
-  const id = `c_${randomId()}`;
-  const routeHash = hashOf(`${id}:sold`);
-  // A bad seller promises its route as the best one; an honest seller promises what it measured.
-  const promisedOut = scene === "bad" ? q.best : q.soldOut;
-  const toleranceBps = scene === "partial" ? 20 : 10;
-  const expiresAt = Math.floor(now / 1000) + TTL_SECONDS;
-  const promise = promiseTypedData({ amountRaw, promisedOut, toleranceBps, routeHash, expiresAt });
-  const card: CommitmentCard = {
-    kind: "seller_commitment",
-    commitmentId: id,
-    scene,
-    chain: { ...BASE },
-    sell: { ...usdc(amountRaw), address: USDC },
-    buy: { token: "WETH", address: WETH, decimals: 18 },
+function nextSeller(args: Record<string, unknown>, now: number, market: StubMarket): ToolAnswer {
+  const c = lookup(args, now);
+  if (isAnswer(c)) return c;
+  for (const slot of ["k", "p"]) if (!slotOf(args, slot)) return { ...err("state_missing", "Check the sale first."), slot } as ToolAnswer;
+  if (!c.payment?.confirmed) return err("payment_not_confirmed", "The payment is not confirmed yet.");
+  if (!c.comparison || verdictKind(c.comparison) !== "refund") return err("seller_not_refunded", "This sale did not end in a refund, so there is no reason to go to the next seller.");
+  const r = c.comparison.promise;
+  const past: PastSale = {
+    sellerId: c.seller.id,
+    name: c.seller.name,
+    commitmentId: c.id,
     blockNumber: BLOCK,
-    promisedOut: weth(promisedOut),
-    toleranceBps,
-    fee: { ...usdc(BigInt(FEE_RAW)), paidVia: "HSP" },
-    expiresAt,
-    route: { vendor: q.sold.vendor, name: q.sold.name, to: STUB_ROUTER, routeHash },
-    sellerRanking: [{ vendor: q.sold.vendor, name: q.sold.name, out: weth(promisedOut), diffBps: 0 }],
-    promise,
-    promiseHash: hashTypedData(asViem(promise)),
-    router: { address: STUB_ROUTER, signature: null, status: "simulated" },
-    mode: MODE,
-    badges: badges(),
-    stub: true,
+    promised: r.promised,
+    measured: r.measured,
+    shortBps: r.shortBps,
+    promiseKept: r.kept,
+    refundReason: r.kept ? "not_best" : "promise_broken",
   };
-  store.set(id, { id, scene, amountRaw, createdAt: now, card });
-  return { ok: true, commitmentId: id, card, state: { c: stateToken("c", id) } };
+  return pick({ ...c.round, past: [...c.round.past, past] }, market, now);
 }
 
 /** The stand-ins' state tokens: not signed (they stay in this process), only shaped like the tools' (state.ts). */
@@ -331,7 +378,7 @@ async function cardAction(name: string, args: Record<string, unknown>, now: numb
 
 function comparisonFor(c: Commitment): ComparisonCard {
   const q = quotes(c.amountRaw, c.scene);
-  const soldHash = c.card.route.routeHash;
+  const soldHash = c.routeHash;
   const rows: ComparisonRow[] = [
     { label: "sold", sold: true, source: "sold", vendor: q.sold.vendor, name: q.sold.name, out: weth(q.soldOut), diffBps: 0, verdict: "best", routeHash: soldHash, gasUsed: 151_234, revert: null },
     { label: "seller_lifi", source: "seller", vendor: "LI.FI", name: "LI.FI · Uniswap v3 0.05%", out: weth(q.best), diffBps: 0, verdict: "best", routeHash: hashOf(`${c.id}:lifi`), gasUsed: 148_902, revert: null },
@@ -348,7 +395,8 @@ function comparisonFor(c: Commitment): ComparisonCard {
   }
   const soldRow = rows[0];
   const noiseBand = soldRow.diffBps! < 0 && soldRow.diffBps! >= -2;
-  const shortBps = diffBpsOf(q.soldOut, BigInt(c.card.promisedOut.raw));
+  const promised = weth(BigInt(String(c.doc.message.promisedOut)));
+  const shortBps = diffBpsOf(q.soldOut, BigInt(promised.raw));
   const kept = shortBps >= -2;
   return {
     kind: "same_block_comparison",
@@ -356,10 +404,14 @@ function comparisonFor(c: Commitment): ComparisonCard {
     chain: { ...BASE },
     blockNumber: BLOCK,
     basis: "WETH received at block N, eth_simulateV1, approve + swap per route",
+    promiseDoc: c.doc,
+    promiseHash: c.card.promiseHash,
+    seller: { id: c.seller.id, name: c.seller.name, source: q.sold.vendor },
+    route: { to: STUB_ROUTER, routeHash: soldHash },
     toleranceBps: c.card.toleranceBps,
     rows,
     best: { label: best.label, routeHash: best.routeHash, out: best.out! },
-    promise: { promised: c.card.promisedOut, measured: weth(q.soldOut), shortBps, kept, noiseBand: kept && shortBps < 0 },
+    promise: { promised, measured: weth(q.soldOut), shortBps, kept, noiseBand: kept && shortBps < 0 },
     sold: { verdict: noiseBand ? "best" : soldRow.verdict, rawVerdict: soldRow.verdict, diffBps: soldRow.diffBps, sellerDiffBps: soldRow.diffBps, judgedDiffBps: soldRow.diffBps, freshAllowance: false, noiseBand },
     tca: {
       message: { chainId: String(BASE.id), blockNumber: BLOCK, routeHash: soldHash, bestRouteHash: best.routeHash, routeOut: soldRow.out!.raw, bestOut: bestOut.toString(), diffBps: soldRow.diffBps! },
@@ -375,8 +427,14 @@ function comparisonFor(c: Commitment): ComparisonCard {
 function verifyBest(args: Record<string, unknown>, now: number): ToolAnswer {
   const c = lookup(args, now);
   if (isAnswer(c)) return c;
+  // A comparison shows the route: only after the fee is paid.
+  if (!c.payment?.confirmed) return err("payment_not_confirmed", "The payment is not confirmed yet.");
   c.comparison ??= comparisonFor(c);
   return { ok: true, card: c.comparison, state: { k: stateToken("k", c.id) } };
+}
+
+function verdictKind(cmp: ComparisonCard): VerdictKind {
+  return !cmp.promise.kept ? "refund" : cmp.sold.verdict === "best" ? "buy" : cmp.sold.verdict === "within_tolerance" ? "partial" : "refund";
 }
 
 export function shareFor(kind: VerdictKind, diffBps: number | null): number {
@@ -417,7 +475,7 @@ function verdict(args: Record<string, unknown>, now: number): ToolAnswer {
   if (!c.payment.confirmed) return err("payment_not_confirmed", "The payment is not confirmed yet.");
   c.comparison ??= comparisonFor(c);
   const cmp = c.comparison;
-  const kind: VerdictKind = !cmp.promise.kept ? "refund" : cmp.sold.verdict === "best" ? "buy" : cmp.sold.verdict === "within_tolerance" ? "partial" : "refund";
+  const kind = verdictKind(cmp);
   const share = shareFor(kind, cmp.sold.diffBps);
   const fee = BigInt(FEE_RAW);
   const sellerRaw = (fee * BigInt(share)) / 10_000n;
@@ -521,10 +579,12 @@ function swapCard(args: Record<string, unknown>, now: number): ToolAnswer {
 }
 
 /** Same call shape as the real runner's runHskTool(name, args). */
-export async function runStubTool(name: string, args: Record<string, unknown>, now: number = Date.now()): Promise<ToolAnswer> {
+export async function runStubTool(name: string, args: Record<string, unknown>, now: number = Date.now(), market: StubMarket = {}): Promise<ToolAnswer> {
   switch (name) {
-    case "seller_commitment":
-      return sellerCommitment(args, now);
+    case "seller_offers":
+      return sellerOffers(args, now, market);
+    case "next_seller":
+      return nextSeller(args, now, market);
     case "hsp_pay":
       return hspPay(args, now);
     case "verify_best_execution":

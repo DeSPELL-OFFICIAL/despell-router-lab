@@ -19,8 +19,9 @@ export function makeChatModel(config: Exclude<ChatModelConfig, { kind: "off" }>)
 }
 
 const LINES: Record<string, string> = {
-  seller_commitment: "I'll ask the seller router for a best-execution promise for that swap.",
-  hsp_pay: "The promise is in. The route fee is paid through HSP, so I'm opening the payment card.",
+  seller_offers: "I'll ask three sellers for their promises for that swap.",
+  next_seller: "That sale is a refund. I'll go on to the next seller.",
+  hsp_pay: "The offers are in and one is picked. The route fee is paid through HSP, so I'm opening the payment card.",
   verify_best_execution: "Payment confirmed. Now I check the promise myself: every route simulated at the same block.",
   verdict: "Here is the verdict from that comparison. You sign it, not me.",
   settle_and_record: "Signature received. Building the settlement and the HashKey Chain record.",
@@ -60,11 +61,11 @@ export function scriptedStep(options: Pick<LanguageModelV4CallOptions, "prompt" 
   const open = (options.tools ?? []).map((t) => t.name);
   const last = options.prompt[options.prompt.length - 1];
   const fromUser = last?.role === "user";
-  // seller_commitment is open at the start and again after the flow ends; only a person's request starts a purchase.
-  const tool = open.find((n) => n !== "seller_commitment") ?? (fromUser && open.includes("seller_commitment") ? "seller_commitment" : null);
+  // seller_offers is open at the start and again after the flow ends; only a person's request starts a purchase.
+  const tool = open.find((n) => n !== "seller_offers") ?? (fromUser && open.includes("seller_offers") ? "seller_offers" : null);
   if (tool) {
     let input = "{}";
-    if (tool === "seller_commitment") {
+    if (tool === "seller_offers") {
       const amount = /(\d+(?:\.\d+)?)\s*USDC/i.exec(lastUserText(options.prompt))?.[1] ?? "5";
       input = JSON.stringify({ sellToken: "USDC", buyToken: "WETH", amount, chainId: 8453 });
     }

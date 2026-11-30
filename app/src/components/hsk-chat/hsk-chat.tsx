@@ -9,8 +9,8 @@ import { useWalletPicker } from "@/components/wallet/providers";
 import { flowState } from "@/lib/hsk-chat/flow";
 import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "@/lib/hsk-chat/messages";
 import { statesFromMessages, type HskState } from "@/lib/hsk-chat/state";
-import type { AnyCard, CommitmentCard, ComparisonCard, Hex, PaymentCard, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
-import { CommitmentView, ComparisonView, explorerTx, PaymentView, SettleView, SwapView, VerdictView, type CardContext, type ConfirmedLineData } from "./cards";
+import type { AnyCard, ComparisonCard, Hex, OffersCard, PaymentCard, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
+import { ComparisonView, explorerTx, OffersView, PaymentView, SettleView, SwapView, VerdictView, type CardContext, type ConfirmedLineData } from "./cards";
 
 /*
   The /hsk chat. It opens as a plain chat: one line, the input, a few things to
@@ -73,7 +73,7 @@ type Report = { step: "payment" | "verdict"; commitmentId: string; signature?: H
 type ToolPart = { type: string; toolCallId: string; state: string; output?: ToolAnswer & { commitmentId?: string }; errorText?: string };
 
 function cardsByCommitment(messages: readonly HskUIMessage[]) {
-  const commitments = new Map<string, CommitmentCard>();
+  const commitments = new Map<string, OffersCard>();
   const comparisons = new Map<string, ComparisonCard>();
   const verdicts = new Map<string, VerdictCard>();
   const payments = new Map<string, PaymentCard>();
@@ -85,7 +85,7 @@ function cardsByCommitment(messages: readonly HskUIMessage[]) {
       const id = part.output.commitmentId;
       const card = part.output.card as AnyCard;
       if (!id) continue;
-      if (card.kind === "seller_commitment") commitments.set(id, { ...card, commitmentId: id });
+      if (card.kind === "seller_offers") commitments.set(id, { ...card, commitmentId: id });
       if (card.kind === "same_block_comparison") comparisons.set(id, card);
       if (card.kind === "verdict") verdicts.set(id, card);
       // The first answer opened the payment; a later hsp_pay for the same promise names the same order.
@@ -96,7 +96,8 @@ function cardsByCommitment(messages: readonly HskUIMessage[]) {
 }
 
 const TOOL_RUNNING: Record<string, string> = {
-  seller_commitment: "Asking the seller router for a promise…",
+  seller_offers: "Asking three sellers for their promises…",
+  next_seller: "Going on to the next seller…",
   hsp_pay: "Opening the HSP payment…",
   verify_best_execution: "Simulating every route at the promise's block…",
   verdict: "Working out the verdict…",
@@ -133,6 +134,8 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     if (flow.stage === "awaiting_verdict_signature" && flow.rejectedSig && flow.commitmentId) set.delete(`verdict:${flow.commitmentId}`);
     return set;
   }, [messages, flow]);
+
+  const signedVerdicts = useMemo(() => new Set([...reported].filter((r) => r.startsWith("verdict:")).map((r) => r.slice(8))), [reported]);
 
   // Card reports wait until the chat is idle, and only the current commitment's reports are sent:
   // a card from a conversation that was reset, or an old promise, cannot start a model turn.
@@ -319,8 +322,8 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
               const card = out.card as AnyCard;
               const key = part.toolCallId;
               switch (card.kind) {
-                case "seller_commitment":
-                  return <CommitmentView key={key} card={{ ...card, commitmentId: id }} />;
+                case "seller_offers":
+                  return <OffersView key={key} card={{ ...card, commitmentId: id }} signed={signedVerdicts} />;
                 case "hsp_payment":
                   return <PaymentView key={key} card={card} ctx={ctxFor(id, "payment")} />;
                 case "same_block_comparison":
