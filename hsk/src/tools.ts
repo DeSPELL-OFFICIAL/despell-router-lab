@@ -139,7 +139,8 @@ type Loaded = {
   readonly v: VerdictState | null;
 };
 
-const MESSAGES: Record<string, string> = {
+/** What a refusal says when it is given no words of its own. */
+export const MESSAGES: Readonly<Record<string, string>> = {
   invalid_arguments: "The tool arguments are not in the expected form.",
   unknown_tool: "There is no such tool.",
   promise_block_stale: "The promise is about a block that is too old or not there yet. Ask the sellers for new offers.",

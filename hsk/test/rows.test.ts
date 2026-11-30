@@ -11,7 +11,7 @@ import { swapRouteFor, type BuyerCheck } from "../src/buyer.ts";
 import { BASE_USDC, BASE_WETH, SIM_TAKER } from "../src/constants.ts";
 import { createSimulatedHspClient } from "../src/hsp.ts";
 import { createStateSigner, type StateBag } from "../src/state.ts";
-import { createHskTools } from "../src/tools.ts";
+import { createHskTools, MESSAGES } from "../src/tools.ts";
 import { uniswapDirectRoute, type RouteCandidate } from "../src/vendors.ts";
 
 const SECRET = "s".repeat(40);
@@ -142,6 +142,26 @@ test("after paying: a promise kept, but fewer than three routes that gave someth
       assert.deepEqual(usable(u).map((r: any) => r.name), ["LI.FI", "KyberSwap"]);
       assert.equal("card" in answer || "state" in answer, false, "nothing to sign");
     }
+  }
+});
+
+test("the words of not_enough_candidates: only the refusal after paying says a promise was kept and a fee waits", async () => {
+  // Whatever refuses with it, unless it says otherwise, has been paid nothing: no promise is opened and no fee waits.
+  assert.doesNotMatch(MESSAGES.not_enough_candidates!, /promise was kept|deadline|return the fee/iu);
+  assert.match(MESSAGES.not_enough_candidates!, /nothing to pay/iu);
+  // Before paying it says just that.
+  const before = await shop({ pick: 0, buyerFails: ["LI.FI", "OpenOcean"] }).call("seller_offers", OFFER);
+  assert.deepEqual([before.error, before.message], ["not_enough_candidates", MESSAGES.not_enough_candidates]);
+  // After paying it says what was kept and where the fee goes.
+  const s = shop({ pick: 0, give: (r) => (r.paid && r.who === "buyer" && r.name !== "KyberSwap" ? 0n : r.out) });
+  await s.call("seller_offers", OFFER);
+  await s.pay();
+  for (const tool of ["verify_best_execution", "verdict"]) {
+    const after = await s.call(tool);
+    assert.equal(after.error, "not_enough_candidates", tool);
+    assert.match(after.message!, /^The promise was kept, but fewer than three routes/u, tool);
+    assert.match(after.message!, /deadline/iu, tool);
+    assert.doesNotMatch(after.message!, /nothing to pay/iu, tool);
   }
 });
 
