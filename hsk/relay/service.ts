@@ -39,7 +39,7 @@ import { getAddress, isAddress, isAddressEqual, isHex, recoverTypedDataAddress, 
 import { orderIdForFlow, isFlowId } from "../src/hsp.ts";
 import { PROMISE_DOMAIN, PROMISE_PRIMARY_TYPE, PROMISE_TYPES, promiseHash, promiseToJson, promiseTypedData } from "../src/promise.ts";
 import type { FlowRecord, FlowStage, FlowStore } from "./flow-store.ts";
-import { HspRpcError, HspToolError, HspTransportError, type HspMcp, type McpTool } from "./mcp-client.ts";
+import { HspRpcError, HspToolError, HspTransportError, markNotSent, sentNothing, type HspMcp, type McpTool } from "./mcp-client.ts";
 import {
   HSP_QUOTE_EXPIRED_CODE,
   HSP_TOOL_NAMES,
@@ -227,12 +227,14 @@ function confirmedMatches(confirmed: Confirmed | null, flow: FlowRecord): boolea
 }
 
 /**
-  Submit errors where HSP certainly refused before acting: stopped by the relay before sending (tool not listed, or
-  the arguments do not fit the live schema), JSON-RPC -32602 (arguments) or -32601 (no such method), and requests
-  that never left (paused, 403). Anything else (another JSON-RPC error, a tool error, a timeout, a dropped
-  connection, 429, 5xx) may have been received, so the submit stays "attempted" and the same payment is queried.
+  Submit errors where HSP certainly did not act: stopped by the relay before sending (tool not listed, or the
+  arguments do not fit the live schema), a tool call that never left (listing the tools or joining HSP failed
+  first, or calls were paused), JSON-RPC -32602 (arguments) or -32601 (no such method), and 403. Anything else
+  (another JSON-RPC error, a tool error, a timeout, a dropped connection, 429, 5xx on the call itself) may have been
+  received, so the submit stays "attempted" and the same payment is queried.
 */
 function refusedBeforeExecution(error: unknown): boolean {
+  if (sentNothing(error)) return true;
   if (error instanceof HspToolError) return error.local;
   if (error instanceof HspRpcError) return error.code === -32602 || error.code === -32601;
   if (error instanceof HspTransportError) return error.kind === "blocked" || error.kind === "forbidden";
@@ -306,7 +308,14 @@ export function createRelayService(deps: RelayServiceDeps) {
 
   /** Calls a tool by its live listing and schema. A tool not listed, or arguments that do not fit, are not sent. */
   async function call(name: (typeof HSP_TOOL_NAMES)[number], args: Record<string, unknown>): Promise<unknown> {
-    const list = await tools();
+    let list: McpTool[];
+    try {
+      list = await tools();
+    } catch (error) {
+      // Listing failed: the tool call itself never left.
+      markNotSent(error);
+      throw error;
+    }
     const tool = list.find((t) => t.name === name);
     if (!tool) throw new HspToolError(name, `HSP does not list the ${name} tool`, null, null, true);
     const fitted = fitArgsToSchema(tool, args);
@@ -789,7 +798,8 @@ export function createRelayService(deps: RelayServiceDeps) {
           answer = await call("submit_payment", { payment_mandate_json: flow.finalized.paymentMandateJson });
         } catch (error) {
           // An expired quote needs a new prepare. Only a certain refusal before execution goes back to finalized.
-          if (error instanceof HspToolError && error.gatewayCode === HSP_QUOTE_EXPIRED_CODE) return markQuoteExpired(flowId);
+          // Only HSP's code field counts here: a 30043 that merely appears in error text could hide a received submit.
+          if (error instanceof HspToolError && error.codeInField && error.gatewayCode === HSP_QUOTE_EXPIRED_CODE) return markQuoteExpired(flowId);
           if (refusedBeforeExecution(error)) {
             update(flowId, (latest) => ({ ...latest, stage: "finalized", submittedAt: null }));
             return hspFailure(error);
