@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import { httpRunner, toolsMode } from "./runner";
 
 describe("tool runner", () => {
-  it("uses the HTTP tools only over https or on localhost", () => {
-    expect(toolsMode({})).toEqual({ kind: "stub" });
+  it("runs the tools in this process by default and always on production; HTTP and stand-ins are local only", () => {
+    expect(toolsMode({})).toEqual({ kind: "in-process" });
     expect(toolsMode({ HSK_TOOLS_URL: "http://localhost:3305/" })).toEqual({ kind: "http", base: "http://localhost:3305" });
     expect(toolsMode({ HSK_TOOLS_URL: "https://lab.despell.io" })).toEqual({ kind: "http", base: "https://lab.despell.io" });
-    expect(toolsMode({ HSK_TOOLS_URL: "http://example.com" })).toEqual({ kind: "stub" });
+    expect(toolsMode({ HSK_TOOLS_URL: "http://example.com" })).toEqual({ kind: "in-process" });
+    expect(toolsMode({ HSK_CHAT_STUB_MODEL: "1" })).toEqual({ kind: "stub" });
+    expect(toolsMode({ HSK_CHAT_STUB_MODEL: "1", HSK_TOOLS_URL: "http://localhost:3305" })).toEqual({ kind: "http", base: "http://localhost:3305" });
+    for (const env of [{ HSK_CHAT_STUB_MODEL: "1" }, { HSK_TOOLS_URL: "https://lab.despell.io" }]) {
+      expect(toolsMode({ ...env, VERCEL_ENV: "production" })).toEqual({ kind: "in-process" });
+    }
   });
 
   it("posts the arguments to /api/hsk/tools/<tool> and turns a broken answer into a refusal", async () => {

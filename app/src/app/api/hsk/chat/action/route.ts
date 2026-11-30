@@ -12,6 +12,9 @@ import { CARD_ACTIONS } from "@/lib/hsk-chat/types";
 
 const take = createChatGate();
 const LIMITS = { perAddressPerMinute: 60, globalPerMinute: 600 };
+// swap_card fetches vendor quotes and simulates: the same small budget as the tools' own measuring calls.
+const takeMeasuring = createChatGate();
+const MEASURING = { perAddressPerMinute: 6, globalPerMinute: 30 };
 
 export async function POST(req: Request) {
   // Closed with the chat: no model, no cards, so nothing here either.
@@ -26,5 +29,8 @@ export async function POST(req: Request) {
   const action = typeof body.action === "string" && [...CARD_ACTIONS, "swap_card"].includes(body.action) ? body.action : null;
   const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : null;
   if (!action || !args) return Response.json({ ok: false, error: "bad_request", message: "Unknown payment step." }, { status: 400 });
+  if (action === "swap_card" && !takeMeasuring(callerAddress(req.headers), MEASURING)) {
+    return Response.json({ ok: false, error: "rate_limited", message: "Too many requests just now." }, { status: 429 });
+  }
   return Response.json(await runTool(action, args));
 }
