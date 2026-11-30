@@ -172,7 +172,7 @@ export function promiseResult(card: ComparisonCard, commitment: OffersCard): { k
  * Where the sold route ranks, counted from the rows and the hashed promise's tolerance (hsk/src/buyer.ts): against the
  * seller's own routes exactly, against the buyer's fresh quotes beyond FRESH_QUOTE_BAND_BPS, and a shortfall inside
  * NOISE_BAND_BPS is best. Null when the rows do not say who measured
- * them, or none of the buyer's own routes ran.
+ * them, or none of the buyer's own routes gave anything.
  */
 export function rankResult(card: ComparisonCard, commitment: OffersCard): { verdict: RowVerdict; sellerDiffBps: number | null; judgedDiffBps: number | null; noiseBand: boolean } | null {
   const sold = card.rows.filter((r) => r.sold || r.source === "sold");
@@ -187,7 +187,7 @@ export function rankResult(card: ComparisonCard, commitment: OffersCard): { verd
   const tolerance = promiseDigest(card.promiseDoc) === commitment.promiseHash ? Number(card.promiseDoc.message.toleranceBps) : NaN;
   if (!Number.isInteger(tolerance) || tolerance < 0 || tolerance > 10_000) return null;
   // Without one route the buyer measured itself, the seller's routes would only be compared with each other.
-  if (!card.rows.some((r) => r.source === "buyer" && ok(r))) return null;
+  if (!card.rows.some((r) => r.source === "buyer" && ok(r) && BigInt(r.out!.raw) > 0n)) return null;
   const sellerDiffBps = diffBps(out, bestOf(card.rows.filter((r) => r.source !== "buyer")));
   const judgedDiffBps = Math.min(sellerDiffBps, Math.min(0, diffBps(out, bestOf(card.rows)) + FRESH_QUOTE_BAND_BPS));
   const noiseBand = judgedDiffBps < 0 && judgedDiffBps >= -NOISE_BAND_BPS;
