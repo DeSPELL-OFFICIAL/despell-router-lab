@@ -5,9 +5,10 @@ import { ChatLanding } from "@/components/landing/chat-landing";
 import { brandFor } from "@/components/shell/brand";
 import { WalletProviders } from "@/components/wallet/providers";
 import { modelView, SYSTEM } from "@/lib/hsk-chat/chat-server";
+import { refundChoice } from "@/lib/hsk-chat/flow";
 import type { ComparisonCard, ToolAnswer } from "@/lib/hsk-chat/types";
 import { comparisonPill } from "./cards";
-import { HskChat, HOME_PROMPTS, proofParts } from "./hsk-chat";
+import { HskChat, HOME_PROMPTS, proofParts, REFUND_PROMPTS, RefundChoice } from "./hsk-chat";
 
 /*
   The first screen: one line, one input, five things a person would type. What the page can do shows up as the answer
@@ -52,6 +53,18 @@ describe("/hsk first screen", () => {
     );
     expect(html.indexOf("Hello")).toBeLessThan(html.indexOf("data-composer"));
     expect(html.indexOf("data-composer")).toBeLessThan(html.indexOf("One"));
+  });
+
+  it("offers the two ways on after a refund as lines like the first screen's, and only the swap when nobody is left", () => {
+    const both = renderToStaticMarkup(<RefundChoice moreSellers disabled={false} onPick={() => {}} />);
+    expect([...both.matchAll(/landing-text">([^<]+)</g)].map((m) => m[1])).toEqual(REFUND_PROMPTS.map((p) => p.text));
+    expect(REFUND_PROMPTS.map((p) => p.text)).toEqual(["Swap on the best route you found", "Try another seller"]);
+    // What a press sends is what the server reads as the choice.
+    expect(REFUND_PROMPTS.map((p) => refundChoice(p.text))).toEqual(["swap", "next"]);
+    const last = renderToStaticMarkup(<RefundChoice moreSellers={false} disabled={false} onPick={() => {}} />);
+    expect(last).toContain("Swap on the best route you found");
+    expect(last).not.toContain("Try another seller");
+    expect(SYSTEM).toMatch(/never choose for them/);
   });
 
   it("drops Router Lab from the header on /hsk only", () => {

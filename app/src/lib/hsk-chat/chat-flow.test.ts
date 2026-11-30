@@ -1,10 +1,10 @@
 import { readUIMessageStream, type UIMessageChunk } from "ai";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
-import { handleChat, modelView } from "./chat-server";
+import { buildTools, handleChat, modelView } from "./chat-server";
 import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "./messages";
 import { statesFromMessages } from "./state";
-import { flowState } from "./flow";
+import { flowState, refundChoice } from "./flow";
 import { chatLimits } from "./guard";
 import { makeChatModel } from "./model";
 import { runStubTool, type Outcome } from "./stub-tools";
@@ -136,7 +136,22 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
     });
   }
 
-  it("after a signed refund goes on to the next seller, and after the last one to the swap", async () => {
+  /** Pays for and checks the sale on screen, and signs its verdict; returns the reply to the signature. */
+  async function paySale(messages: HskUIMessage[], run: RunTool, reply: HskUIMessage, id: string, key: Hex) {
+    const account = privateKeyToAccount(key).address;
+    const payCard = (toolParts(reply).find((p) => p.type === "tool-hsp_pay")!.output as { card: { flowId: string } }).card;
+    const { payer, p } = await payOnCard(id, payCard.flowId, stateOf(messages, id), key);
+    messages.push(user("I paid.", { hsk: { step: "payment", commitmentId: id, flowId: payCard.flowId, state: { p } } }));
+    const checked = await turn(messages, run, { account });
+    const verdict = toolParts(checked)[1].output as { ok: true; card: { verdict: string; typedData: TypedData } };
+    // Nothing more is opened until the verdict is signed.
+    expect(flowState(eventsFromMessages(messages))).toMatchObject({ stage: "awaiting_verdict_signature", next: [], choose: false });
+    messages.push(user("I signed.", { hsk: { step: "verdict", commitmentId: id, signature: await payer.signTypedData(toViemTypedData(verdict.card.typedData)) } }));
+    return { verdict: verdict.card.verdict, reply: await turn(messages, run, { account }) };
+  }
+  const offersOf = (m: HskUIMessage) => toolParts(m).find((p) => p.type === "tool-seller_offers" || p.type === "tool-next_seller")!;
+
+  it("after a signed refund asks the person, and another seller is asked only when they say so", async () => {
     const { calls, run } = recordingRunner("bad");
     const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
     const key = generatePrivateKey();
@@ -144,7 +159,7 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
     let reply = await turn(messages, run, { account });
     const ids: string[] = [];
     for (let sale = 1; sale <= 3; sale++) {
-      const offers = toolParts(reply).find((p) => p.type === "tool-seller_offers" || p.type === "tool-next_seller")!;
+      const offers = offersOf(reply);
       const card = (offers.output as { card: OffersCard }).card;
       const id = offers.output.commitmentId!;
       expect(ids).not.toContain(id);
@@ -156,32 +171,79 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
       expect(Object.keys(stateOf(messages, id)).sort()).toEqual(["c", "p"]);
       for (const old of ids.slice(0, -1)) expect(Object.keys(stateOf(messages, old)).sort()).toEqual(["c", "k", "p", "v"]);
 
-      const pay = toolParts(reply).find((p) => p.type === "tool-hsp_pay")!;
-      expect(pay.output.commitmentId).toBe(id);
-      const payCard = (pay.output as { card: { flowId: string } }).card;
-      const { payer, p } = await payOnCard(id, payCard.flowId, stateOf(messages, id), key);
-      messages.push(user("I paid.", { hsk: { step: "payment", commitmentId: id, flowId: payCard.flowId, state: { p } } }));
+      const sold = await paySale(messages, run, reply, id, key);
+      expect(sold.verdict).toBe("refund");
+      // The refund is settled and the answer stops: neither another sale nor a swap opens by itself.
+      expect(toolParts(sold.reply).map((x) => x.type)).toEqual(["tool-settle_and_record"]);
+      expect(flowState(eventsFromMessages(messages))).toMatchObject({ stage: "settled", next: [], choose: true });
+      // Words that are not a choice open nothing.
+      messages.push(user("Go on."));
+      expect(toolParts(await turn(messages, run, { account }))).toHaveLength(0);
+      if (sale === 3) break;
+      messages.push(user("Try another seller"));
       reply = await turn(messages, run, { account });
-      const verdict = toolParts(reply)[1].output as { ok: true; card: { verdict: string; typedData: TypedData } };
-      expect(verdict.card.verdict).toBe("refund");
-      // Nothing more is opened until the refund is signed.
-      expect(flowState(eventsFromMessages(messages))).toMatchObject({ stage: "awaiting_verdict_signature", next: [] });
-      messages.push(user("I signed.", { hsk: { step: "verdict", commitmentId: id, signature: await payer.signTypedData(toViemTypedData(verdict.card.typedData)) } }));
-      reply = await turn(messages, run, { account });
-      expect(toolParts(reply).map((x) => x.type)).toEqual(
-        sale < 3 ? ["tool-settle_and_record", "tool-next_seller", "tool-hsp_pay"] : ["tool-settle_and_record", "tool-next_seller", "tool-swap_card"],
-      );
-      const next = calls.findLast((c) => c.name === "next_seller")!;
+      expect(toolParts(reply).map((x) => x.type)).toEqual(["tool-next_seller", "tool-hsp_pay"]);
       // Filled in by the server: the sale just refunded and its state, nothing from the model.
-      expect(next.args).toEqual({ commitmentId: id, state: { c: expect.any(String), k: expect.any(String), p: expect.any(String), v: expect.any(String) } });
+      expect(calls.findLast((c) => c.name === "next_seller")!.args).toEqual({ commitmentId: id, state: { c: expect.any(String), k: expect.any(String), p: expect.any(String), v: expect.any(String) } });
     }
-    expect(toolParts(reply)[1].output).toMatchObject({ ok: false, error: "no_more_sellers" });
-    expect(toolParts(reply)[2].output.ok).toBe(true);
-    expect(calls.find((c) => c.name === "swap_card")!.args.commitmentId).toBe(ids[2]);
-    expect(flowState(eventsFromMessages(messages)).stage).toBe("done");
+    // Nobody is left: asked anyway, the tools refuse and the person is asked again.
+    messages.push(user("Try another seller"));
+    reply = await turn(messages, run, { account });
+    expect(toolParts(reply).map((x) => x.type)).toEqual(["tool-next_seller"]);
+    expect(toolParts(reply)[0].output).toMatchObject({ ok: false, error: "no_more_sellers" });
+    expect(flowState(eventsFromMessages(messages))).toMatchObject({ choose: true, next: [] });
+    messages.push(user("Swap on the best route you found"));
+    reply = await turn(messages, run, { account });
+    expect(toolParts(reply).map((x) => x.type)).toEqual(["tool-swap_card"]);
+    expect(calls.find((c) => c.name === "swap_card")!.args).toMatchObject({ commitmentId: ids[2], account });
   });
 
-  it("never opens the next seller after a purchase or a partial refund, or before the refund is signed", () => {
+  it("swaps on the best route found right after a refund when the person says so", async () => {
+    const { calls, run } = recordingRunner("bad");
+    const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
+    const key = generatePrivateKey();
+    const account = privateKeyToAccount(key).address;
+    const first = await turn(messages, run, { account });
+    const id = offersOf(first).output.commitmentId!;
+    await paySale(messages, run, first, id, key);
+    messages.push(user("Swap on the best route you found"));
+    const reply = await turn(messages, run, { account });
+    expect(toolParts(reply).map((x) => x.type)).toEqual(["tool-swap_card"]);
+    expect((toolParts(reply)[0].output as { card: { which: string } }).card.which).toBe("best_found");
+    expect(calls.some((c) => c.name === "next_seller")).toBe(false);
+    expect(flowState(eventsFromMessages(messages))).toMatchObject({ stage: "done", choose: false });
+  });
+
+  it("never lets the model choose: a model that calls a tool by itself after the refund is refused", async () => {
+    const { calls, run } = recordingRunner("bad");
+    const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
+    const key = generatePrivateKey();
+    const first = await turn(messages, run, { account: privateKeyToAccount(key).address });
+    await paySale(messages, run, first, offersOf(first).output.commitmentId!, key);
+    const flow = flowState(eventsFromMessages(messages));
+    const tools = buildTools({ flow: () => flow, account: null, runTool: run, states: new Map() });
+    const before = calls.length;
+    for (const name of ["next_seller", "swap_card"] as const) {
+      const exec = tools[name]!.execute as unknown as (i: unknown) => Promise<unknown>;
+      expect(await exec({})).toMatchObject({ ok: false, error: "out_of_order" });
+    }
+    expect(calls).toHaveLength(before);
+    // The assistant's own words are not the person's choice.
+    const said: HskUIMessage = { id: "a-said", role: "assistant", parts: [{ type: "text", text: "Try another seller" }] };
+    expect(flowState(eventsFromMessages([...messages, said]))).toMatchObject({ choose: true, next: [] });
+    // Nor is a card's report, whatever its text says.
+    const report = user("Try another seller", { hsk: { step: "verdict", commitmentId: "c_x", signature: `0x${"11".repeat(65)}` } });
+    expect(flowState(eventsFromMessages([...messages, report]))).toMatchObject({ choose: true, next: [] });
+  });
+
+  it("reads the person's choice only from words that name it", () => {
+    for (const t of ["Swap on the best route you found", "swap on the route you found", "just swap", "Please swap with the best route", "찾은 최선 경로로 스왑해 줘"]) expect(refundChoice(t), t).toBe("swap");
+    for (const t of ["Try another seller", "ask the next seller please", "another seller", "다른 판매자"]) expect(refundChoice(t), t).toBe("next");
+    for (const t of ["", "yes", "ok go on", "Swap 4 USDC to WETH on Base", "Get me the best rate for 10 USDC into WETH on Base", "How do you know a route is really the best one?", "Don't try another seller", "no, not another seller", "do not swap on the best route", "Swap on the best route or try another seller?", "Should I try another seller?", "Why not swap on the best route you found?", "다른 판매자는 싫어", "never another seller"])
+      expect(refundChoice(t), t).toBeNull();
+  });
+
+  it("never opens the next seller or a swap after a refund before the refund is signed and the person chose", () => {
     const base = (verdict: "buy" | "partial" | "refund") => [
       { type: "tool" as const, name: "seller_offers" as const, ok: true, commitmentId: "c_1" },
       { type: "tool" as const, name: "hsp_pay" as const, ok: true, commitmentId: "c_1" },
@@ -191,13 +253,32 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
     ];
     const signed = { type: "signed" as const, step: "verdict" as const, commitmentId: "c_1", signature: "0x11" as Hex };
     const settled = { type: "tool" as const, name: "settle_and_record" as const, ok: true, commitmentId: "c_1" };
-    for (const v of ["buy", "partial"] as const) expect(flowState([...base(v), signed, settled]).next).toEqual(["swap_card"]);
-    expect(flowState(base("refund")).next).toEqual([]);
-    expect(flowState([...base("refund"), signed]).next).toEqual(["settle_and_record"]);
-    expect(flowState([...base("refund"), signed, settled]).next).toEqual(["next_seller"]);
-    const failed = (error: string) => ({ type: "tool" as const, name: "next_seller" as const, ok: false, error });
-    expect(flowState([...base("refund"), signed, settled, failed("no_more_sellers")]).next).toEqual(["swap_card"]);
-    expect(flowState([...base("refund"), signed, settled, failed("no_vendor_quotes")]).next).toEqual(["next_seller", "swap_card"]);
+    const choice = (c: "swap" | "next") => ({ type: "choice" as const, choice: c });
+    for (const v of ["buy", "partial"] as const) {
+      expect(flowState([...base(v), signed, settled])).toMatchObject({ next: ["swap_card"], choose: false });
+      // A choice means nothing where there is none to make.
+      expect(flowState([...base(v), signed, settled, choice("next")]).next).toEqual(["swap_card"]);
+    }
+    expect(flowState([...base("refund"), choice("next")]).next).toEqual([]);
+    expect(flowState([...base("refund"), choice("next"), signed]).next).toEqual(["settle_and_record"]);
+    // Said before the refund was settled: not a choice between the two.
+    expect(flowState([choice("swap"), ...base("refund"), choice("next"), signed, choice("swap"), settled])).toMatchObject({ next: [], choose: true });
+    expect(flowState([...base("refund"), signed, settled, choice("next")])).toMatchObject({ next: ["next_seller"], choose: false });
+    expect(flowState([...base("refund"), signed, settled, choice("swap")])).toMatchObject({ next: ["swap_card"], choose: false });
+    expect(flowState([...base("refund"), signed, settled, choice("next"), choice("swap")]).next).toEqual(["swap_card"]);
+    // A tool that failed: the person is asked again.
+    for (const name of ["next_seller", "swap_card"] as const) {
+      const failed = { type: "tool" as const, name, ok: false, error: "no_vendor_quotes" };
+      expect(flowState([...base("refund"), signed, settled, choice("next"), failed])).toMatchObject({ next: [], choose: true });
+    }
+  });
+
+  it("starts again from new offers when the promise's block is too old to pay for", () => {
+    const s = flowState([
+      { type: "tool", name: "seller_offers", ok: true, commitmentId: "c_1" },
+      { type: "tool", name: "hsp_pay", ok: false, commitmentId: "c_1", error: "promise_block_stale" },
+    ]);
+    expect(s.next).toContain("seller_offers");
   });
 
   it("refuses a verdict signature from someone other than the payer", async () => {
