@@ -150,6 +150,8 @@ export type ChatDeps = {
 
 const MAX_STEPS = 4;
 const MAX_OUTPUT_TOKENS = 400;
+/** The room kept in each step's bound for the instructions with their note, and the tool list: one token per byte at worst. */
+export const ADDED_BYTES = 6_000;
 
 function jsonError(status: number, error: string, message: string) {
   return Response.json({ error, message }, { status });
@@ -330,7 +332,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   const sentBytes = new TextEncoder().encode(JSON.stringify(modelMessages)).length;
   if (sentBytes > deps.limits.maxTotalChars * 3) return jsonError(413, "conversation_too_long", "This conversation is at its length limit. Start a new one.");
   // Later steps add at most the earlier steps' output (MAX_OUTPUT_TOKENS each) and a capped tool view (under 1 KB).
-  const perStep = { inputTokens: sentBytes + MAX_STEPS * (MAX_OUTPUT_TOKENS + 1_024) + 4_000, outputTokens: MAX_OUTPUT_TOKENS };
+  const perStep = { inputTokens: sentBytes + MAX_STEPS * (MAX_OUTPUT_TOKENS + 1_024) + ADDED_BYTES, outputTokens: MAX_OUTPUT_TOKENS };
   const settle = deps.reserve ? deps.reserve({ inputTokens: perStep.inputTokens * MAX_STEPS, outputTokens: perStep.outputTokens * MAX_STEPS }) : () => {};
   if (!settle) return jsonError(503, "budget_spent", "Today's demo budget for the model is used up. Try again tomorrow (UTC).");
   const used = { inputTokens: 0, outputTokens: 0 };
