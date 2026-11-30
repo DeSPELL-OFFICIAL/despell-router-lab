@@ -333,12 +333,12 @@ function comparisonFor(c: Commitment): ComparisonCard {
   const q = quotes(c.amountRaw, c.scene);
   const soldHash = c.card.route.routeHash;
   const rows: ComparisonRow[] = [
-    { label: "sold", sold: true, vendor: q.sold.vendor, name: q.sold.name, out: weth(q.soldOut), diffBps: 0, verdict: "best", routeHash: soldHash, gasUsed: 151_234, revert: null },
-    { label: "buyer_lifi", vendor: "LI.FI", name: "LI.FI · Uniswap v3 0.05%", out: weth(q.best), diffBps: 0, verdict: "best", routeHash: hashOf(`${c.id}:lifi`), gasUsed: 148_902, revert: null },
-    { label: "buyer_kyberswap", vendor: "KyberSwap", name: "KyberSwap · split route", out: weth(q.kyber), diffBps: 0, verdict: "best", routeHash: hashOf(`${c.id}:kyber`), gasUsed: 182_011, revert: null },
-    { label: "buyer_openocean", vendor: "OpenOcean", name: "OpenOcean · Aerodrome", out: weth(q.openocean), diffBps: 0, verdict: "best", routeHash: hashOf(`${c.id}:oo`), gasUsed: 166_420, revert: null },
+    { label: "sold", sold: true, source: "sold", vendor: q.sold.vendor, name: q.sold.name, out: weth(q.soldOut), diffBps: 0, verdict: "best", routeHash: soldHash, gasUsed: 151_234, revert: null },
+    { label: "seller_lifi", source: "seller", vendor: "LI.FI", name: "LI.FI · Uniswap v3 0.05%", out: weth(q.best), diffBps: 0, verdict: "best", routeHash: hashOf(`${c.id}:lifi`), gasUsed: 148_902, revert: null },
+    { label: "buyer_kyberswap", source: "buyer", vendor: "KyberSwap", name: "KyberSwap · split route", out: weth(q.kyber), diffBps: 0, verdict: "best", routeHash: hashOf(`${c.id}:kyber`), gasUsed: 182_011, revert: null },
+    { label: "buyer_openocean", source: "buyer", vendor: "OpenOcean", name: "OpenOcean · Aerodrome", out: weth(q.openocean), diffBps: 0, verdict: "best", routeHash: hashOf(`${c.id}:oo`), gasUsed: 166_420, revert: null },
   ];
-  // The good seller sold the LI.FI route itself: the buyer's own LI.FI quote is the best route but carries its own hash.
+  // The good seller sold the LI.FI route itself: its other LI.FI route is the best one but carries its own hash.
   const best = rows.slice(1).reduce((a, b) => (BigInt(b.out!.raw) > BigInt(a.out!.raw) ? b : a));
   const bestOut = BigInt(best.out!.raw);
   for (const r of rows) {
@@ -360,7 +360,7 @@ function comparisonFor(c: Commitment): ComparisonCard {
     rows,
     best: { label: best.label, routeHash: best.routeHash, out: best.out! },
     promise: { promised: c.card.promisedOut, measured: weth(q.soldOut), shortBps, kept, noiseBand: kept && shortBps < 0 },
-    sold: { verdict: noiseBand ? "best" : soldRow.verdict, rawVerdict: soldRow.verdict, diffBps: soldRow.diffBps, noiseBand },
+    sold: { verdict: noiseBand ? "best" : soldRow.verdict, rawVerdict: soldRow.verdict, diffBps: soldRow.diffBps, sellerDiffBps: soldRow.diffBps, judgedDiffBps: soldRow.diffBps, freshAllowance: false, noiseBand },
     tca: {
       message: { chainId: String(BASE.id), blockNumber: BLOCK, routeHash: soldHash, bestRouteHash: best.routeHash, routeOut: soldRow.out!.raw, bestOut: bestOut.toString(), diffBps: soldRow.diffBps! },
       structHash: hashOf(`${c.id}:tca`),

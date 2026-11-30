@@ -196,7 +196,10 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     const w = await walk("partial");
     // The buyer's fresh quotes beat the sale by 12 bps, but only 5 of them count against the seller (judgedDiffBps).
     expect(w.comparison.sold.diffBps).toBe(-12);
-    const comparison: ComparisonCard = { ...w.comparison, sold: { ...w.comparison.sold, judgedDiffBps: -5, freshAllowance: true } as ComparisonCard["sold"] };
+    // The best route is the buyer's own; the seller's own best is 5 bps above the sale.
+    const soldOut = BigInt(w.comparison.rows[0].out!.raw);
+    const rows = w.comparison.rows.map((r, i) => (i === 1 ? { ...r, source: "buyer" as const } : i === 3 ? { ...r, source: "seller" as const, out: { ...r.out!, raw: ((soldOut * 10_000n) / 9_995n).toString() } } : r));
+    const comparison: ComparisonCard = { ...w.comparison, rows, sold: { ...w.comparison.sold, sellerDiffBps: -5, judgedDiffBps: -5, freshAllowance: true } };
     const share = 10_000 - 5 * 200;
     const fee = BigInt(w.commitment.fee.raw);
     const seller = (fee * BigInt(share)) / 10_000n;
@@ -229,7 +232,7 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     const soldOut = BigInt(rows[0].out!.raw);
     rows[3] = { ...rows[3], out: { ...rows[3].out!, raw: ((soldOut * 9_998n) / 10_000n).toString() } };
     // Seller's own best is the sold route: sellerDiffBps 0, judged = min(0, min(0, -12 + 10)) = -2.
-    const ok: ComparisonCard = { ...w.comparison, rows, sold: { ...w.comparison.sold, sellerDiffBps: 0, judgedDiffBps: -2, freshAllowance: true } };
+    const ok: ComparisonCard = { ...w.comparison, rows, sold: { ...w.comparison.sold, verdict: "best", noiseBand: true, sellerDiffBps: 0, judgedDiffBps: -2, freshAllowance: true } };
     expect(checkComparison(ok, w.commitment).problems).toEqual([]);
     const wrong: ComparisonCard = { ...ok, sold: { ...ok.sold, judgedDiffBps: 0 } };
     expect(checkComparison(wrong, w.commitment).problems).toContain("The judged shortfall does not add up from the rows.");

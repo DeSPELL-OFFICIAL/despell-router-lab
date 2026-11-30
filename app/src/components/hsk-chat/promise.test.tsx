@@ -286,7 +286,7 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
       expect(checkComparison(lied, commitment).problems).toContain("The sold route's rank cannot be counted from the rows.");
       expect(expectedVerdict(lied, commitment)).toBe("refund");
     }
-    // Two sold rows, or the seller's better route passed off as the buyer's.
+    // Two sold rows.
     expect(checkComparison({ ...c, rows: c.rows.map((r, i) => (i === 1 ? { ...r, sold: true, source: "sold" as const } : r)) }, commitment).ok).toBe(false);
     const wide = { ...c, toleranceBps: 500, sold: { ...c.sold, verdict: "within_tolerance" as const } };
     expect(checkComparison(wide, commitment).problems).toContain("The comparison uses another tolerance than the promise.");

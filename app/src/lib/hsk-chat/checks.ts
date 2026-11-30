@@ -1,6 +1,6 @@
 import { decodeFunctionData, erc20Abi, getAddress, hashTypedData, isAddress } from "viem";
 import { toViemTypedData } from "./typed-data";
-import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, SwapCardValues, TcaMessage, TypedData, VerdictCard, VerdictKind } from "./types";
+import type { CommitmentCard, ComparisonCard, ComparisonRow, Hex, PaymentCard, RowVerdict, SettleCard, SwapCardValues, TcaMessage, TypedData, VerdictCard, VerdictKind } from "./types";
 
 /*
   The cards' own checks. A card trusts nothing the model said and checks
@@ -118,6 +118,27 @@ export function promiseResult(card: ComparisonCard, commitment: CommitmentCard):
   return { kept, shortBps, noiseBand: kept && shortBps < 0 };
 }
 
+/**
+ * Where the sold route ranks, counted from the rows and the promise's own tolerance (hsk/src/buyer.ts): against the
+ * seller's own routes exactly, against the buyer's fresh quotes beyond FRESH_QUOTE_BAND_BPS, and a shortfall inside
+ * NOISE_BAND_BPS is best. Null when the rows do not say who measured them.
+ */
+export function rankResult(card: ComparisonCard, commitment: CommitmentCard): { verdict: RowVerdict; sellerDiffBps: number | null; judgedDiffBps: number | null; noiseBand: boolean } | null {
+  const sold = card.rows.filter((r) => r.sold || r.source === "sold");
+  if (sold.length !== 1 || !sold[0].sold || sold[0].source !== "sold") return null;
+  if (!card.rows.every((r) => r.source === "sold" || r.source === "seller" || r.source === "buyer")) return null;
+  const ok = (r: ComparisonRow) => Boolean(r.out) && r.verdict !== "reverted";
+  if (!ok(sold[0])) return { verdict: "reverted", sellerDiffBps: null, judgedDiffBps: null, noiseBand: false };
+  const bestOf = (rows: ComparisonRow[]) => rows.filter(ok).reduce((m, r) => (BigInt(r.out!.raw) > m ? BigInt(r.out!.raw) : m), 0n);
+  const out = BigInt(sold[0].out!.raw);
+  if (out <= 0n) return { verdict: "worse", sellerDiffBps: null, judgedDiffBps: null, noiseBand: false };
+  const sellerDiffBps = diffBps(out, bestOf(card.rows.filter((r) => r.source !== "buyer")));
+  const judgedDiffBps = Math.min(sellerDiffBps, Math.min(0, diffBps(out, bestOf(card.rows)) + FRESH_QUOTE_BAND_BPS));
+  const noiseBand = judgedDiffBps < 0 && judgedDiffBps >= -NOISE_BAND_BPS;
+  const verdict = judgedDiffBps === 0 || noiseBand ? "best" : judgedDiffBps >= -commitment.toleranceBps ? "within_tolerance" : "worse";
+  return { verdict, sellerDiffBps, judgedDiffBps, noiseBand };
+}
+
 export function checkComparison(card: ComparisonCard, commitment: CommitmentCard | undefined): Check {
   const p: string[] = [];
   if (!commitment) return done(["No promise for this comparison."]);
@@ -134,16 +155,12 @@ export function checkComparison(card: ComparisonCard, commitment: CommitmentCard
     const d = diffBps(BigInt(sold.out.raw), bestOut);
     if (d !== card.sold.diffBps || sold.diffBps !== d) p.push("The sold route's difference does not add up.");
   }
-  // The verdict uses judgedDiffBps: the sold route against the seller's own routes, with the buyer's fresh quotes
-  // counting only beyond FRESH_QUOTE_BAND_BPS. Count it again from the rows when they say who measured them.
-  if (sold?.out && card.sold.judgedDiffBps != null && card.rows.some((r) => r.source)) {
-    const sellerRows = card.rows.filter((r) => (r.source === "sold" || r.source === "seller" || r.sold) && r.out && r.verdict !== "reverted");
-    const sellerBest = sellerRows.reduce((m, r) => (BigInt(r.out!.raw) > m ? BigInt(r.out!.raw) : m), 0n);
-    const sellerDiff = diffBps(BigInt(sold.out.raw), sellerBest);
-    const judged = card.sold.diffBps == null ? sellerDiff : Math.min(sellerDiff, Math.min(0, card.sold.diffBps + FRESH_QUOTE_BAND_BPS));
-    if (judged !== card.sold.judgedDiffBps || (card.sold.sellerDiffBps != null && card.sold.sellerDiffBps !== sellerDiff)) {
-      p.push("The judged shortfall does not add up from the rows.");
-    }
+  if (card.toleranceBps !== commitment.toleranceBps) p.push("The comparison uses another tolerance than the promise.");
+  const rank = rankResult(card, commitment);
+  if (!rank) p.push("The sold route's rank cannot be counted from the rows.");
+  else {
+    if (card.sold.verdict !== rank.verdict || card.sold.noiseBand !== rank.noiseBand) p.push("The sold route's rank does not follow from the rows.");
+    if (card.sold.judgedDiffBps !== rank.judgedDiffBps || card.sold.sellerDiffBps !== rank.sellerDiffBps) p.push("The judged shortfall does not add up from the rows.");
   }
   const counted = promiseResult(card, commitment);
   const said = card.promise;
@@ -176,10 +193,11 @@ function sameTca(a: TcaMessage, b: TcaMessage): boolean {
   return TCA_FIELDS.every((f) => String(a[f]).toLowerCase() === String(b[f]).toLowerCase());
 }
 
-/** A broken promise is a refund whatever the route's rank; one that cannot be counted is never a sale. */
+/** Counted, never taken from the answer: a broken promise is a refund whatever the route's rank, and what cannot be counted is never a sale. */
 export function expectedVerdict(cmp: ComparisonCard, commitment: CommitmentCard): VerdictKind {
   if (!promiseResult(cmp, commitment)?.kept) return "refund";
-  return cmp.sold.verdict === "best" ? "buy" : cmp.sold.verdict === "within_tolerance" ? "partial" : "refund";
+  const rank = rankResult(cmp, commitment)?.verdict;
+  return rank === "best" ? "buy" : rank === "within_tolerance" ? "partial" : "refund";
 }
 
 export function expectedShare(kind: VerdictKind, diff: number | null): number {
@@ -206,8 +224,7 @@ export function checkVerdict(card: VerdictCard, commitment: CommitmentCard | und
   const kind = expectedVerdict(cmp, commitment);
   if (card.promiseKept !== promiseResult(cmp, commitment)?.kept) p.push("The verdict says otherwise about the promise.");
   if (card.verdict !== kind) p.push(`The comparison says ${kind}, the verdict says ${card.verdict}.`);
-  // The verdict is judged on judgedDiffBps when the tools give it (fresh quotes count only beyond an allowance).
-  const share = expectedShare(kind, cmp.sold.judgedDiffBps !== undefined ? cmp.sold.judgedDiffBps : cmp.sold.diffBps);
+  const share = expectedShare(kind, rankResult(cmp, commitment)?.judgedDiffBps ?? null);
   if (card.sellerShareBps !== share) p.push("The seller's share does not follow the rule.");
   if ((BigInt(card.seller.raw) + BigInt(card.buyer.raw)).toString() !== commitment.fee.raw) p.push("The split does not add up to the route fee.");
   const t = card.typedData;
