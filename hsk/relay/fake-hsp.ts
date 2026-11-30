@@ -33,7 +33,8 @@ export type FakeFault =
   | { kind: "http-before"; status: number } // answers HTTP `status`; the tool never runs
   | { kind: "http-after"; status: number } // the tool runs, then HTTP `status` is answered (HSP got it)
   | { kind: "rpc"; code: number; message: string } // a JSON-RPC error; the tool never runs
-  | { kind: "gateway"; code: number; message: string }; // the tool answers isError with this HSP code; it never runs
+  | { kind: "gateway"; code: number; message: string } // the tool answers isError with this HSP code; it never runs
+  | { kind: "tool-text"; text: string }; // the tool answers isError with plain text (no code field); it never runs
 
 export type FakeOrder = {
   flowId: string;
@@ -370,6 +371,13 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
     }
     const id = message.id;
     if (message.method === "initialize") {
+      // "initialize" can carry an http-before fault too (joining fails).
+      const joinFault = faults.get("initialize");
+      faults.delete("initialize");
+      if (joinFault?.kind === "http-before") {
+        reply(res, joinFault.status, { error: "fault" });
+        return;
+      }
       const sessionId = randomUUID();
       sessions.add(sessionId);
       const result = { protocolVersion: message.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake-hsp", version: "0.0.0" } };
@@ -417,6 +425,10 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
     }
     if (fault?.kind === "gateway") {
       reply(res, 200, { jsonrpc: "2.0", id, result: gatewayError(fault.code, fault.message) });
+      return;
+    }
+    if (fault?.kind === "tool-text") {
+      reply(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: fault.text }], isError: true } });
       return;
     }
     const result = await runTool(name, args);

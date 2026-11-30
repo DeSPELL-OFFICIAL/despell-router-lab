@@ -59,6 +59,24 @@ test("a 403 pauses calls for 5 minutes and a failed connection for 30 seconds, w
   assert.equal(requests, 7);
 });
 
+test("review note 5: a JSON answer is cut at 2 MB while it is read, not after", async () => {
+  for (const declared of [false, true]) {
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= 8 * 1024 * 1024) return controller.close();
+        pulled += 64 * 1024;
+        controller.enqueue(new Uint8Array(64 * 1024).fill(32));
+      },
+    });
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (declared) headers["content-length"] = String(8 * 1024 * 1024);
+    const client = createHspMcpClient({ url: "https://hsp.invalid/", fetch: async () => new Response(body, { status: 200, headers }) });
+    await assert.rejects(client.listTools(), (e: unknown) => e instanceof HspTransportError && e.kind === "protocol");
+    assert.ok(pulled <= 2 * 1024 * 1024 + 256 * 1024, `read ${pulled} bytes (declared length: ${declared})`);
+  }
+});
+
 test("arguments are fitted to the live schema: a listed alias for the payer, JSON text where text is wanted, nothing invented", () => {
   const prepare = {
     name: "prepare_payment",

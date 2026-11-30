@@ -351,6 +351,74 @@ test("review note 1: attribution that turns true later is picked up by the timer
   }
 });
 
+test("review note 2: a submit that certainly never left goes back to finalized, also after a restart", async () => {
+  const h = await startHarness();
+  try {
+    const payer = funded(h);
+    // The session expired and joining again fails: tools/call was answered 404 (not run), then initialize failed.
+    const first = await toFinalized(h, payer);
+    h.fake.dropSessions();
+    h.fake.fault("initialize", { kind: "http-before", status: 500 });
+    const refused = await call(h.url, "POST", `/v1/orders/${first.flowId}/submit`, { confirmed: first.confirmed });
+    assert.notEqual(refused.status, 202, JSON.stringify(refused.body));
+    assert.equal(h.store.get(first.flowId)?.stage, "finalized");
+    assert.equal(h.fake.stats().toolCalls.submit_payment ?? 0, 0);
+    assert.equal((await call(h.url, "POST", `/v1/orders/${first.flowId}/submit`, { confirmed: first.confirmed })).status, 202, "the same submit goes once HSP answers");
+
+    // After a restart the tool list is not cached: listing fails before any tools/call.
+    const second = await toFinalized(h, payer);
+    const again = h.restart();
+    h.fake.dropSessions();
+    h.fake.fault("initialize", { kind: "http-before", status: 500 });
+    const afterRestart = await again.submitPayment(second.flowId, { confirmed: second.confirmed });
+    assert.notEqual(afterRestart.status, 202, JSON.stringify(afterRestart.body));
+    assert.equal(h.store.get(second.flowId)?.stage, "finalized");
+    assert.equal(h.fake.stats().toolCalls.submit_payment, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("review note 5: a submit error counts as an expired quote only from HSP's code field, not from its text", async () => {
+  const h = await startHarness();
+  try {
+    const payer = funded(h);
+    const { flowId, confirmed } = await toFinalized(h, payer);
+    h.fake.fault("submit_payment", { kind: "tool-text", text: "gateway busy, see ticket 30043" });
+    const answer = await call(h.url, "POST", `/v1/orders/${flowId}/submit`, { confirmed });
+    assert.equal(answer.status, 202, JSON.stringify(answer.body));
+    assert.equal(h.store.get(flowId)?.stage, "submit-uncertain", "HSP may have taken it: queried, never prepared again");
+    const coded = await toFinalized(h, payer);
+    h.fake.fault("submit_payment", { kind: "gateway", code: 30043, message: "quote expired" });
+    assert.equal((await call(h.url, "POST", `/v1/orders/${coded.flowId}/submit`, { confirmed: coded.confirmed })).body.error, "quote_expired");
+  } finally {
+    await h.close();
+  }
+});
+
+test("review note 3: flows never submitted are dropped from the ledger after a day; submitted ones stay", async () => {
+  const h = await startHarness();
+  try {
+    const payer = funded(h);
+    const created = await openOrder(h);
+    const prepared = await openOrder(h);
+    await prepareAndSign(h, prepared, payer);
+    const paid = await toFinalized(h, payer);
+    assert.equal((await call(h.url, "POST", `/v1/orders/${paid.flowId}/submit`, { confirmed: paid.confirmed })).status, 202);
+    await poll(h, 1);
+    assert.ok(h.store.get(created) && h.store.get(prepared), "kept within the day");
+    h.advance(25 * 60 * 60_000);
+    await h.service.pollDue();
+    assert.equal(h.store.get(created), null);
+    assert.equal(h.store.get(prepared), null);
+    assert.ok(h.store.get(paid.flowId), "a submitted payment stays");
+    assert.equal((await call(h.url, "GET", `/v1/orders/${created}`)).body.error, "flow_not_found");
+    assert.equal(h.restart() !== null && h.store.list().length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
 test("ledger: a file that cannot be read stops the relay instead of starting empty", () => {
   const dir = mkdtempSync(join(tmpdir(), "hsk-relay-ledger-"));
   writeFileSync(join(dir, "flows.json"), "{broken");
