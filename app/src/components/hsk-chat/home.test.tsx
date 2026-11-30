@@ -93,6 +93,15 @@ describe("words say only what happened", () => {
     expect(SYSTEM).not.toMatch(/signed best-execution promise|is recorded on HashKey Chain/);
   });
 
+  it("tells the model a simulated or undeployed settlement settled nothing", () => {
+    const settle = (status: string, record: string) =>
+      modelView({ ok: true, card: { kind: "settle_and_record", settle: { status }, record: { status: record }, badges: [] } } as unknown as ToolAnswer);
+    for (const s of ["simulated", "not_deployed"]) expect(settle(s, "not_deployed")).toMatchObject({ feeSettled: false, recorded: false, note: expect.stringMatching(/nothing (was )?settled/) });
+    // Ready is a transaction to send, not one that was sent.
+    expect(settle("ready", "ready")).toMatchObject({ feeSettled: false, recorded: false, note: expect.stringMatching(/ready to send/) });
+    expect(SYSTEM).toContain("feeSettled");
+  });
+
   it("calls a route Best only when it gave the most; passed by the allowance it says so", () => {
     const c = (s: Partial<ComparisonCard["sold"]>) => (comparison(s) as unknown as { card: ComparisonCard }).card;
     expect(comparisonPill(c({}))).toBe("Best");
