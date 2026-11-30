@@ -207,3 +207,89 @@ describe("the promised output, counted again", { timeout: 30_000 }, () => {
     expect(SYSTEM).toContain("promiseKept");
   });
 });
+
+describe("the route's rank, counted again", { timeout: 30_000 }, () => {
+  /** Rows at the given outs in bps under 10^16: the sold one, one of the seller's others, one of the buyer's own. */
+  function ranked(w: Walked, sold: number, seller: number, buyer: number, said: Partial<ComparisonCard["sold"]> = {}): ComparisonCard {
+    const at = (bps: number) => weth((10n ** 18n * BigInt(10_000 - bps)) / 10_000n);
+    const base = w.comparison.rows;
+    const outs = [sold, seller, buyer, 50];
+    const sources = ["sold", "seller", "buyer", "buyer"] as const;
+    const rows = base.map((r, i) => ({ ...r, sold: i === 0, source: sources[i], out: at(outs[i]), verdict: "best" as const }));
+    const top = outs.indexOf(Math.min(...outs));
+    const bestOut = BigInt(rows[top].out!.raw);
+    for (const r of rows) r.diffBps = diffBps(BigInt(r.out!.raw), bestOut);
+    const out = BigInt(rows[0].out!.raw);
+    const sellerBest = BigInt(at(Math.min(sold, seller)).raw);
+    const sellerDiffBps = diffBps(out, sellerBest);
+    const d = rows[0].diffBps!;
+    const judged = Math.min(sellerDiffBps, Math.min(0, d + 10));
+    const tol = w.commitment.toleranceBps;
+    const noiseBand = judged < 0 && judged >= -2;
+    const verdict = judged === 0 || noiseBand ? "best" : judged >= -tol ? "within_tolerance" : "worse";
+    return {
+      ...w.comparison,
+      rows,
+      best: { label: rows[top].label, routeHash: rows[top].routeHash, out: rows[top].out! },
+      promise: { promised: weth(out), measured: rows[0].out!, shortBps: 0, kept: true, noiseBand: false },
+      sold: { verdict, rawVerdict: "best", diffBps: d, sellerDiffBps, judgedDiffBps: judged, freshAllowance: judged !== d, noiseBand, ...said },
+      tca: { ...w.comparison.tca, message: { ...w.comparison.tca.message, routeOut: rows[0].out!.raw, bestOut: bestOut.toString(), bestRouteHash: rows[top].routeHash, diffBps: d } },
+    };
+  }
+  /** The same promise for what the sold row gave, so only the rank is in question. */
+  const forRows = (w: Walked, c: ComparisonCard) => promising(w, 0n, { raw: BigInt(c.rows[0].out!.raw) }).commitment;
+
+  it("counts best, within tolerance and worse from the rows, with the noise band and the fresh-quote allowance", async () => {
+    const w = await walk();
+    for (const [sold, seller, buyer, verdict] of [
+      [0, 5, 5, "buy"],
+      [0, 5, 0, "buy"],
+      [2, 0, 0, "buy"], // within 2 bps noise
+      [3, 0, 0, "partial"],
+      [10, 0, 0, "partial"],
+      [11, 0, 0, "refund"],
+      [12, 12, 0, "buy"], // a fresh quote 12 better: 10 allowed, 2 is noise
+      [16, 16, 0, "partial"],
+      [25, 25, 0, "refund"],
+    ] as const) {
+      const c = ranked(w, sold, seller, buyer);
+      const commitment = forRows(w, c);
+      expect(checkComparison(c, commitment), `${sold}/${seller}/${buyer}`).toEqual({ ok: true, problems: [] });
+      expect(expectedVerdict(c, commitment), `${sold}/${seller}/${buyer}`).toBe(verdict);
+    }
+  });
+
+  it("does not take the answer's word for the rank", async () => {
+    const w = await walk();
+    const honest = ranked(w, 40, 0, 0);
+    const commitment = forRows(w, honest);
+    expect(expectedVerdict(honest, commitment)).toBe("refund");
+    for (const said of [
+      { verdict: "best" },
+      { verdict: "best", judgedDiffBps: 0 },
+      { verdict: "best", judgedDiffBps: 0, sellerDiffBps: 0, noiseBand: true },
+      { verdict: "within_tolerance" },
+      { verdict: "best", judgedDiffBps: undefined },
+    ] as Array<Partial<ComparisonCard["sold"]>>) {
+      const lied = ranked(w, 40, 0, 0, said);
+      expect(expectedVerdict(lied, commitment)).toBe("refund");
+      expect(checkComparison(lied, commitment).problems).toContain("The sold route's rank does not follow from the rows.");
+    }
+  });
+
+  it("closes a comparison that does not say who measured each row, or names another tolerance", async () => {
+    const w = await walk();
+    const c = ranked(w, 40, 0, 0);
+    const commitment = forRows(w, c);
+    const without = (i: number): ComparisonCard => ({ ...c, sold: { ...c.sold, verdict: "best", judgedDiffBps: 0 }, rows: c.rows.map((r, j) => (j === i ? { ...r, source: undefined } : r)) });
+    for (const lied of [without(0), without(1), without(2), { ...c, rows: c.rows.map((r) => ({ ...r, source: undefined })) }]) {
+      expect(checkComparison(lied, commitment).problems).toContain("The sold route's rank cannot be counted from the rows.");
+      expect(expectedVerdict(lied, commitment)).toBe("refund");
+    }
+    // Two sold rows, or the seller's better route passed off as the buyer's.
+    expect(checkComparison({ ...c, rows: c.rows.map((r, i) => (i === 1 ? { ...r, sold: true, source: "sold" as const } : r)) }, commitment).ok).toBe(false);
+    const wide = { ...c, toleranceBps: 500, sold: { ...c.sold, verdict: "within_tolerance" as const } };
+    expect(checkComparison(wide, commitment).problems).toContain("The comparison uses another tolerance than the promise.");
+    expect(expectedVerdict(wide, commitment)).toBe("refund");
+  });
+});
