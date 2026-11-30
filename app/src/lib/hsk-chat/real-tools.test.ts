@@ -6,8 +6,10 @@ import { describe, expect, it } from "vitest";
 import { handleChat } from "./chat-server";
 import { checkComparison, checkOffers, checkUncompared, checkVerdict, KNOWN_ROUTERS, PROMISE_DOMAIN, PROMISE_FIELDS } from "./checks";
 import { chatLimits } from "./guard";
-import { type HskUIMessage } from "./messages";
+import { flowState } from "./flow";
+import { eventsFromMessages, type HskUIMessage } from "./messages";
 import { makeChatModel } from "./model";
+import { refusalText } from "./refusals";
 import { statesFromMessages } from "./state";
 import { toViemTypedData } from "./typed-data";
 import type { ComparisonCard, OffersCard, PaymentCard, RunTool, ToolAnswer, TypedData, Uncompared, VerdictCard } from "./types";
@@ -94,7 +96,7 @@ async function turn(messages: HskUIMessage[], run: RunTool) {
   let reply: HskUIMessage | undefined;
   for await (const m of readUIMessageStream<HskUIMessage>({ stream: new ReadableStream({ start(c) { chunks.forEach((x) => c.enqueue(x)); c.close(); } }) })) reply = m;
   messages.push(reply!);
-  return { reply: reply!, page, model: prompts.join("\n") };
+  return { reply: reply!, page, model: prompts.join("\n"), messages };
 }
 
 /** Pays on the card, as the page does, and reports it. */
@@ -203,17 +205,22 @@ describe("the chat with the real tools", { timeout: 30_000 }, () => {
       expect(answer).toMatchObject({ ok: false, error: "not_enough_candidates" });
       expect(checkUncompared(answer.uncompared, offers)).toEqual({ ok: true, problems: [] });
       expect(answer.message).toMatch(/anyone can return the fee/);
+      expect(flowState(eventsFromMessages(checked.messages))).toMatchObject({ choose: false, next: ["verify_best_execution", "seller_offers"] });
       expect(checked.model).not.toMatch(NAMES);
       expect(checked.model).toContain("anyone can return the fee to the buyer after the escrow's deadline.");
     }
   });
 
   it("agrees with the tools that nothing is signed where no route gave anything", async () => {
-    const { offers, answers } = await sale(() => "reverted");
+    const { offers, answers, checked } = await sale(() => "reverted");
     const cmp = answers[0].card as ComparisonCard;
     expect([cmp.best, cmp.tca]).toEqual([null, null]);
     expect(checkComparison(cmp, offers)).toEqual({ ok: true, problems: [] });
     expect(answers[1]).toMatchObject({ ok: false, error: "no_best_route" });
+    // What the person reads there says what becomes of the fee, and no way on opens but a new purchase.
+    expect(refusalText("verdict", answers[1])).toMatch(/escrow's deadline.*start again with a new request/);
+    expect(checked.model).toContain("escrow's deadline");
+    expect(flowState(eventsFromMessages(checked.messages))).toMatchObject({ choose: false, next: ["verdict", "seller_offers"] });
   });
 
   it("is refused before paying when a quote reverts or gives nothing and too few are left", async () => {

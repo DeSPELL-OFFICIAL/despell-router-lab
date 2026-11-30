@@ -51,9 +51,14 @@ describe("refused steps", () => {
   it("says a paid sale that cannot be compared as the tools say it, whole, and shows the model none of its rows", () => {
     const message = `The promise was kept, but fewer than three routes gave something. ${"w".repeat(150)} Without a verdict, anyone can return the fee to the buyer after the escrow's deadline.`;
     const a = { ok: false, error: "not_enough_candidates", message, uncompared: { rows: [{ vendor: "SECRET" }] } } as unknown as ToolAnswer;
-    for (const tool of ["verify_best_execution", "verdict"]) {
-      expect(refusalText(tool, a)).toBe(message);
-      expect(modelView(a, tool)).toEqual({ ok: false, error: "not_enough_candidates", message });
+    // That sale has no comparison to go on from: the way on is a new request, not the next seller.
+    for (const [tool, error] of [["verify_best_execution", "not_enough_candidates"], ["verdict", "not_enough_candidates"], ["verdict", "no_best_route"]] as const) {
+      const text = refusalText(tool, { ...a, error } as ToolAnswer);
+      expect(text.startsWith(message)).toBe(true);
+      expect(text).toMatch(/anyone can return the fee to the buyer after the escrow's deadline/);
+      expect(text).toMatch(/start again with a new request.*any of them may be picked, the same one too/);
+      expect(text).not.toMatch(/next seller|another seller/);
+      expect(modelView({ ...a, error } as ToolAnswer, tool)).toEqual({ ok: false, error, message: text });
     }
   });
 
