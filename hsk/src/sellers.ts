@@ -11,7 +11,8 @@
 
   Before paying, a seller's offer is its name, the block, the tolerance, the fee, the expiry and the hash of its promise.
   The route, the source and the promised output stay sealed until the fee is paid (state.ts, slot c). The hash is of the
-  promise the seller signs, so nothing in it can be changed after paying.
+  promise the seller signs, so nothing in it can be changed after paying. Every route also carries a random 32-byte
+  tail in its calldata (the routers ignore it), so the hash cannot be guessed by rebuilding a public route.
 
   Everything a buyer can see before paying is the same for the three, so there is nothing to prefer. The agent's rule is
   then the block: the hash of block N, modulo the number of sellers left, in order of name. Nobody can choose the block
@@ -20,6 +21,7 @@
 */
 
 import type { Hex } from "viem";
+import { HONEST_TOLERANCE_BPS } from "./constants.ts";
 import type { Vendor } from "./vendors.ts";
 
 export const SELLER_IDS = ["alder", "birch", "cedar"] as const;
@@ -31,7 +33,7 @@ export const SELLER_NAMES: Readonly<Record<SellerId, string>> = { alder: "Alder"
 export const SELLER_SOURCES: Readonly<Record<SellerId, Vendor>> = { alder: "LI.FI", birch: "OpenOcean", cedar: "Uniswap v3" };
 
 /** The tolerance every seller promises (the same value for the three). */
-export const SELLER_TOLERANCE_BPS = 10;
+export const SELLER_TOLERANCE_BPS = HONEST_TOLERANCE_BPS;
 
 export const SELLERS_OPERATOR = "DeSpell";
 export const SELLERS_BADGE = "Demo sellers run by DeSpell";

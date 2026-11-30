@@ -35,8 +35,12 @@ export const ROUTE_FEE_RAW = 100_000n;
 export const ROUTE_FEE_USD = "0.10";
 export const ROUTE_FEE_DECIMALS = 6;
 
-/** The tolerance a round of measured routes is ranked with (the offers carry their own, sellers.ts). */
+/** The tolerance every demo seller promises (sellers.ts uses it). */
 export const HONEST_TOLERANCE_BPS = 10;
+/** The widest tolerance a promise may carry: what the sellers use. A wider one would let a bad sale pass as within it. */
+export const PROMISE_TOLERANCE_MAX_BPS = HONEST_TOLERANCE_BPS;
+/** How many blocks old (Base: 2 seconds each, so 30 minutes) a promise's block may be when its fee is paid. */
+export const MAX_BLOCK_AGE = 900;
 
 /** Partial verdict: sellerShareBps = 10000 + diffBps * k, clamped to 1..9999. */
 export const PARTIAL_SHARE_K = 200;

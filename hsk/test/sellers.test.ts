@@ -363,3 +363,30 @@ test("HSK_TOOLS: seven tools; next_seller takes only the commitment the page fil
   assert.deepEqual(Object.keys(next.function.parameters.properties), ["commitmentId"]);
   assert.equal(HSK_TOOLS.length, 7);
 });
+
+test("after a refund the person may swap on the best route the check found, once the refund verdict is made", async () => {
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  const { tools } = shop({ pick: 0 });
+  const talk = new Talk(tools);
+  await talk.offer();
+  await talk.pay(wallet);
+  await talk.call("verify_best_execution");
+  // Alder (LI.FI) is 100 bps under the best: a refund, but the verdict has not been made yet.
+  assert.equal((await talk.call("swap_card", { account: wallet.address })).error, "verdict_missing");
+  const refund = (await talk.call("verdict")).card!;
+  assert.equal(refund.verdict, "refund");
+  const swap = (await talk.call("swap_card", { account: wallet.address })).card!;
+  assert.deepEqual([swap.verdict, swap.which], ["refund", "best_found"]);
+  assert.equal(swap.route.vendor, "KyberSwap", "the best other route the buyer measured, not the one that was sold");
+  // A verdict from another comparison does not open it.
+  const other = new Talk(tools);
+  await other.offer();
+  await other.pay(wallet);
+  await other.call("verify_best_execution");
+  other.bag.v = talk.bag.v;
+  assert.equal((await other.call("swap_card", { account: wallet.address })).ok, false);
+
+  // The same holds for a refund that came after another seller's: next_seller and the swap are both open.
+  await talk.call("next_seller");
+  assert.equal(talk.answers.at(-1)!.ok, true);
+});

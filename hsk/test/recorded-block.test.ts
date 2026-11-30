@@ -39,7 +39,7 @@ const BLOCK_HASH = `0x${"0".repeat(63)}1` as const;
 function deps() {
   const replay = replayFetch(recording);
   const rpc = { url: "https://mainnet.base.org", fetch: replay.fetch };
-  return { replay, market: { rpc, vendorOptions: { fetch: replay.fetch }, now: () => createdMs, blockHash: async () => BLOCK_HASH } };
+  return { replay, market: { rpc, vendorOptions: { fetch: replay.fetch }, now: () => createdMs, blockHash: async () => BLOCK_HASH, hidingTail: () => "" } };
 }
 
 test("at the recorded block every seller sells the best route of its own source and promises exactly what it gave", async () => {

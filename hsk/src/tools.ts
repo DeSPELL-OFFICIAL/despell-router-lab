@@ -22,6 +22,7 @@ import {
   BASE_WETH,
   chainName,
   FRESH_QUOTE_BAND_BPS,
+  MAX_BLOCK_AGE,
   HSK_CHAIN_ID,
   MAX_SELL_RAW,
   MIN_SELL_RAW,
@@ -33,6 +34,7 @@ import { readDeployment, recordTx, settleTx, type Deployment, type TxRequest } f
 import { flowKnownFromJson, isFlowId, paymentReady, type FlowKnown, type HspClient, type HspError, type HspFlow, type HspMode } from "./hsp.ts";
 import { promiseFromJson, promiseHash, promiseToJson, promiseTypedDataJson, type RouterPromise, type RouterPromiseJson } from "./promise.ts";
 import { rpcCall, type RpcOptions } from "./rpc.ts";
+import { promiseBlock } from "./simulate.ts";
 import { offerCommitment, sellerRound, type MarketDeps, type SellerFailure, type SellerOffer } from "./seller.ts";
 import type { CommittedRoute } from "./commitment.ts";
 import { pickSeller, SELLER_NAMES, SELLER_SOURCES, SELLER_TOLERANCE_BPS, SELLERS_BADGE, SELLERS_NOTE, SELLERS_OPERATOR, type Choice, type SellerId } from "./sellers.ts";
@@ -111,6 +113,8 @@ type PaymentState = { readonly cid: string; readonly promiseHash: Hex; readonly 
 type VerdictDraftJson = Omit<VerdictDraft, "sellerAmount" | "buyerAmount"> & { readonly sellerAmount: string; readonly buyerAmount: string };
 type VerdictState = {
   readonly cid: string;
+  /** Whether the sold route kept its promise. A verdict signed without it is not used. */
+  readonly promiseKept: boolean;
   readonly promiseHash: Hex;
   readonly flowId: string;
   /** sha256 of the comparison token the verdict was made from. */
@@ -134,6 +138,7 @@ type Loaded = {
 const MESSAGES: Record<string, string> = {
   invalid_arguments: "The tool arguments are not in the expected form.",
   unknown_tool: "There is no such tool.",
+  promise_block_stale: "The promise is about a block that is too old or not there yet. Ask the sellers for new offers.",
   unsupported_pair: "This demo sells one pair only: USDC to WETH on Base (chain 8453).",
   amount_out_of_range: "The amount must be between 1 and 100 USDC.",
   no_vendor_quotes: "No swap vendor answered with a route. Try again in a minute.",
@@ -418,7 +423,8 @@ export function createHskTools(config: HskToolsConfig) {
     are read when present. Every slot must carry this server's signature, be unexpired, and name the same commitment
     (and promise hash); a payment must be from this HSP mode; a verdict must name the payment it was made for.
   */
-  function load(a: Record<string, unknown>, need: readonly StateSlot[]): Loaded | ToolAnswer {
+  /** `staleK`: what to do with a comparison signed before the promised output was checked: refuse it, or look past it. */
+  function load(a: Record<string, unknown>, need: readonly StateSlot[], staleK: "refuse" | "ignore" = "refuse"): Loaded | ToolAnswer {
     if (!signer) return refuse("state_secret_missing");
     if (!isCommitmentId(a.commitmentId)) return refuse("invalid_arguments");
     const bag: StateBag | null = stateBagOf(a.state);
@@ -441,8 +447,12 @@ export function createHskTools(config: HskToolsConfig) {
       const read = signer.read<CheckState>("k", bag.k);
       if (!read.ok) return refuse(read.error, { slot: "k" });
       // A comparison from before the promised output was checked has no `promise`: never judged, compared again.
-      if (!sameCommitment(read.value) || read.value.check?.commitmentId !== cid || !Array.isArray(read.value.check?.rows) || !isPromiseCheck(read.value.check.promise)) return refuse("state_invalid", { slot: "k" });
-      k = { check: read.value.check, digest: read.digest };
+      const stale = !isPromiseCheck(read.value.check?.promise);
+      if (stale && staleK === "refuse") return refuse("state_invalid", { slot: "k" });
+      if (!stale) {
+        if (!sameCommitment(read.value) || read.value.check?.commitmentId !== cid || !Array.isArray(read.value.check?.rows)) return refuse("state_invalid", { slot: "k" });
+        k = { check: read.value.check, digest: read.digest };
+      }
     }
     let p: Loaded["p"] = null;
     if (bag.p) {
@@ -463,7 +473,9 @@ export function createHskTools(config: HskToolsConfig) {
       } catch {
         digestOk = false;
       }
-      if (!sameCommitment(value) || !digestOk || (p && value.flowId !== p.known.flowId)) return refuse("state_invalid", { slot: "v" });
+      // A verdict signed before the promise was checked carries no marker; and one that says it was not kept is a refund.
+      const keptOk = typeof value.promiseKept === "boolean" && (value.promiseKept || value.draft?.kind === "refund");
+      if (!sameCommitment(value) || !digestOk || !keptOk || (p && value.flowId !== p.known.flowId)) return refuse("state_invalid", { slot: "v" });
       v = value;
     }
     const cExp = signer.read<{ exp: number }>("c", bag.c, cid);
@@ -698,6 +710,18 @@ export function createHskTools(config: HskToolsConfig) {
     holds one). Without one it opens an order. A caller who calls again without the payment state opens another
     order: no money moves (that order is never paid), and every later step uses the payment state the caller holds.
   */
+  /** A promise is paid for only while its block is recent: at most MAX_BLOCK_AGE behind the head, and not ahead of it. */
+  async function promiseBlockStale(blockNumber: bigint): Promise<ToolAnswer | null> {
+    let head: bigint | null;
+    try {
+      head = await (market.block ?? (() => promiseBlock(config.baseRpc)))();
+    } catch {
+      head = null;
+    }
+    if (head === null) return refuse("block_unavailable");
+    return blockNumber > head || head - blockNumber > BigInt(MAX_BLOCK_AGE) ? refuse("promise_block_stale") : null;
+  }
+
   async function hspPay(a: Record<string, unknown>): Promise<ToolAnswer> {
     const loaded = load(a, ["c"]);
     if (isAnswer(loaded)) return loaded;
@@ -706,6 +730,8 @@ export function createHskTools(config: HskToolsConfig) {
       return existing.ok ? payCard(loaded, existing.value.flow, existing.value.known) : hspRefuse(existing);
     }
     if (nowSec() > Number(loaded.promise.expiresAt)) return refuse("commitment_expired");
+    const stale = await promiseBlockStale(loaded.promise.blockNumber);
+    if (stale) return stale;
     // The commitment's signature shows this server's seller made it, so the relay may sign it as the router's promise.
     const opened = await config.hsp.createOrder({ promise: loaded.promise, priceUsd: ROUTE_FEE_USD, flowSeed: signer!.derive(`flow:${loaded.commitment.promiseHash}`) });
     if (!opened.ok) return hspRefuse(opened);
@@ -724,7 +750,8 @@ export function createHskTools(config: HskToolsConfig) {
   }
 
   async function verifyBestExecution(a: Record<string, unknown>): Promise<ToolAnswer> {
-    const loaded = load(a, ["c", "p"]);
+    // Old comparisons are ignored here, not refused: a fresh one is measured.
+    const loaded = load(a, ["c", "p"], "ignore");
     if (isAnswer(loaded)) return loaded;
     const unpaid = await paymentConfirmed(loaded);
     if (unpaid) return unpaid;
@@ -830,6 +857,7 @@ export function createHskTools(config: HskToolsConfig) {
         promiseHash: loaded.commitment.promiseHash,
         flowId: flow.flowId,
         kDigest,
+        promiseKept: check.promise.kept,
         draft: { ...draft, sellerAmount: draft.sellerAmount.toString(), buyerAmount: draft.buyerAmount.toString() },
         message,
         digest: verdictDigest(message),
@@ -941,7 +969,10 @@ export function createHskTools(config: HskToolsConfig) {
       kDigest = ran.digest;
       state.k = ran.token;
     }
-    const kind = loaded.v && loaded.v.kDigest === kDigest ? loaded.v.draft.kind : verdictDraft(soldJudgement(check), BigInt(loaded.commitment.feeRaw)).kind;
+    const matched = loaded.v && loaded.v.kDigest === kDigest ? loaded.v : null;
+    const kind = matched ? matched.draft.kind : verdictDraft(soldJudgement(check), BigInt(loaded.commitment.feeRaw)).kind;
+    // A refund's swap follows the verdict, not the other way round: it is open once the verdict is made from this comparison.
+    if (kind === "refund" && (!matched || matched.draft.kind !== "refund")) return refuse("verdict_missing");
     const built = await buildSwapCard({ check, verdict: kind, account: getAddress(a.account), sellAmount: loaded.promise.sellAmount }, market);
     if (!built.ok) return refuse(built.error);
     const { mode, badges } = await modeAndBadges();

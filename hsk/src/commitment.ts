@@ -8,7 +8,7 @@
 */
 
 import { getAddress, isAddressEqual, type Address, type Hex } from "viem";
-import { BASE_CHAIN_ID, BASE_USDC, BASE_WETH, MAX_SELL_RAW, MAX_TTL_SECONDS, MIN_SELL_RAW, ROUTE_FEE_RAW, SIM_TAKER } from "./constants.ts";
+import { BASE_CHAIN_ID, BASE_USDC, BASE_WETH, MAX_SELL_RAW, MAX_TTL_SECONDS, MIN_SELL_RAW, PROMISE_TOLERANCE_MAX_BPS, ROUTE_FEE_RAW, SIM_TAKER } from "./constants.ts";
 import { promiseFromJson, promiseHash, promiseToJson, type RouterPromise, type RouterPromiseJson } from "./promise.ts";
 import { routeHash } from "./tca.ts";
 import { isSellerId, type SellerId } from "./sellers.ts";
@@ -86,6 +86,8 @@ export function readCommitment(value: unknown, context: CommitmentContext): { co
   if (promise.chainId !== BigInt(BASE_CHAIN_ID)) return null;
   if (!isAddressEqual(promise.sellToken, BASE_USDC.address) || !isAddressEqual(promise.buyToken, BASE_WETH.address)) return null;
   if (promise.sellAmount < MIN_SELL_RAW || promise.sellAmount > MAX_SELL_RAW) return null;
+  // A tolerance wider than the sellers' own would let a bad sale pass as within it; promising nothing promises nothing.
+  if (promise.toleranceBps > PROMISE_TOLERANCE_MAX_BPS || promise.promisedOut <= 0n) return null;
   if (!isAddressEqual(promise.seller, context.routerAddress)) return null;
   const created = BigInt(c.createdAt as number);
   if (promise.expiresAt <= created || promise.expiresAt - created > BigInt(MAX_TTL_SECONDS)) return null;

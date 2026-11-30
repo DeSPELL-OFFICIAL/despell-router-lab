@@ -27,7 +27,7 @@ const BLOCK_HASH = `0x${"0".repeat(63)}2` as const;
 /** An honest sale on the recorded block, with the promised output changed by `change`. */
 async function honestSale(change: (promisedOut: bigint) => bigint) {
   const replay = replayFetch(recording);
-  const market = { rpc: { url: "https://mainnet.base.org", fetch: replay.fetch }, vendorOptions: { fetch: replay.fetch }, now: () => recording.commitment.createdAt * 1000, blockHash: async () => BLOCK_HASH };
+  const market = { rpc: { url: "https://mainnet.base.org", fetch: replay.fetch }, vendorOptions: { fetch: replay.fetch }, now: () => recording.commitment.createdAt * 1000, blockHash: async () => BLOCK_HASH, hidingTail: () => "" };
   const asked = await sellerRound({ sellAmount: 5_000_000n, routerAddress: ZERO, ttlSeconds: 600 }, market);
   assert.ok(asked.ok);
   const cedar = offerCommitment(asked.round.offers.find((o) => o.sellerId === "cedar")!, asked.round);

@@ -28,6 +28,9 @@ export async function readBlockHash(rpc: RpcOptions, block: bigint): Promise<Hex
   }
 }
 
+/** How many random bytes are appended to a seller's calldata. */
+export const HIDING_TAIL_BYTES = 32;
+
 /** Fewer measured routes than this is not a comparison. */
 export const MIN_MEASURED_ROUTES = 3;
 
@@ -39,6 +42,8 @@ export type MarketDeps = {
   readonly measure?: (leg: RouteLeg, route: RouteCandidate, block: bigint | "latest") => Promise<Measurement>;
   readonly balance?: (block: bigint) => Promise<Awaited<ReturnType<typeof readBalance>>>;
   readonly block?: () => Promise<bigint | null>;
+  /** The tail appended to a seller's calldata, hex without 0x (a recording is replayed without one). */
+  readonly hidingTail?: () => string;
   /** The hash of block N (picks the seller). */
   readonly blockHash?: (block: bigint) => Promise<Hex | null>;
   /** Unix milliseconds. */
@@ -106,7 +111,7 @@ export async function sellerRound(
   const leg: QuoteLeg = { chainId: BASE_CHAIN_ID, sellToken: BASE_USDC.address, buyToken: BASE_WETH.address, sellAmount: input.sellAmount, taker: SIM_TAKER };
   const vendors = SELLER_VENDORS.filter((v) => asked.some((id) => SELLER_SOURCES[id] === v));
   const quoted = vendors.length > 0 ? await (deps.quote ?? ((l, prefix, only) => quoteVendors(l, prefix, deps.vendorOptions, only as (typeof QUOTE_VENDORS)[number][])))(leg, "seller", vendors) : { candidates: [], failures: [] };
-  const routes: { readonly sellerId: SellerId; readonly route: RouteCandidate }[] = asked.flatMap((sellerId) => {
+  const built: { readonly sellerId: SellerId; readonly route: RouteCandidate }[] = asked.flatMap((sellerId) => {
     const source = SELLER_SOURCES[sellerId];
     if (source === "Uniswap v3") {
       return [
@@ -126,6 +131,12 @@ export async function sellerRound(
   const balance = await (deps.balance ?? ((b) => readBalance(deps.rpc, BASE_USDC.address, SIM_TAKER, b)))(block);
   if (!balance.ok) return { ok: false, error: balance.blockUnavailable ? "block_unavailable" : "simulation_unavailable", vendorFailures: quoted.failures };
   if (balance.balance < input.sellAmount) return { ok: false, error: "insufficient_balance", vendorFailures: quoted.failures };
+
+  // A random 32-byte tail on each route's calldata, which routers ignore (measured on Base for every source): the
+  // promise's hash can then not be guessed by rebuilding a public route. It is part of the committed calldata and of
+  // the routeHash, so the buyer runs exactly what was promised, tail included.
+  const tail = deps.hidingTail ?? (() => randomBytes(HIDING_TAIL_BYTES).toString("hex"));
+  const routes = built.map(({ sellerId, route }) => ({ sellerId, route: { ...route, data: `${route.data}${tail()}` as Hex } }));
 
   const simLeg: RouteLeg = { from: SIM_TAKER, sellToken: BASE_USDC.address, buyToken: BASE_WETH.address, sellAmount: input.sellAmount };
   const measurements = await Promise.all(routes.map(({ route }) => (deps.measure ?? ((l, r, b) => measureRoute(deps.rpc, l, r, b)))(simLeg, route, block)));
