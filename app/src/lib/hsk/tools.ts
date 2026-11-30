@@ -1,5 +1,7 @@
+import { randomBytes } from "node:crypto";
 import {
   createHskTools,
+  createStateSigner,
   createRelayHspClient,
   createSimulatedHspClient,
   DEFAULT_BASE_RPC_URL,
@@ -10,6 +12,7 @@ import {
   ttlSeconds,
   type HskTools,
   type HspClient,
+  type StateSigner,
   type ToolAnswer,
 } from "@despell-lab/hsk";
 import { getAddress, isAddress, type Address } from "viem";
@@ -26,6 +29,10 @@ import { getAddress, isAddress, type Address } from "viem";
     HSK_ROUTER_ADDRESS                 shown as the router in simulated mode (public address)
     HSK_COMMITMENT_TTL_SECONDS
     LIFI_API_KEY                       optional, raises LI.FI's keyless limit
+    HSK_STATE_SECRET                   signs the state the tools hand back (32+ characters; several comma
+                                       separated to rotate: the first signs, all verify). It moves no money.
+                                       On Vercel without it the tools refuse (state_secret_missing); on a
+                                       local machine a random secret per process is used instead.
 
   Relay mode fails closed: without a deployed settlement escrow (its TOKEN()
   read from the chain) every HSP call is refused rather than simulated. A
@@ -82,11 +89,28 @@ function lazyRelayHsp(config: { url: string; secret: string; escrow: Address | n
     mode: "live",
     routerAddress: async () => (await get()).routerAddress(),
     createOrder: async (input) => (await get()).createOrder(input),
-    prepare: async (flowId, payer) => (await get()).prepare(flowId, payer),
-    finalize: async (flowId, signature, confirmed) => (await get()).finalize(flowId, signature, confirmed),
-    submit: async (flowId, confirmed) => (await get()).submit(flowId, confirmed),
-    status: async (flowId, refresh) => (await get()).status(flowId, refresh),
+    prepare: async (known, payer) => (await get()).prepare(known, payer),
+    finalize: async (known, signature, confirmed) => (await get()).finalize(known, signature, confirmed),
+    submit: async (known, confirmed) => (await get()).submit(known, confirmed),
+    status: async (known, refresh) => (await get()).status(known, refresh),
   };
+}
+
+/**
+  The state signer. Every instance of a deployment must use the same secret, so state signed by one is read by the
+  next: on Vercel it must come from the environment, and without it the tools refuse. Off Vercel (a local machine,
+  one process) a random secret is fine.
+*/
+export function stateSigner(env: Env = process.env): StateSigner | null {
+  const secrets = (env.HSK_STATE_SECRET ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (secrets.length > 0) {
+    try {
+      return createStateSigner(secrets);
+    } catch {
+      return null;
+    }
+  }
+  return env.VERCEL ? null : createStateSigner([randomBytes(32).toString("hex")]);
 }
 
 export function buildHskTools(env: Env = process.env): HskTools {
@@ -114,13 +138,14 @@ export function buildHskTools(env: Env = process.env): HskTools {
     settlement: { chainId: settlementChainId, rpc: settlementRpc, escrow: settlementEscrow },
     record177: { rpc: { url: url(env.HSK_177_RPC_URL, DEFAULT_HSK_RPC_URL) }, escrow: address(env.HSK_177_ESCROW) },
     ttlSeconds: ttlSeconds(env.HSK_COMMITMENT_TTL_SECONDS),
+    state: stateSigner(env),
     market: { vendorOptions: { lifiApiKey: env.LIFI_API_KEY?.trim() || undefined } },
   });
 }
 
 let tools: HskTools | null = null;
 
-/** One tool runner per server process (its memory holds commitments and simulated payments). */
+/** One tool runner per server process. It holds no flow state: that travels in the signed `state` of each call. */
 export function hskTools(): HskTools {
   tools ??= buildHskTools();
   return tools;

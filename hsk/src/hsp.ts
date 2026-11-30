@@ -16,8 +16,15 @@
               amount (at most the fee plus 1%), a window of at most 30 minutes.
 
   Simulated mode, used until HSP QA allows the relay's IP, runs the same steps
-  in memory. Its signature request is a `SimulatedHspPayment` message under a
-  domain with no chain and no contract, so it authorizes nothing anywhere.
+  with no outside calls. Its signature request is a `SimulatedHspPayment`
+  message under a domain with no chain and no contract, so it authorizes
+  nothing anywhere.
+
+  Neither client keeps anything between calls. What the server checked when it
+  opened and prepared a payment (`FlowKnown`) goes back to the caller inside
+  the signed payment state (state.ts, slot p) and comes back with the next
+  call; live payments are then asked about on the relay, whose ledger is the
+  source of truth.
 */
 
 import { getAddress, isAddress, isAddressEqual, isHex, keccak256, recoverTypedDataAddress, size, stringToBytes, type Address, type Hex } from "viem";
@@ -71,14 +78,84 @@ export type HspPrepared = HspConfirmed & {
 export type HspError = { readonly ok: false; readonly error: string; readonly message: string; readonly hspMessage?: Untrusted };
 export type HspResult<T> = { readonly ok: true; readonly value: T } | HspError;
 
+export const SIM_STAGES = ["created", "prepared", "finalized", "submitted"] as const;
+export type SimStage = (typeof SIM_STAGES)[number];
+
+/**
+  What the server checked about one payment, carried in the signed payment state between calls: the order (flow
+  id, escrow order id, promise, price cap in the token's decimals, where it pays), and once prepared the payer and
+  amount. Simulated payments also carry the step they reached.
+*/
+export type FlowKnown = {
+  readonly flowId: string;
+  readonly orderId: Hex;
+  readonly promiseHash: Hex;
+  readonly priceUsd: string;
+  /** The fee in the settlement token's base units (decimal string): the payment cap. */
+  readonly priceRaw: string;
+  readonly decimals: number;
+  readonly payTo: Address;
+  readonly chainId: number;
+  readonly network: string;
+  readonly token: Address;
+  readonly routerAddress: Address;
+  readonly promiseSignature: Hex | null;
+  readonly payer: Address | null;
+  readonly amountRaw: string | null;
+  readonly simStage: SimStage | null;
+};
+
+/** Reads FlowKnown back from JSON (a payment state's payload), or null. Never throws. */
+export function flowKnownFromJson(value: unknown): FlowKnown | null {
+  const k = record(value);
+  if (!k || !isFlowId(k.flowId)) return null;
+  const orderId = hex32(k.orderId);
+  const promise = hex32(k.promiseHash);
+  const payTo = addr(k.payTo);
+  const token = addr(k.token);
+  const router = addr(k.routerAddress);
+  if (!orderId || !promise || !payTo || !token || !router) return null;
+  if (typeof k.priceUsd !== "string" || !/^\d{1,6}\.\d{2}$/u.test(k.priceUsd) || !digits(k.priceRaw)) return null;
+  if (!Number.isInteger(k.decimals) || (k.decimals as number) < 2 || (k.decimals as number) > 36) return null;
+  if (!Number.isSafeInteger(k.chainId) || typeof k.network !== "string" || k.network.length > 40) return null;
+  const signature = k.promiseSignature === null ? null : typeof k.promiseSignature === "string" && isHex(k.promiseSignature) ? (k.promiseSignature as Hex) : undefined;
+  if (signature === undefined) return null;
+  const payer = k.payer === null ? null : addr(k.payer);
+  if (payer === null && k.payer !== null) return null;
+  const amountRaw = k.amountRaw === null ? null : digits(k.amountRaw);
+  if (amountRaw === null && k.amountRaw !== null) return null;
+  const simStage = k.simStage === null ? null : (SIM_STAGES as readonly unknown[]).includes(k.simStage) ? (k.simStage as SimStage) : undefined;
+  if (simStage === undefined) return null;
+  return {
+    flowId: k.flowId,
+    orderId,
+    promiseHash: promise,
+    priceUsd: k.priceUsd,
+    priceRaw: k.priceRaw as string,
+    decimals: k.decimals as number,
+    payTo,
+    chainId: k.chainId as number,
+    network: k.network,
+    token,
+    routerAddress: router,
+    promiseSignature: signature,
+    payer,
+    amountRaw,
+    simStage,
+  };
+}
+
+export type HspOpened = { readonly flow: HspFlow; readonly known: FlowKnown };
+
 export interface HspClient {
   readonly mode: HspMode;
   routerAddress(): Promise<HspResult<Address>>;
-  createOrder(input: { readonly promise: RouterPromise; readonly priceUsd: string }): Promise<HspResult<HspFlow>>;
-  prepare(flowId: string, payer: Address): Promise<HspResult<HspPrepared>>;
-  finalize(flowId: string, signature: Hex, confirmed: HspConfirmed): Promise<HspResult<HspConfirmed>>;
-  submit(flowId: string, confirmed: HspConfirmed): Promise<HspResult<HspFlow>>;
-  status(flowId: string, refresh: boolean): Promise<HspResult<HspFlow>>;
+  /** `flowSeed`: simulated payments only, a server-derived value that makes the simulated flow id deterministic. */
+  createOrder(input: { readonly promise: RouterPromise; readonly priceUsd: string; readonly flowSeed?: string }): Promise<HspResult<HspOpened>>;
+  prepare(known: FlowKnown, payer: Address): Promise<HspResult<{ readonly prepared: HspPrepared; readonly known: FlowKnown }>>;
+  finalize(known: FlowKnown, signature: Hex, confirmed: HspConfirmed): Promise<HspResult<{ readonly confirm: HspConfirmed; readonly known: FlowKnown }>>;
+  submit(known: FlowKnown, confirmed: HspConfirmed): Promise<HspResult<HspOpened>>;
+  status(known: FlowKnown, refresh: boolean): Promise<HspResult<HspOpened>>;
 }
 
 /** The escrow order id for a relay flow: keccak256("despell-hsp-flow:" + flowId), the relay's rule. */
@@ -252,8 +329,6 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
   if (!Number.isInteger(config.decimals) || config.decimals < 2 || config.decimals > 36) throw new Error("token decimals must be read from the chain");
   const base = config.url.replace(/\/+$/u, "");
   const nowSec = config.nowSec ?? (() => Math.floor(Date.now() / 1000));
-  /** Flows this client opened, with what it checked at open time. A flow it did not open is refused. */
-  const opened = new Map<string, { orderId: Hex; promiseHash: Hex; priceRaw: bigint; decimals: number; payer: Address | null; amountRaw: string | null }>();
   let router: Address | null = null;
 
   async function call(method: "GET" | "POST", path: string, body?: unknown): Promise<RelayReply | HspError> {
@@ -301,7 +376,20 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
     return fail(code, known[code] ?? "The HSP relay refused the request.", text);
   }
 
-  function readFlow(raw: unknown, known: { orderId: Hex; promiseHash: Hex; payer: Address | null; amountRaw: string | null }): HspFlow | null {
+  /** The carried payment must be one of this relay's, paying our escrow on our chain in our token. */
+  function knownIsOurs(known: FlowKnown): boolean {
+    return (
+      known.simStage === null &&
+      isAddressEqual(known.payTo, config.escrow) &&
+      known.chainId === config.chainId &&
+      isAddressEqual(known.token, config.token) &&
+      known.decimals === config.decimals &&
+      known.orderId === orderIdForFlow(known.flowId)
+    );
+  }
+
+  /** Reads the relay's flow, checked against what was carried. Returns the view and what is now known (payer, amount). */
+  function readFlow(raw: unknown, known: FlowKnown): HspOpened | null {
     const f = record(raw);
     if (!f || !isFlowId(f.flow_id)) return null;
     const orderId = hex32(f.order_id);
@@ -329,7 +417,8 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       isAddressEqual(addr(reg.buyer)!, payer) &&
       reg.amount === amountRaw;
     const statusReason = record(payment?.status_reason);
-    return {
+    if (f.flow_id !== known.flowId) return null;
+    const flow: HspFlow = {
       flowId: f.flow_id,
       orderId,
       stage: short(f.stage, 40) ?? "unknown",
@@ -356,6 +445,7 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       pendingLabel: short(f.pending_label, 40),
       pollingStopped: f.polling_stopped === true,
     };
+    return { flow, known: { ...known, payer, amountRaw } };
   }
 
   async function routerAddress(): Promise<HspResult<Address>> {
@@ -394,17 +484,32 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       if (flow.decimals !== config.decimals) return fail("relay_bad_response", "The relay names different token decimals than the chain.");
       const priceRaw = priceToRaw(priceUsd, config.decimals);
       if (priceRaw === null) return fail("relay_bad_response", "The order price is not a fee this server can check.");
-      const known = { orderId, promiseHash: ours, priceRaw, decimals: config.decimals, payer: null, amountRaw: null };
+      const signature = typeof flow.promise_signature === "string" ? (flow.promise_signature as Hex) : null;
+      const known: FlowKnown = {
+        flowId: flow.flow_id,
+        orderId,
+        promiseHash: ours,
+        priceUsd,
+        priceRaw: priceRaw.toString(),
+        decimals: config.decimals,
+        payTo: config.escrow,
+        chainId: config.chainId,
+        network: short(flow.network, 40) ?? "",
+        token: config.token,
+        routerAddress: who.value,
+        promiseSignature: signature,
+        payer: null,
+        amountRaw: null,
+        simStage: null,
+      };
       const view = readFlow(flow, known);
       if (!view) return fail("relay_wrong_escrow", "The relay's order pays a different escrow, chain or token than this app expects.");
-      opened.set(view.flowId, known);
       return { ok: true, value: view };
     },
 
-    async prepare(flowId, payer) {
-      const known = opened.get(flowId);
-      if (!known) return fail("unknown_flow", "This server did not open that payment.");
-      const reply = await call("POST", `/v1/orders/${encodeURIComponent(flowId)}/prepare`, { payer });
+    async prepare(known, payer) {
+      if (!knownIsOurs(known)) return fail("unknown_flow", "This payment is not one of this relay's.");
+      const reply = await call("POST", `/v1/orders/${encodeURIComponent(known.flowId)}/prepare`, { payer });
       if ("ok" in reply) return reply;
       if (reply.status !== 200) return relayError(reply);
       const b = reply.body;
@@ -414,34 +519,37 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       if (!payTo || !total || !confirmPayer || !isAddressEqual(payTo, config.escrow) || !isAddressEqual(confirmPayer, payer)) {
         return fail("relay_bad_response", "The relay's payment request does not match this order.");
       }
-      if (BigInt(total) > known.priceRaw + (known.priceRaw * PRICE_SLACK_BPS) / 10_000n || BigInt(total) === 0n) {
+      const cap = BigInt(known.priceRaw);
+      if (BigInt(total) > cap + (cap * PRICE_SLACK_BPS) / 10_000n || BigInt(total) === 0n) {
         return fail("payment_wrong_amount", "The payment amount is not the route fee.");
       }
       const problem = checkPaymentTypedData(b.eip712, { chainId: config.chainId, token: config.token, payer, escrow: config.escrow, value: total, nowSec: nowSec() });
       if (problem) return fail(problem, "The payment authorization is not exactly this order's transfer; nothing to sign.");
-      opened.set(flowId, { ...known, payer, amountRaw: total });
       const typed = record(b.eip712)!;
       return {
         ok: true,
         value: {
-          payTo,
-          payer,
-          amountRaw: total,
-          decimals: known.decimals,
-          quoteExpiresAt: short(b.quote_expires_at, 40),
-          balanceSufficient: typeof b.balance_sufficient === "boolean" ? b.balance_sufficient : null,
-          typedData: { domain: typed.domain, types: typed.types, primaryType: typed.primaryType, message: typed.message },
+          prepared: {
+            payTo,
+            payer,
+            amountRaw: total,
+            decimals: known.decimals,
+            quoteExpiresAt: short(b.quote_expires_at, 40),
+            balanceSufficient: typeof b.balance_sufficient === "boolean" ? b.balance_sufficient : null,
+            typedData: { domain: typed.domain, types: typed.types, primaryType: typed.primaryType, message: typed.message },
+          },
+          known: { ...known, payer, amountRaw: total },
         },
       };
     },
 
-    async finalize(flowId, signature, confirmed) {
-      const known = opened.get(flowId);
-      if (!known || !known.payer || !known.amountRaw) return fail("wrong_stage", "Prepare the payment first.");
+    async finalize(known, signature, confirmed) {
+      if (!knownIsOurs(known)) return fail("unknown_flow", "This payment is not one of this relay's.");
+      if (!known.payer || !known.amountRaw) return fail("wrong_stage", "Prepare the payment first.");
       if (!isAddressEqual(confirmed.payer, known.payer) || confirmed.amountRaw !== known.amountRaw || !isAddressEqual(confirmed.payTo, config.escrow)) {
         return fail("confirmation_mismatch", "The confirmed values differ from the prepared payment.");
       }
-      const reply = await call("POST", `/v1/orders/${encodeURIComponent(flowId)}/finalize`, {
+      const reply = await call("POST", `/v1/orders/${encodeURIComponent(known.flowId)}/finalize`, {
         signature,
         confirmed: { pay_to: confirmed.payTo, payer: confirmed.payer, token_total_raw: confirmed.amountRaw },
       });
@@ -454,16 +562,16 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       if (!payTo || !payer || total !== known.amountRaw || !isAddressEqual(payTo, config.escrow) || !isAddressEqual(payer, known.payer)) {
         return fail("relay_bad_response", "The relay's confirmation does not match the prepared payment.");
       }
-      return { ok: true, value: { payTo, payer, amountRaw: total } };
+      return { ok: true, value: { confirm: { payTo, payer, amountRaw: total }, known } };
     },
 
-    async submit(flowId, confirmed) {
-      const known = opened.get(flowId);
-      if (!known || !known.payer || !known.amountRaw) return fail("wrong_stage", "Prepare the payment first.");
+    async submit(known, confirmed) {
+      if (!knownIsOurs(known)) return fail("unknown_flow", "This payment is not one of this relay's.");
+      if (!known.payer || !known.amountRaw) return fail("wrong_stage", "Prepare the payment first.");
       if (!isAddressEqual(confirmed.payer, known.payer) || confirmed.amountRaw !== known.amountRaw || !isAddressEqual(confirmed.payTo, config.escrow)) {
         return fail("confirmation_mismatch", "The confirmed values differ from the prepared payment.");
       }
-      const reply = await call("POST", `/v1/orders/${encodeURIComponent(flowId)}/submit`, {
+      const reply = await call("POST", `/v1/orders/${encodeURIComponent(known.flowId)}/submit`, {
         confirmed: { pay_to: confirmed.payTo, payer: confirmed.payer, token_total_raw: confirmed.amountRaw },
       });
       if ("ok" in reply) return reply;
@@ -472,10 +580,9 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       return view ? { ok: true, value: view } : fail("relay_bad_response", "The relay's payment state does not match this order.");
     },
 
-    async status(flowId, refresh) {
-      const known = opened.get(flowId);
-      if (!known) return fail("unknown_flow", "This server did not open that payment.");
-      const reply = await call("GET", `/v1/orders/${encodeURIComponent(flowId)}${refresh ? "?refresh=1" : ""}`);
+    async status(known, refresh) {
+      if (!knownIsOurs(known)) return fail("unknown_flow", "This payment is not one of this relay's.");
+      const reply = await call("GET", `/v1/orders/${encodeURIComponent(known.flowId)}${refresh ? "?refresh=1" : ""}`);
       if ("ok" in reply) return reply;
       if (reply.status !== 200) return relayError(reply);
       const view = readFlow(reply.body.flow, known);
@@ -504,31 +611,47 @@ export const SIMULATED_SETTLEMENT = { chainId: 11155111, network: "sepolia", tok
 
 const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
 
-export function createSimulatedHspClient(options: { routerAddress?: Address; payTo?: Address; nowSec?: () => number; ttlSec?: number } = {}): HspClient {
+export function createSimulatedHspClient(options: { routerAddress?: Address; payTo?: Address; nowSec?: () => number } = {}): HspClient {
   const nowSec = options.nowSec ?? (() => Math.floor(Date.now() / 1000));
   const router = options.routerAddress ?? ZERO_ADDRESS;
   const payTo = options.payTo ?? ZERO_ADDRESS;
-  const ttl = options.ttlSec ?? 3600;
-  type Sim = { flow: HspFlow; createdAt: number; priceRaw: bigint; prepared: { payer: Address; amountRaw: string; typedData: ReturnType<typeof simTyped> } | null; finalized: boolean };
-  const flows = new Map<string, Sim>();
 
-  function simTyped(flow: HspFlow, payer: Address, amountRaw: string) {
+  function typedFor(known: FlowKnown, payer: Address) {
     return {
       domain: SIMULATED_DOMAIN,
       types: { EIP712Domain: [{ name: "name", type: "string" }, { name: "version", type: "string" }], ...SIMULATED_TYPES },
       primaryType: "SimulatedHspPayment" as const,
-      message: { flowId: flow.flowId, orderId: flow.orderId, payer, payTo: flow.payTo, amount: amountRaw, note: SIMULATED_NOTE },
+      message: { flowId: known.flowId, orderId: known.orderId, payer, payTo: known.payTo, amount: known.priceRaw, note: SIMULATED_NOTE },
     };
   }
 
-  function get(flowId: string): Sim | null {
-    const sim = flows.get(flowId);
-    if (!sim) return null;
-    if (nowSec() - sim.createdAt > ttl) {
-      flows.delete(flowId);
-      return null;
-    }
-    return sim;
+  /** The payment as a card shows it, from the carried state alone. */
+  function view(known: FlowKnown): HspFlow {
+    const submitted = known.simStage === "submitted";
+    return {
+      flowId: known.flowId,
+      orderId: known.orderId,
+      stage: known.simStage ?? "created",
+      payTo: known.payTo,
+      chainId: known.chainId,
+      network: known.network,
+      token: known.token,
+      decimals: known.decimals,
+      priceUsd: known.priceUsd,
+      promiseHash: known.promiseHash,
+      promiseSignature: null,
+      routerAddress: known.routerAddress,
+      payer: known.payer,
+      amountRaw: known.amountRaw,
+      payment: submitted ? { status: "payment-safe", attributionVerified: true, txHash: null, statusReason: null } : null,
+      registered: submitted,
+      pendingLabel: null,
+      pollingStopped: false,
+    };
+  }
+
+  function isSimulated(known: FlowKnown): boolean {
+    return known.simStage !== null && known.orderId === orderIdForFlow(known.flowId);
   }
 
   return {
@@ -536,99 +659,87 @@ export function createSimulatedHspClient(options: { routerAddress?: Address; pay
     async routerAddress() {
       return { ok: true, value: router };
     },
-    async createOrder({ promise, priceUsd }) {
+    async createOrder({ promise, priceUsd, flowSeed }) {
       if (!isAddressEqual(promise.seller, router)) return fail("router_mismatch", "The promise names a different router.");
       const priceRaw = priceToRaw(priceUsd, SIMULATED_SETTLEMENT.decimals);
       if (priceRaw === null) return fail("bad_price", "The price must look like 0.10.");
-      for (const [id, sim] of flows) if (nowSec() - sim.createdAt > ttl) flows.delete(id);
-      const flowId = `sim_${randomBytes(12).toString("hex")}`;
-      const flow: HspFlow = {
+      const flowId = `sim_${flowSeed && /^[0-9a-f]{24,}$/u.test(flowSeed) ? flowSeed.slice(0, 24) : randomBytes(12).toString("hex")}`;
+      const known: FlowKnown = {
         flowId,
         orderId: orderIdForFlow(flowId),
-        stage: "created",
+        promiseHash: promiseHash(promise),
+        priceUsd,
+        priceRaw: priceRaw.toString(),
+        decimals: SIMULATED_SETTLEMENT.decimals,
         payTo,
         chainId: SIMULATED_SETTLEMENT.chainId,
         network: SIMULATED_SETTLEMENT.network,
         token: SIMULATED_SETTLEMENT.token,
-        decimals: SIMULATED_SETTLEMENT.decimals,
-        priceUsd,
-        promiseHash: promiseHash(promise),
-        promiseSignature: null,
         routerAddress: router,
+        promiseSignature: null,
         payer: null,
         amountRaw: null,
-        payment: null,
-        registered: false,
-        pendingLabel: null,
-        pollingStopped: false,
+        simStage: "created",
       };
-      flows.set(flowId, { flow, createdAt: nowSec(), priceRaw, prepared: null, finalized: false });
-      return { ok: true, value: flow };
+      return { ok: true, value: { flow: view(known), known } };
     },
-    async prepare(flowId, payer) {
-      const sim = get(flowId);
-      if (!sim) return fail("unknown_flow", "This server does not have that payment.");
-      if (sim.finalized) return fail("already_submitted", "This payment was already submitted.");
-      if (isAddressEqual(payer, sim.flow.payTo)) return fail("bad_payer", "The payer must not be the escrow.");
-      const amountRaw = sim.priceRaw.toString();
-      const typedData = simTyped(sim.flow, payer, amountRaw);
-      sim.prepared = { payer, amountRaw, typedData };
-      sim.flow = { ...sim.flow, stage: "prepared", payer, amountRaw };
+    async prepare(known, payer) {
+      if (!isSimulated(known)) return fail("unknown_flow", "This is not a simulated payment.");
+      if (known.simStage === "finalized" || known.simStage === "submitted") return fail("already_submitted", "This payment was already submitted.");
+      if (isAddressEqual(payer, known.payTo)) return fail("bad_payer", "The payer must not be the escrow.");
+      const next: FlowKnown = { ...known, payer, amountRaw: known.priceRaw, simStage: "prepared" };
       return {
         ok: true,
         value: {
-          payTo: sim.flow.payTo,
-          payer,
-          amountRaw,
-          decimals: sim.flow.decimals,
-          quoteExpiresAt: new Date((nowSec() + 300) * 1000).toISOString(),
-          balanceSufficient: true,
-          typedData,
+          prepared: {
+            payTo: known.payTo,
+            payer,
+            amountRaw: known.priceRaw,
+            decimals: known.decimals,
+            quoteExpiresAt: new Date((nowSec() + 300) * 1000).toISOString(),
+            balanceSufficient: true,
+            typedData: typedFor(known, payer),
+          },
+          known: next,
         },
       };
     },
-    async finalize(flowId, signature, confirmed) {
-      const sim = get(flowId);
-      if (!sim || !sim.prepared) return fail("wrong_stage", "Prepare the payment first.");
-      const p = sim.prepared;
-      if (!isAddressEqual(confirmed.payer, p.payer) || confirmed.amountRaw !== p.amountRaw || !isAddressEqual(confirmed.payTo, sim.flow.payTo)) {
+    async finalize(known, signature, confirmed) {
+      if (!isSimulated(known)) return fail("unknown_flow", "This is not a simulated payment.");
+      if (!known.payer || !known.amountRaw || known.simStage === "created") return fail("wrong_stage", "Prepare the payment first.");
+      if (!isAddressEqual(confirmed.payer, known.payer) || confirmed.amountRaw !== known.amountRaw || !isAddressEqual(confirmed.payTo, known.payTo)) {
         return fail("confirmation_mismatch", "The confirmed values differ from the prepared payment.");
       }
       if (!isHex(signature, { strict: true }) || size(signature) !== 65) return fail("bad_signature", "The signature must be 65 bytes of hex.");
       let signer: Address;
       try {
+        const typed = typedFor(known, known.payer);
         signer = await recoverTypedDataAddress({
           domain: SIMULATED_DOMAIN,
           types: SIMULATED_TYPES,
           primaryType: "SimulatedHspPayment",
-          message: { ...p.typedData.message, amount: BigInt(p.amountRaw) },
+          message: { ...typed.message, amount: BigInt(known.amountRaw) },
           signature,
         });
       } catch {
         return fail("bad_signature", "The signature could not be checked.");
       }
-      if (!isAddressEqual(signer, p.payer)) return fail("signature_not_from_payer", "The signature is not from the paying wallet.");
-      sim.flow = { ...sim.flow, stage: "finalized" };
-      sim.finalized = true;
-      return { ok: true, value: { payTo: sim.flow.payTo, payer: p.payer, amountRaw: p.amountRaw } };
+      if (!isAddressEqual(signer, known.payer)) return fail("signature_not_from_payer", "The signature is not from the paying wallet.");
+      const next: FlowKnown = known.simStage === "submitted" ? known : { ...known, simStage: "finalized" };
+      return { ok: true, value: { confirm: { payTo: known.payTo, payer: known.payer, amountRaw: known.amountRaw }, known: next } };
     },
-    async submit(flowId, confirmed) {
-      const sim = get(flowId);
-      if (!sim || !sim.prepared || sim.flow.stage !== "finalized") return fail("wrong_stage", "Finalize the payment first.");
-      if (!isAddressEqual(confirmed.payer, sim.prepared.payer) || confirmed.amountRaw !== sim.prepared.amountRaw) {
+    async submit(known, confirmed) {
+      if (!isSimulated(known)) return fail("unknown_flow", "This is not a simulated payment.");
+      if (!known.payer || !known.amountRaw || (known.simStage !== "finalized" && known.simStage !== "submitted")) return fail("wrong_stage", "Finalize the payment first.");
+      if (!isAddressEqual(confirmed.payer, known.payer) || confirmed.amountRaw !== known.amountRaw) {
         return fail("confirmation_mismatch", "The confirmed values differ from the prepared payment.");
       }
-      sim.flow = {
-        ...sim.flow,
-        stage: "submitted",
-        payment: { status: "payment-safe", attributionVerified: true, txHash: null, statusReason: null },
-        registered: true,
-      };
-      return { ok: true, value: sim.flow };
+      const next: FlowKnown = { ...known, simStage: "submitted" };
+      return { ok: true, value: { flow: view(next), known: next } };
     },
-    async status(flowId) {
-      const sim = get(flowId);
-      return sim ? { ok: true, value: sim.flow } : fail("unknown_flow", "This server does not have that payment.");
+    async status(known) {
+      if (!isSimulated(known)) return fail("unknown_flow", "This is not a simulated payment.");
+      return { ok: true, value: { flow: view(known), known } };
     },
   };
 }

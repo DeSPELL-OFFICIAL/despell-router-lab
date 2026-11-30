@@ -14,7 +14,8 @@ export const maxDuration = 60;
 
 const CHAT_TOOLS = new Set(["seller_commitment", "hsp_pay", "verify_best_execution", "verdict", "settle_and_record", "swap_card"]);
 const CARD_ACTIONS = new Set(["hsp_prepare", "hsp_finalize", "hsp_submit", "hsp_status"]);
-const MAX_BODY_CHARS = 64 * 1024;
+// The signed state a call carries (hsk/README.md, "State") is up to about 25 KB.
+const MAX_BODY_CHARS = 128 * 1024;
 // Measuring tools share one counter with the /hsk chat and its cards (lib/hsk/measuring-limit.ts).
 const takeOther = createRateLimit(120, 60_000);
 const takePerAddress = createChatGate();
