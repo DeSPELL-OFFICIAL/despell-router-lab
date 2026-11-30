@@ -8,7 +8,8 @@
 
   To add a line: append { kind, chainId, tx, run? } to `rows` (an hsp_payment
   also takes `flowId`; a settle also takes the `verdict` it should show). Set
-  `settlement` once its escrow is deployed. A "none yet" line disappears by
+  `settlement` once its escrow is deployed (outside Ethereum Sepolia the server
+  also needs HSK_SETTLEMENT_RPC_URL). A "none yet" line disappears by
   itself when a row of its kind is listed.
 */
 import { BASE_CHAIN_ID, BASE_USDC, BASE_WETH, HSK_CHAIN_ID, VENDOR_CONTRACTS, chainName } from "@despell-lab/hsk";
@@ -129,28 +130,27 @@ export function sections(file: ProofFile): Section[] {
       title: "HashKey Chain (177)",
       slots: [
         ...or(of("deploy"), LABEL.deploy, "Not deployed."),
-        ...or(of("record"), LABEL.record, "The contract is live, and no record is listed here yet. The buyer sends it from their own wallet after signing a verdict."),
+        ...or(of("record"), LABEL.record, "No record is listed yet. The buyer sends it from their own wallet after signing a verdict."),
       ],
     },
     {
       id: "hsp",
       title: "HSP payment and settlement",
       slots: [
-        ...or(of("hsp_payment"), LABEL.hsp_payment, HSP_WAIT),
-        ...or(of("escrow"), LABEL.escrow, ESCROW_WAIT),
-        ...or(of("register"), LABEL.register, "Needs an HSP payment and the settlement escrow first."),
+        ...or(of("hsp_payment"), LABEL.hsp_payment, file.settlement ? "No HSP payment is listed yet." : HSP_WAIT),
+        ...or(of("escrow"), LABEL.escrow, file.settlement ? "Its deployment is not listed yet." : ESCROW_WAIT),
+        ...or(of("register"), LABEL.register, file.settlement ? "No registration is listed yet." : "Needs an HSP payment and the settlement escrow first."),
         ...VERDICTS.flatMap(settled),
       ],
     },
     {
       id: "base",
       title: "Base (8453)",
-      // In the order listed, so a run's approval and swap stay together.
-      slots: or(
-        file.rows.filter((r) => r.kind === "approve" || r.kind === "swap").map((row) => ({ label: rowLabel(row), row })),
-        "Swap",
-        "No swap is listed yet.",
-      ),
+      slots: [
+        // In the order listed, so a run's approval and swap stay together.
+        ...file.rows.filter((r) => r.kind === "approve" || r.kind === "swap").map((row) => ({ label: rowLabel(row), row })),
+        ...(of("swap").length ? [] : or([], LABEL.swap, "No swap is listed yet.")),
+      ],
     },
   ];
 }
@@ -187,6 +187,7 @@ export const EVENTS = parseAbi([
   "event Transfer(address indexed from, address indexed to, uint256 value)",
   "event Approval(address indexed owner, address indexed spender, uint256 value)",
   "event Registered(bytes32 indexed orderId, address indexed buyer, address indexed seller, uint256 amount, bytes32 promiseHash, uint64 deadline)",
+  "event Deposited(bytes32 indexed orderId, address indexed buyer, address indexed seller, uint256 amount, bytes32 promiseHash, uint64 deadline)",
   "event Settled(bytes32 indexed orderId, address indexed buyer, address indexed seller, uint8 kind, uint16 sellerShareBps, uint256 sellerAmount, uint256 buyerAmount)",
   "event Recorded(bytes32 indexed orderId, address indexed buyer, uint8 kind, uint16 sellerShareBps, bytes32 promiseHash, uint256 settlementChainId, address escrow, string settlementNetwork, bytes32 settlementTx)",
   "event TcaRecorded(bytes32 indexed orderId, address indexed buyer, uint256 chainId, uint256 blockNumber, bytes32 routeHash, bytes32 bestRouteHash, uint256 routeOut, uint256 bestOut, int32 diffBps, bytes32 tcaHash)",
@@ -261,7 +262,7 @@ export function judge(file: ProofFile, row: ProofRow, receipt: Receipt): Judged 
       if (!receipt.to || !isAddressEqual(receipt.to, BASE_USDC.address)) return no("It is not a call to Base USDC.");
       const a = only(decodeFrom(receipt, BASE_USDC.address), "Approval");
       const vendor = a ? vendorOf(a.spender) : null;
-      if (!a || !isAddressEqual(a.owner, receipt.from) || !vendor) return no("It does not approve one of the routers the demo may use.");
+      if (!a || !isAddressEqual(a.owner, receipt.from) || !vendor || a.value === 0n) return no("It does not approve one of the routers the demo may use.");
       return yes(`${units(a.value, BASE_USDC.decimals)} USDC for ${vendor}`);
     }
     case "swap": {
@@ -277,8 +278,11 @@ export function judge(file: ProofFile, row: ProofRow, receipt: Receipt): Judged 
       const r = only(events, "Recorded");
       const t = only(events, "TcaRecorded");
       const verdict = r ? VERDICTS[r.kind] : undefined;
-      if (!r || !t || !verdict || r.orderId !== t.orderId) return no("It did not write one verdict with its TCA to the contract.");
-      const paid = /^0x0{64}$/u.test(r.settlementTx) ? "no settlement transaction (simulated payment)" : `settled by ${shortHash(r.settlementTx)}`;
+      if (!r || !t || !verdict || r.orderId !== t.orderId || !isAddressEqual(r.buyer, t.buyer)) return no("It did not write one verdict with its TCA to the contract.");
+      if (t.chainId !== BigInt(BASE_CHAIN_ID)) return no("Its comparison was not made on Base.");
+      // The settlement reference is the sender's word: the buyer's signature does not cover it (the contract says so).
+      const ref = /^0x0{64}$/u.test(r.settlementTx) ? "no settlement transaction" : `names settlement ${shortHash(r.settlementTx)}`;
+      const paid = `${ref}, network “${r.settlementNetwork}”`;
       return yes(`${cap(verdict)} · seller keeps ${percent(r.sellerShareBps)} · ${t.diffBps} bps against the best route at Base block ${t.blockNumber} · ${paid}`);
     }
     case "hsp_payment": {
@@ -286,7 +290,8 @@ export function judge(file: ProofFile, row: ProofRow, receipt: Receipt): Judged 
       if (!s) return no("No settlement escrow is named on this page.");
       const paid = -netOut(receipt, s.token.address, s.address);
       if (paid <= 0n) return no("It did not pay the settlement escrow.");
-      return yes(`${units(paid, s.token.decimals)} ${s.token.symbol} into the escrow · flow ${row.flowId}`);
+      if (decodeFrom(receipt, s.address).some((e) => e.eventName === "Deposited")) return no("It is a direct deposit, not an HSP payment.");
+      return yes(`${units(paid, s.token.decimals)} ${s.token.symbol} into the escrow`);
     }
     case "register": {
       const s = file.settlement;

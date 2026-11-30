@@ -48,6 +48,8 @@ describe("the listed transactions", () => {
     expect(judge(proof, swap1, real[swap2.tx]).state).toBe("mismatch");
     expect(judge(proof, swap1, { ...real[swap1.tx], status: "0x0" }).state).toBe("failed");
     expect(judge(proof, swap1, { ...real[swap1.tx], to: A(9) }).state).toBe("mismatch");
+    const revoke = real[approve1.tx].logs.map((l) => ({ ...l, data: H(0) }));
+    expect(judge(proof, approve1, { ...real[approve1.tx], logs: revoke }).state).toBe("mismatch");
     expect(judge(proof, deploy, { ...real[deploy.tx], contractAddress: A(9) }).state).toBe("mismatch");
     expect(judge(proof, { ...deploy, kind: "record" }, real[deploy.tx]).state).toBe("mismatch");
   });
@@ -55,16 +57,18 @@ describe("the listed transactions", () => {
 
 describe("lines that come later", () => {
   const tx = H(0xabc);
-  const recordLogs = (kind: number, settlementTx: Hex, emitter: Address = proof.record.address) => [
-    log(emitter, "TcaRecorded", { orderId: H(1), buyer: A(3), chainId: 8453n, blockNumber: 64225034n, routeHash: H(4), bestRouteHash: H(5), routeOut: 1n, bestOut: 2n, diffBps: -105, tcaHash: H(6) }),
+  const recordLogs = (kind: number, settlementTx: Hex, emitter: Address = proof.record.address, tca: Record<string, unknown> = {}) => [
+    log(emitter, "TcaRecorded", { orderId: H(1), buyer: A(3), chainId: 8453n, blockNumber: 64225034n, routeHash: H(4), bestRouteHash: H(5), routeOut: 1n, bestOut: 2n, diffBps: -105, tcaHash: H(6), ...tca }),
     log(emitter, "Recorded", { orderId: H(1), buyer: A(3), kind, sellerShareBps: 0, promiseHash: H(7), settlementChainId: 11155111n, escrow: A(8), settlementNetwork: "HSP QA simulated", settlementTx }),
   ];
 
   it("a record shows the verdict, the difference and that no settlement happened, from its events", () => {
     const row: ProofRow = { kind: "record", chainId: 177, tx };
     const got = judge(proof, row, receipt(tx, recordLogs(2, H(0))));
-    expect(got).toEqual({ state: "success", what: "Refund · seller keeps 0% · -105 bps against the best route at Base block 64225034 · no settlement transaction (simulated payment)" });
-    expect(judge(proof, row, receipt(tx, recordLogs(2, H(0xbeef)))).what).toContain("settled by 0x");
+    expect(got).toEqual({ state: "success", what: "Refund · seller keeps 0% · -105 bps against the best route at Base block 64225034 · no settlement transaction, network “HSP QA simulated”" });
+    expect(judge(proof, row, receipt(tx, recordLogs(2, H(0xbeef)))).what).toContain("names settlement 0x00000000…beef");
+    expect(judge(proof, row, receipt(tx, recordLogs(2, H(0), proof.record.address, { chainId: 1n }))).state).toBe("mismatch");
+    expect(judge(proof, row, receipt(tx, recordLogs(2, H(0), proof.record.address, { buyer: A(9) }))).state).toBe("mismatch");
     // The same events from another contract are not a record.
     expect(judge(proof, row, receipt(tx, recordLogs(2, H(0), A(9)))).state).toBe("mismatch");
   });
@@ -79,8 +83,10 @@ describe("lines that come later", () => {
 
     const pay: ProofRow = { kind: "hsp_payment", chainId: s.chainId, tx, flowId: "flow_1" };
     const transfer = (to: Address) => receipt(tx, [log(s.token.address, "Transfer", { from: A(3), to, value: 100_000n })]);
-    expect(judge(withSettlement, pay, transfer(s.address))).toEqual({ state: "success", what: "0.1 USDC into the escrow · flow flow_1" });
+    expect(judge(withSettlement, pay, transfer(s.address))).toEqual({ state: "success", what: "0.1 USDC into the escrow" });
     expect(judge(withSettlement, pay, transfer(A(9))).state).toBe("mismatch");
+    const direct = log(s.address, "Deposited", { orderId: H(1), buyer: A(3), seller: A(4), amount: 100_000n, promiseHash: H(7), deadline: 1n });
+    expect(judge(withSettlement, pay, receipt(tx, [...transfer(s.address).logs, direct])).state).toBe("mismatch");
 
     const reg: ProofRow = { kind: "register", chainId: s.chainId, tx };
     const registered = receipt(tx, [log(s.address, "Registered", { orderId: H(1), buyer: A(3), seller: A(4), amount: 100_000n, promiseHash: H(7), deadline: 1n })]);
@@ -102,6 +108,7 @@ describe("lines that come later", () => {
     expect(none(more)).not.toContain("Verdict and TCA recorded");
     expect(none(more)).not.toContain("Settled: refund (the buyer is paid back)");
     expect(none(more)).toContain("Settled: buy (the seller is paid)");
+    expect(none({ ...proof, rows: [approve1] })).toContain("Swap");
   });
 });
 
@@ -148,7 +155,7 @@ function fakeFetch(a: Answers = {}) {
   });
 }
 
-const read = (f: ReturnType<typeof fakeFetch>, env = {}) => readProof({ env, fetch: f as unknown as typeof fetch, retryMs: 0, now: () => new Date("2026-12-01T00:00:00Z") });
+const read = (f: ReturnType<typeof fakeFetch>, env = {}) => readProof({ env, fetch: f as unknown as typeof fetch, retryWaitsMs: [0, 0], now: () => new Date("2026-12-01T00:00:00Z") });
 const stateOf = (r: ProofReport, row: ProofRow) => r.rows[rowKey(row)].state;
 
 describe("reading the chains", () => {
@@ -183,6 +190,36 @@ describe("reading the chains", () => {
   it("a hash the chain does not know is not found", async () => {
     const r = await read(fakeFetch({ receipt: () => null }));
     expect(stateOf(r, swap1)).toBe("not_found");
+    expect(r.complete).toBe(false);
+  });
+
+  it("retries a rate-limited answer, and stops at the deadline", async () => {
+    const ok = fakeFetch();
+    const limited = new Set<string>();
+    const flaky = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = String(init?.body ?? "");
+      if (body.includes("Receipt") && !limited.has(body.split("params")[1])) {
+        limited.add(body.split("params")[1]);
+        return Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32016, message: "over rate limit" } });
+      }
+      return ok(input, init);
+    });
+    const r = await read(flaky as never);
+    expect(proof.rows.map((row) => stateOf(r, row))).toEqual(proof.rows.map(() => "success"));
+
+    const hang = (_: unknown, init?: RequestInit) => new Promise<Response>((_, no) => init?.signal?.addEventListener("abort", () => no(new Error("aborted"))));
+    const started = Date.now();
+    const stuck = await readProof({ env: {}, fetch: hang as typeof fetch, retryWaitsMs: [0, 0], deadlineMs: 50 });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(proof.rows.map((row) => stateOf(stuck, row))).toEqual(proof.rows.map(() => "not_read"));
+  });
+
+  it("reads a settlement line from the public Sepolia node unless another is set", async () => {
+    const file: ProofFile = { ...withSettlement, rows: [{ kind: "register", chainId: 11155111, tx: H(1) }] };
+    const urls: string[] = [];
+    const f = (async (input: RequestInfo | URL) => (urls.push(String(input)), Response.json({ jsonrpc: "2.0", id: 1, result: "0xaa36a7" }))) as typeof fetch;
+    await readProof({ env: { HSK_SETTLEMENT_RPC_URL: "not a url" }, fetch: f, file, retryWaitsMs: [] });
+    expect(urls).toContain("https://ethereum-sepolia-rpc.publicnode.com");
   });
 
   it("another address in the explorer's answer does not count as verified", async () => {
@@ -209,7 +246,7 @@ describe("reading the chains", () => {
 });
 
 describe("the page", () => {
-  it("links every line and says none yet for what does not exist", async () => {
+  it("links every line, and marks what does not exist as none yet", async () => {
     const html = renderToStaticMarkup(<ProofView file={proof} report={await read(fakeFetch())} />);
     for (const row of proof.rows) expect(html).toContain(`href="${explorerUrl(row.chainId, "tx", row.tx)}"`);
     expect(html.match(/>Success</gu)).toHaveLength(5);

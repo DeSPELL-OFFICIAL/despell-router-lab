@@ -53,6 +53,7 @@ function Line({ slot, report }: { slot: Slot; report: RowReport | null }) {
           <Out href={explorerUrl(row.chainId, "tx", row.tx)}>{short(row.tx)}</Out>
           {r.block !== null && <span>block {count(r.block)}</span>}
           {r.at && <span>{utc(r.at)}</span>}
+          {row.flowId && <span>HSP flow {row.flowId} (from HSP, not on chain)</span>}
           {r.from && (
             <span>
               from <Out href={explorerUrl(row.chainId, "address", r.from)}>{short(r.from)}</Out>
@@ -121,7 +122,7 @@ export function ProofView({ file, report }: { file: ProofFile; report: ProofRepo
           Reading this page
         </h2>
         <ul className={styles.method}>
-          <li>Run 1 and Run 2 are two takes of the demo, sent from our own demo wallet. Their swaps moved real USDC on Base; their HSP payment was simulated.</li>
+          <li>Our statement, not read from the chain: Run 1 and Run 2 are two takes of the demo, sent from our own demo wallet, and their HSP payment was simulated.</li>
           <li>Success means the receipt says so and its events show what the line says. Otherwise the line reads <q>does not match</q>.</li>
           <li>A verdict and its difference in bps appear only where a record on HashKey Chain carries them.</li>
         </ul>

@@ -2,7 +2,7 @@
   Reads the proof page's lines from the chains (server only, read only).
   A read that fails is "not_read", never a success. One report is reused for
   a minute so page views do not become RPC calls one for one; a report with a
-  failed read is reused for ten seconds only.
+  line still to be read, mined or found is reused for ten seconds only.
 */
 import { BASE_CHAIN_ID, DEFAULT_BASE_RPC_URL, DEFAULT_HSK_RPC_URL, HSK_CHAIN_ID, rpcCall, RpcError, type Fetch } from "@despell-lab/hsk";
 import { encodeEventTopics, getAddress, type Address } from "viem";
@@ -32,31 +32,41 @@ function rpcUrls(env: Env, file: ProofFile): Record<number, string> {
     [BASE_CHAIN_ID]: url(env.BASE_RPC_URL, DEFAULT_BASE_RPC_URL),
     [HSK_CHAIN_ID]: url(env.HSK_177_RPC_URL, DEFAULT_HSK_RPC_URL),
   };
-  if (file.settlement && env.HSK_SETTLEMENT_RPC_URL?.trim()) urls[file.settlement.chainId] = env.HSK_SETTLEMENT_RPC_URL.trim();
+  if (file.settlement) urls[file.settlement.chainId] = url(env.HSK_SETTLEMENT_RPC_URL, SETTLEMENT_RPC[file.settlement.chainId] ?? "");
   return urls;
 }
 
 const NOT_READ: RowReport = { state: "not_read", what: null, block: null, at: null, from: null };
-const TIMEOUT_MS = 6_000;
+/** One read of the page: whatever has not answered by then is "not read". */
+const DEADLINE_MS = 8_000;
+const CALL_TIMEOUT_MS = 3_000;
+/** Waits before the second and third try. Every call is a read, so any error may be retried (public nodes rate-limit with a JSON-RPC error). */
+const RETRY_WAITS_MS = [400, 1_200];
+/** Public defaults for settlement networks; another network needs HSK_SETTLEMENT_RPC_URL. */
+const SETTLEMENT_RPC: Readonly<Record<number, string>> = { 11155111: "https://ethereum-sepolia-rpc.publicnode.com" };
 const BLOCKSCOUT = "https://hsk.blockscout.com/api/v2/addresses";
 const RECORDED = encodeEventTopics({ abi: EVENTS, eventName: "Recorded" })[0];
 
-export async function readProof(deps: { env?: Env; fetch?: Fetch; now?: () => Date; file?: ProofFile; retryMs?: number } = {}): Promise<ProofReport> {
+export async function readProof(deps: { env?: Env; fetch?: Fetch; now?: () => Date; file?: ProofFile; retryWaitsMs?: readonly number[]; deadlineMs?: number } = {}): Promise<ProofReport> {
   const file = deps.file ?? proof;
   const fetchImpl = deps.fetch ?? fetch;
   const now = deps.now ?? (() => new Date());
   const urls = rpcUrls(deps.env ?? process.env, file);
 
-  /** One retry, and only when the node gave no answer (a JSON-RPC error is an answer). */
+  const waits = deps.retryWaitsMs ?? RETRY_WAITS_MS;
+  const deadline = AbortSignal.timeout(deps.deadlineMs ?? DEADLINE_MS);
+
   async function call<T>(chainId: number, method: string, params: readonly unknown[]): Promise<T> {
-    const options = { url: urls[chainId], fetch: fetchImpl, timeoutMs: TIMEOUT_MS };
+    const options = { url: urls[chainId], fetch: fetchImpl, timeoutMs: CALL_TIMEOUT_MS, signal: deadline };
     if (!options.url) throw new RpcError("no RPC for this chain", false);
-    try {
-      return await rpcCall<T>(options, method, params);
-    } catch (error) {
-      if (error instanceof RpcError && error.fromNode) throw error;
-      await new Promise((resolve) => setTimeout(resolve, deps.retryMs ?? 400));
-      return rpcCall<T>(options, method, params);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await rpcCall<T>(options, method, params);
+      } catch (error) {
+        if (attempt >= waits.length || deadline.aborted) throw error;
+        // Spread the retries, so lines refused together do not come back together.
+        await new Promise((resolve) => setTimeout(resolve, waits[attempt] * (0.5 + Math.random())));
+      }
     }
   }
 
@@ -98,21 +108,22 @@ export async function readProof(deps: { env?: Env; fetch?: Fetch; now?: () => Da
         .then((ok) => (ok ? call<string>(HSK_CHAIN_ID, "eth_getCode", [address, "latest"]) : null))
         .then((code) => (typeof code === "string" ? code.length > 2 : null))
         .catch(() => null),
-      readVerified(address, fetchImpl),
-      readRecords(address, fetchImpl),
+      readVerified(address, fetchImpl, deadline),
+      readRecords(address, fetchImpl, deadline),
     ]);
     return { hasCode, sourceVerified, records };
   }
 
   const [reports, contract] = await Promise.all([Promise.all(file.rows.map(readRow)), readContract()]);
   const rows = Object.fromEntries(file.rows.map((row, i) => [rowKey(row), reports[i]]));
-  const complete = reports.every((r) => r.state !== "not_read" && (r.block === null || r.at !== null)) && Object.values(contract).every((v) => v !== null);
+  // A hash not found may be a node that is behind, so it is read again soon, like a failed read.
+  const complete = reports.every((r) => r.at !== null) && Object.values(contract).every((v) => v !== null);
   return { readAt: now().toISOString(), rows, contract, complete };
 }
 
-async function blockscout(path: string, fetchImpl: Fetch): Promise<Record<string, unknown> | null> {
+async function blockscout(path: string, fetchImpl: Fetch, signal: AbortSignal): Promise<Record<string, unknown> | null> {
   try {
-    const res = await fetchImpl(`${BLOCKSCOUT}/${path}`, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const res = await fetchImpl(`${BLOCKSCOUT}/${path}`, { cache: "no-store", redirect: "error", signal });
     return res.ok ? ((await res.json()) as Record<string, unknown> | null) : null;
   } catch {
     return null;
@@ -122,14 +133,14 @@ async function blockscout(path: string, fetchImpl: Fetch): Promise<Record<string
 const same = (value: unknown, address: Address) => typeof value === "string" && value.toLowerCase() === address.toLowerCase();
 
 /** Blockscout's own answer on whether the contract's source is verified. Null when it did not answer. */
-async function readVerified(address: Address, fetchImpl: Fetch): Promise<boolean | null> {
-  const body = await blockscout(address, fetchImpl);
+async function readVerified(address: Address, fetchImpl: Fetch, signal: AbortSignal): Promise<boolean | null> {
+  const body = await blockscout(address, fetchImpl, signal);
   return body && same(body.hash, address) && typeof body.is_verified === "boolean" ? body.is_verified : null;
 }
 
 /** Recorded events as Blockscout indexed them: the public 177 RPC only serves a few thousand blocks of logs at a time. */
-async function readRecords(address: Address, fetchImpl: Fetch): Promise<ContractReport["records"]> {
-  const body = await blockscout(`${address}/logs?topic=${RECORDED}`, fetchImpl);
+async function readRecords(address: Address, fetchImpl: Fetch, signal: AbortSignal): Promise<ContractReport["records"]> {
+  const body = await blockscout(`${address}/logs?topic=${RECORDED}`, fetchImpl, signal);
   if (!body || !Array.isArray(body.items)) return null;
   const items = body.items as { address?: { hash?: unknown }; topics?: unknown }[];
   const count = items.filter((l) => same(l?.address?.hash, address) && Array.isArray(l.topics) && l.topics[0] === RECORDED).length;
