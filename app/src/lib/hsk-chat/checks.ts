@@ -47,6 +47,18 @@ export function diffBps(out: bigint, best: bigint): number {
   return -Number(((best - out) * 10_000n + best - 1n) / best);
 }
 
+/** The routers the tools let a vendor's route go to on Base (hsk/src/vendors.ts). Pinned: an answer cannot name its own. */
+export const KNOWN_ROUTERS: Readonly<Record<string, readonly Hex[]>> = {
+  "LI.FI": ["0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE"],
+  KyberSwap: ["0x6131B5fae19EA4f9D964eAc0408E4408b66337b5"],
+  OpenOcean: ["0x6352a56caadC4F1E25CD6c75970Fa768A3304e64"],
+  "Uniswap v3": ["0x2626664c2603336E57B271c5C0b26F421741e481"],
+};
+
+function knownRouter(vendor: unknown, address: unknown): boolean {
+  return typeof vendor === "string" && Object.hasOwn(KNOWN_ROUTERS, vendor) && KNOWN_ROUTERS[vendor].some((known) => sameAddress(known, address));
+}
+
 const HASH = /^0x[0-9a-f]{64}$/i;
 
 /** hsk/src/promise.ts, field for field. Pinned: a document that named its own fields could leave one out of its hash. */
@@ -80,7 +92,7 @@ export function checkOffers(card: OffersCard, nowMs: number): Check {
   if (!sameAddress(card.buy.address, BASE_WETH)) p.push("The buy token is not Base WETH.");
   if (card.expiresAt * 1000 <= nowMs) p.push("The promise expired.");
   const ids = card.offers.map((o) => o.sellerId);
-  if (new Set(ids).size !== ids.length) p.push("A seller is listed twice.");
+  if (new Set(ids).size !== ids.length || new Set(card.offers.map((o) => o.name)).size !== ids.length) p.push("A seller is listed twice.");
   const left = card.offers.filter((o) => o.status === "chosen" || o.status === "open").sort((a, b) => (a.sellerId < b.sellerId ? -1 : 1));
   const chosen = left.filter((o) => o.status === "chosen");
   if (chosen.length !== 1) return done([...p, "The offers do not name one chosen seller."]);
@@ -88,7 +100,7 @@ export function checkOffers(card: OffersCard, nowMs: number): Check {
   if (chosen[0].promiseHash !== card.promiseHash || chosen[0].toleranceBps !== card.toleranceBps) p.push("The chosen offer is not the card's promise.");
   const c = card.choice;
   const index = HASH.test(c.blockHash) ? Number(BigInt(c.blockHash) % BigInt(left.length)) : -1;
-  if (c.of !== left.length || c.index !== index || left[index] !== chosen[0] || c.sellerId !== chosen[0].sellerId) p.push("The pick does not follow from the block hash.");
+  if (c.of !== left.length || c.index !== index || left[index] !== chosen[0] || c.sellerId !== chosen[0].sellerId || c.name !== chosen[0].name) p.push("The pick does not follow from the block hash.");
   if (c.rule !== (left.length === 1 ? "only_one_left" : "block_hash")) p.push("The pick names another rule.");
   if (card.past.some((s) => left.some((o) => o.sellerId === s.sellerId))) p.push("A refunded seller is offered again.");
   return done(p);
@@ -204,6 +216,8 @@ export function checkComparison(card: ComparisonCard, commitment: OffersCard | u
   const sold = card.rows.find((r) => r.sold);
   if (!sold) p.push("The sold route is missing.");
   else if (sold.routeHash.toLowerCase() !== String(card.promiseDoc?.message?.routeHash).toLowerCase() || card.route?.routeHash.toLowerCase() !== sold.routeHash.toLowerCase()) p.push("The sold route is not the promised route.");
+  if (sold && !knownRouter(sold.vendor, card.route?.to)) p.push("The sold route goes to a contract not known for it.");
+  if (sold && card.seller?.source !== sold.vendor) p.push("The route is not from the seller's source.");
   const measured = card.rows.filter((r) => r.out && r.verdict !== "reverted");
   if (measured.length < 3) p.push("Fewer than three routes were measured.");
   const bestOut = measured.reduce((m, r) => (BigInt(r.out!.raw) > m ? BigInt(r.out!.raw) : m), 0n);
@@ -339,6 +353,7 @@ export function checkSwap(card: SwapCardValues, commitment: OffersCard | undefin
     }
     if (!sameAddress(swap.tx.to, approve.spender)) p.push("The swap does not go to the approved spender.");
     if (card.which === "bought" && !sameAddress(swap.tx.to, comparison?.route?.to)) p.push("The swap does not go to the route the seller promised.");
+    if (!knownRouter(card.route.vendor, swap.tx.to)) p.push("The swap goes to a contract not known for its route.");
     if (sameAddress(swap.tx.to, BASE_USDC) || sameAddress(swap.tx.to, BASE_WETH)) p.push("The swap calls a token contract.");
     if (TOKEN_SELECTORS.has(swap.tx.data.slice(0, 10).toLowerCase())) p.push("The swap step is a token approval or transfer.");
   }

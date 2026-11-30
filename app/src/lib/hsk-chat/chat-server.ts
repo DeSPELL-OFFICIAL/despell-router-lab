@@ -273,7 +273,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   const before = await withCheckedPayments(eventsFromMessages(messages), deps.runTool, states);
   const last = messages[messages.length - 1];
   // The person just said something the flow acts on: a card's report, or the way on after a refund.
-  const acted = last.role === "user" && (Boolean(last.metadata?.hsk) || eventsFromMessages([last]).some((e) => e.type === "choice"));
+  const acted = last.role === "user" && (Boolean(last.metadata?.hsk) || (flowState(before).stage === "settled" && eventsFromMessages([last]).some((e) => e.type === "choice")));
   flow = flowState(before);
   // They asked for ETH and have not answered to WETH yet: no tool is open in this answer.
   const askWeth = wethPending(messages);

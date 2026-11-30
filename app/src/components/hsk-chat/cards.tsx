@@ -151,7 +151,7 @@ export function OffersView({ card, signed = new Set() }: { card: OffersCard; sig
         items="· block hash · sellers left · hash"
         detail={[
           ["Block hash", card.choice.blockHash],
-          ["Rule", card.choice.rule === "only_one_left" ? "the only seller left" : `block hash mod ${card.choice.of} = ${card.choice.index}, in order of name`],
+          ["Rule", card.choice.rule === "only_one_left" ? "the only seller left" : `block hash mod ${card.choice.of} = ${card.choice.index}, in order of seller id`],
           ["Promise hash", card.promiseHash],
           ["Router", card.router.address],
           ["Router signature", card.router.signature ?? card.router.status],

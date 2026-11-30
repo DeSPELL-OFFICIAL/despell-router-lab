@@ -14,7 +14,7 @@ import type {
   VerdictCard,
   VerdictKind,
 } from "./types";
-import { PROMISE_DOMAIN, PROMISE_FIELDS } from "./checks";
+import { KNOWN_ROUTERS, PROMISE_DOMAIN, PROMISE_FIELDS } from "./checks";
 import { toViemTypedData } from "./typed-data";
 
 /*
@@ -117,7 +117,7 @@ function quotes(amountRaw: bigint, scene: Outcome) {
       ? { vendor: "LI.FI", name: "LI.FI · Uniswap v3 0.05%" }
       : scene === "partial"
         ? { vendor: "KyberSwap", name: "KyberSwap · split route" }
-        : { vendor: "Seller pool", name: "Thin pool the seller routes through" };
+        : { vendor: "Uniswap v3", name: "Uniswap v3 1% pool" };
   return { best, kyber, openocean, soldOut, sold };
 }
 
@@ -407,7 +407,7 @@ function comparisonFor(c: Commitment): ComparisonCard {
     promiseDoc: c.doc,
     promiseHash: c.card.promiseHash,
     seller: { id: c.seller.id, name: c.seller.name, source: q.sold.vendor },
-    route: { to: STUB_ROUTER, routeHash: soldHash },
+    route: { to: KNOWN_ROUTERS[q.sold.vendor][0], routeHash: soldHash },
     toleranceBps: c.card.toleranceBps,
     rows,
     best: { label: best.label, routeHash: best.routeHash, out: best.out! },
@@ -555,6 +555,7 @@ function swapCard(args: Record<string, unknown>, now: number): ToolAnswer {
   c.comparison ??= comparisonFor(c);
   const bought = c.verdict?.verdict === "buy";
   const row = bought ? c.comparison.rows[0] : c.comparison.rows.find((r) => r.label === c.comparison!.best.label)!;
+  const to = KNOWN_ROUTERS[row.vendor][0];
   const card: SwapCardValues = {
     kind: "swap_card",
     commitmentId: c.id,
@@ -567,8 +568,8 @@ function swapCard(args: Record<string, unknown>, now: number): ToolAnswer {
     minReceives: null,
     builtAt: Math.floor(now / 1000),
     steps: [
-      { kind: "approve", tx: { to: USDC, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [STUB_ROUTER, c.amountRaw] }), value: "0" }, spender: STUB_ROUTER, amount: c.amountRaw.toString() },
-      { kind: "swap", tx: { to: STUB_ROUTER, data: "0x", value: "0" } },
+      { kind: "approve", tx: { to: USDC, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [to, c.amountRaw] }), value: "0" }, spender: to, amount: c.amountRaw.toString() },
+      { kind: "swap", tx: { to, data: "0x", value: "0" } },
     ],
     simulation: { status: "failed", block: BLOCK, reason: { untrusted_text: "stub tool: nothing was simulated" } },
     mode: MODE,

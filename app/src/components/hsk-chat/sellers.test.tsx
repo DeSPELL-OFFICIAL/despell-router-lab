@@ -21,7 +21,7 @@ const text = (c: OffersCard, signed?: ReadonlySet<string>) => renderToStaticMark
 const past = { sellerId: "alder", name: "Alder", commitmentId: "c_old", blockNumber: "1", promised: { raw: "2", formatted: "2", token: "WETH" }, measured: null, shortBps: null, promiseKept: false, refundReason: "promise_broken" as const };
 
 describe("sellers' offers", () => {
-  it("picks by the block hash, in order of name, and the card counts it again", async () => {
+  it("picks by the block hash, in order of seller id, and the card counts it again", async () => {
     for (const [n, id] of [[0n, "alder"], [1n, "birch"], [2n, "cedar"], [3n, "alder"], [2n ** 255n + 1n, undefined]] as const) {
       const c = await offers(n);
       expect(checkOffers(c, Date.now())).toEqual({ ok: true, problems: [] });
