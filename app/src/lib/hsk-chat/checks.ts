@@ -275,6 +275,16 @@ export const RECORD_ABI = [
 export const HASHKEY_CHAIN_ID = 177;
 
 /**
+ * The record contract on HashKey Chain the card will send to (BestExecutionEscrow, hsk/README.md). Pinned here, not
+ * taken from the tool's answer, so an answer cannot point the person's wallet at another contract. A redeploy sets
+ * NEXT_PUBLIC_HSK_177_ESCROW (public, read at build time).
+ */
+export const HSK_177_RECORD_ESCROW: Hex = (() => {
+  const v = process.env.NEXT_PUBLIC_HSK_177_ESCROW?.trim();
+  return v && isAddress(v) ? (getAddress(v) as Hex) : "0x321dB6a8b9eB320c761a8f801FE4757e60f2484A";
+})();
+
+/**
  * The record transaction the settlement card offers to send: on HashKey Chain, to the record escrow, no value, from the
  * verdict's buyer, and carrying exactly the verdict the person signed and the settlement the card shows.
  */
@@ -284,7 +294,7 @@ export function checkRecord(card: SettleCard, verdict: VerdictCard | undefined, 
   if (!verdict) return done(["No verdict for this record."]);
   if (r.status !== "ready" || !r.tx) return done(["The record is not ready to send."]);
   if (r.chain.id !== HASHKEY_CHAIN_ID) p.push("The record is not on HashKey Chain.");
-  if (!r.escrow || !sameAddress(r.tx.to, r.escrow)) p.push("The record does not go to the record contract.");
+  if (!sameAddress(r.tx.to, HSK_177_RECORD_ESCROW) || (r.escrow && !sameAddress(r.escrow, HSK_177_RECORD_ESCROW))) p.push("The record does not go to the known record contract.");
   if (r.tx.value !== "0") p.push("The record sends value.");
   if (!account || !sameAddress(account, verdict.signer)) p.push("The record must be sent from the wallet that signed the verdict.");
   try {

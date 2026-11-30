@@ -431,20 +431,25 @@ function RecordSender({ card, ctx }: { card: SettleCard; ctx: CardContext }) {
     }
   }, [client, tx, ctx.account]);
 
+  // Simulated once, when the card's own check passes; the result decides whether the button turns on.
+  const started = useRef(false);
+  const mounted = useRef(true);
   useEffect(() => {
-    if (!check.ok || sim.kind !== "idle") return;
-    let alive = true;
-    // Simulated once the card's own check passes; the result decides whether the button turns on.
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!check.ok || started.current || !client) return;
+    started.current = true;
     void Promise.resolve().then(async () => {
-      if (!alive) return;
+      if (!mounted.current) return;
       setSim({ kind: "pending" });
       const ok = await simulate();
-      if (alive && ok) setSim({ kind: "passed" });
+      if (mounted.current && ok) setSim({ kind: "passed" });
     });
-    return () => {
-      alive = false;
-    };
-  }, [check.ok, sim.kind, simulate]);
+  }, [check.ok, client, simulate]);
 
   const onSend = async () => {
     if (!tx || !ctx.account || send.kind === "sending") return;
