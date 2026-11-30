@@ -9,7 +9,9 @@ import { netReceived, readSimulation, NATIVE_TRANSFER_ADDRESS } from "../src/sim
 import { routeHash, tcaStructHash } from "../src/tca.ts";
 import { applyNoiseBand, partialShareBps, verdictDigest, verdictDraft } from "../src/verdict.ts";
 import { partialTolerance, pickSold } from "../src/seller.ts";
-import { checkedCandidate } from "../src/vendors.ts";
+import { checkedCandidate, uniswapDirectRoute } from "../src/vendors.ts";
+import { buildSwapCard } from "../src/swap.ts";
+import type { BuyerCheck } from "../src/buyer.ts";
 
 test("shortfall rounds up so any shortfall is at least 1 bps", () => {
   assert.equal(shortfallBps(1000n, 1000n), 0);
@@ -155,8 +157,14 @@ test("seller scenes: partial picks a route 3 to 49 bps worse, bad the worst", ()
 });
 
 test("vendor answers are checked before they become routes", () => {
-  const good = { label: "x", vendor: "KyberSwap" as const, to: POOL, data: "0xabcd", value: "0", quotedOut: "123" };
+  const KYBER = "0x6131B5fae19EA4f9D964eAc0408E4408b66337b5";
+  const good = { chainId: 8453, label: "x", vendor: "KyberSwap" as const, to: KYBER, data: "0xabcd", value: "0", quotedOut: "123" };
   assert.ok(checkedCandidate(good));
+  // Only the vendor's own router may be called or approved.
+  assert.equal(checkedCandidate({ ...good, to: POOL }), null);
+  assert.equal(checkedCandidate({ ...good, spender: POOL }), null);
+  assert.equal(checkedCandidate({ ...good, vendor: "LI.FI" }), null);
+  assert.equal(checkedCandidate({ ...good, chainId: 1 }), null);
   assert.equal(checkedCandidate({ ...good, to: "not an address" }), null);
   assert.equal(checkedCandidate({ ...good, data: "0xabc" }), null);
   assert.equal(checkedCandidate({ ...good, quotedOut: "0" }), null);
@@ -169,4 +177,41 @@ test("amounts parse exactly or not at all", () => {
   assert.equal(parseAmount("0.0000001", 6), null);
   assert.equal(parseAmount("-1", 6), null);
   assert.equal(parseAmount("1e3", 6), null);
+});
+
+test("swap card: signs only when the route still gives at least 98% of what it gave in the comparison, through the vendor's router", async () => {
+  const account = getAddress("0x00000000000000000000000000000000000000b1");
+  const KYBER = getAddress("0x6131B5fae19EA4f9D964eAc0408E4408b66337b5");
+  const compared = 3_000_000_000_000_000n;
+  const row = (sold: boolean, out: bigint) => ({
+    label: sold ? "sold" : "buyer_kyberswap",
+    sold,
+    vendor: "KyberSwap" as const,
+    name: "KyberSwap",
+    out: out.toString(),
+    diffBps: 0,
+    verdict: "best" as const,
+    routeHash: `0x${"0".repeat(64)}` as const,
+    gasUsed: 1,
+    revert: null,
+  });
+  const check = { blockNumber: "1", rows: [row(true, compared - 1n), row(false, compared)] } as unknown as BuyerCheck;
+  const leg = { chainId: 8453, sellToken: getAddress(USDC), buyToken: getAddress(WETH), sellAmount: 5_000_000n, taker: account };
+  const kyberRoute = async () => ({ ...uniswapDirectRoute(leg, "swap", 500), vendor: "KyberSwap" as const, name: "KyberSwap", to: KYBER });
+  const run = (out: bigint, quoteOne = kyberRoute) =>
+    buildSwapCard(
+      { check, verdict: "refund", account, sellAmount: 5_000_000n },
+      { rpc: { url: "http://unused.invalid" }, quoteOne, measure: async () => ({ kind: "ok", out, sent: 5_000_000n, gasUsed: 1 }) },
+    );
+  const good = await run((compared * 9_800n) / 10_000n);
+  assert.ok(good.ok);
+  assert.equal(good.card.simulation.status, "passed");
+  assert.equal(good.card.compared.out.raw, compared.toString());
+  const low = await run((compared * 9_800n) / 10_000n - 1n);
+  assert.ok(low.ok);
+  assert.equal(low.card.simulation.status, "failed");
+  assert.match(low.card.simulation.reason!.untrusted_text, /98%/u);
+  // A quote that calls some other contract is never turned into steps.
+  const elsewhere = await run(compared, async () => ({ ...(await kyberRoute()), to: getAddress(POOL) }));
+  assert.deepEqual(elsewhere, { ok: false, error: "vendor_unavailable" });
 });

@@ -139,10 +139,11 @@ export type RelayConfig = {
   readonly url: string;
   /** At least 32 characters. Sent only as the Authorization header. */
   readonly secret: string;
-  /** The settlement escrow HSP pays into, its chain, and its token (read from the escrow's TOKEN()). */
+  /** The settlement escrow HSP pays into, its chain, and its token and decimals (read from the chain, never from the relay). */
   readonly escrow: Address;
   readonly chainId: number;
   readonly token: Address;
+  readonly decimals: number;
   readonly fetch?: Fetch;
   readonly timeoutMs?: number;
   /** Unix seconds. */
@@ -248,6 +249,7 @@ export function relayPromiseInput(promise: RouterPromise): Record<string, string
 export function createRelayHspClient(config: RelayConfig): HspClient {
   if (!relayUrlAllowed(config.url)) throw new Error("HSK_RELAY_URL must be https (or http on localhost)");
   if (config.secret.length < 32) throw new Error("HSK_RELAY_SHARED_SECRET must be at least 32 characters");
+  if (!Number.isInteger(config.decimals) || config.decimals < 2 || config.decimals > 36) throw new Error("token decimals must be read from the chain");
   const base = config.url.replace(/\/+$/u, "");
   const nowSec = config.nowSec ?? (() => Math.floor(Date.now() / 1000));
   /** Flows this client opened, with what it checked at open time. A flow it did not open is refused. */
@@ -335,7 +337,7 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       chainId: config.chainId,
       network: short(f.network, 40) ?? "",
       token,
-      decimals: Number.isSafeInteger(f.decimals) ? (f.decimals as number) : 6,
+      decimals: config.decimals,
       priceUsd: short(f.price_usd, 20) ?? "",
       promiseHash: promise,
       promiseSignature: typeof f.promise_signature === "string" && isHex(f.promise_signature) ? (f.promise_signature as Hex) : null,
@@ -388,10 +390,11 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       if (!(await verifyPromiseSignature(signed, flow.promise_signature, who.value))) return fail("router_signature_invalid", "The router's signature on the promise does not check out.");
       const orderId = hex32(flow.order_id);
       if (!orderId || orderId !== orderIdForFlow(flow.flow_id)) return fail("relay_order_id", "The relay's escrow order id does not follow its rule.");
-      const decimals = Number.isSafeInteger(flow.decimals) ? (flow.decimals as number) : -1;
-      const priceRaw = priceToRaw(priceUsd, decimals);
-      if (priceRaw === null) return fail("relay_bad_response", "The relay's settlement token decimals are unusable.");
-      const known = { orderId, promiseHash: ours, priceRaw, decimals, payer: null, amountRaw: null };
+      // The payment cap is the fee in the token's own decimals, read from the chain. The relay's figure must agree.
+      if (flow.decimals !== config.decimals) return fail("relay_bad_response", "The relay names different token decimals than the chain.");
+      const priceRaw = priceToRaw(priceUsd, config.decimals);
+      if (priceRaw === null) return fail("relay_bad_response", "The order price is not a fee this server can check.");
+      const known = { orderId, promiseHash: ours, priceRaw, decimals: config.decimals, payer: null, amountRaw: null };
       const view = readFlow(flow, known);
       if (!view) return fail("relay_wrong_escrow", "The relay's order pays a different escrow, chain or token than this app expects.");
       opened.set(view.flowId, known);

@@ -29,7 +29,9 @@ const chain177: Fetch = async (_input, init) => {
       ? "0xb1"
       : body.method === "eth_getCode"
         ? "0x6080"
-        : call.startsWith("0x1626ba7e")
+        : call === "0x313ce567"
+          ? `0x${"6".padStart(64, "0")}`
+          : call.startsWith("0x1626ba7e")
           ? call.includes("ab".repeat(200))
             ? `0x1626ba7e${"0".repeat(56)}`
             : `0xffffffff${"0".repeat(56)}`
@@ -52,7 +54,12 @@ function tools(options: { record177?: boolean; hsp?: HspClient; maxEntries?: num
     market: {
       vendorOptions: { fetch: replay.fetch },
       // The swap card's own quote and simulation for the person's address are not in the recording.
-      quoteOne: async (_vendor, leg) => ({ ...uniswapDirectRoute(leg, "swap", 500), vendor: "KyberSwap", name: "KyberSwap" }),
+      quoteOne: async (_vendor, leg) => ({
+        ...uniswapDirectRoute(leg, "swap", 500),
+        vendor: "KyberSwap",
+        name: "KyberSwap",
+        to: getAddress("0x6131B5fae19EA4f9D964eAc0408E4408b66337b5"),
+      }),
     },
   });
   return { t, replay };
@@ -322,4 +329,82 @@ test("bad input is refused with our sentence", async () => {
   assert.equal((big as { error?: string }).error, "amount_out_of_range");
   assert.equal((await t.run("nope", {}) as { error?: string }).error, "unknown_tool");
   assert.equal((await t.run("hsp_pay", { commitmentId: "../etc" }) as { error?: string }).error, "invalid_arguments");
+});
+
+/** Tools on an offline market whose measurements change on every call, so two comparisons never agree. */
+function driftingTools() {
+  let calls = 0;
+  const leg = { chainId: 8453, sellToken: getAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"), buyToken: getAddress("0x4200000000000000000000000000000000000006"), sellAmount: 5_000_000n, taker: getAddress("0x3304E22DDaa22bCdC5fCa2269b418046aE7b566A") };
+  const vendorRoute = (label: string, vendor: "LI.FI" | "KyberSwap" | "OpenOcean", to: string) => ({ ...uniswapDirectRoute(leg, label, 500), label, vendor, name: vendor, to: getAddress(to), quotedOut: 1n });
+  const t = createHskTools({
+    baseRpc: { url: "http://unused.invalid" },
+    hsp: createSimulatedHspClient({ nowSec: () => recording.commitment.createdAt }),
+    settlement: { chainId: 11155111, rpc: null, escrow: null },
+    record177: { rpc: { url: "https://hsk.example", fetch: chain177 }, escrow: RECORD_ESCROW },
+    ttlSeconds: 600,
+    now: () => createdMs,
+    market: {
+      block: async () => 100n,
+      balance: async () => ({ ok: true, balance: 10n ** 12n }),
+      quote: async (_leg, prefix) => ({
+        candidates: [
+          vendorRoute(`${prefix}_lifi`, "LI.FI", "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE"),
+          vendorRoute(`${prefix}_kyber`, "KyberSwap", "0x6131B5fae19EA4f9D964eAc0408E4408b66337b5"),
+          vendorRoute(`${prefix}_oo`, "OpenOcean", "0x6352a56caadC4F1E25CD6c75970Fa768A3304e64"),
+        ],
+        failures: [],
+      }),
+      measure: async (_leg, route) => {
+        calls += 1;
+        const out = 3_000_000_000_000_000n - BigInt(route.label.length) * 1_000_000_000_000n + BigInt(calls);
+        return { kind: "ok", out, sent: 5_000_000n, gasUsed: 100_000 };
+      },
+    },
+  });
+  return t;
+}
+
+async function paySimulated(t: ReturnType<typeof driftingTools>, id: string) {
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  const pay = ok(await t.run("hsp_pay", { commitmentId: id }));
+  const prepared = ok(await t.run("hsp_prepare", { commitmentId: id, flowId: pay.flowId, payToken: pay.payToken, payer: wallet.address }));
+  const typed = prepared.typedData;
+  const sig = await wallet.signTypedData({ domain: typed.domain, types: { SimulatedHspPayment: typed.types.SimulatedHspPayment }, primaryType: "SimulatedHspPayment", message: { ...typed.message, amount: BigInt(typed.message.amount) } });
+  const confirmed = { payTo: prepared.payTo, payer: prepared.payer, amountRaw: prepared.amountRaw };
+  const finalized = ok(await t.run("hsp_finalize", { commitmentId: id, flowId: pay.flowId, payToken: pay.payToken, signature: sig, confirmed }));
+  const status = ok(await t.run("hsp_submit", { commitmentId: id, flowId: pay.flowId, payToken: pay.payToken, confirmed }));
+  return { pay, prepared, finalized, status };
+}
+
+test("verdicts and comparisons asked at once still give one verdict, and the comparison it was made from", async () => {
+  const t = driftingTools();
+  const id = (await t.run("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 }) as unknown as { commitmentId: string }).commitmentId;
+  await paySimulated(t, id);
+  const answers = await Promise.all([
+    t.run("verdict", { commitmentId: id }),
+    t.run("verify_best_execution", { commitmentId: id }),
+    t.run("verdict", { commitmentId: id }),
+    t.run("verdict", { commitmentId: id }),
+    t.run("verify_best_execution", { commitmentId: id }),
+  ]);
+  const verdicts = [answers[0]!, answers[2]!, answers[3]!].map(ok);
+  assert.equal(new Set(verdicts.map((v) => v.digest)).size, 1, "every caller got the same verdict");
+  // Any comparison answered after the verdict exists is the verdict's own; one that finished earlier may be older.
+  const later = ok(await t.run("verify_best_execution", { commitmentId: id }));
+  assert.equal(later.fixedByVerdict, true);
+  assert.deepEqual(later.tca, verdicts[0]!.comparison.tca);
+  assert.equal(ok(await t.run("verdict", { commitmentId: id })).digest, verdicts[0]!.digest);
+});
+
+test("payment card actions say when the payment is simulated", async () => {
+  const t = driftingTools();
+  const id = (await t.run("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 }) as unknown as { commitmentId: string }).commitmentId;
+  const { pay, prepared, finalized, status } = await paySimulated(t, id);
+  for (const card of [pay, prepared, finalized, status]) {
+    assert.equal(card.simulated, true, card.kind);
+    assert.equal(card.mode.hsp, "simulated", card.kind);
+    assert.ok(card.badges.includes("HSP QA not allowed yet · simulated"), card.kind);
+  }
+  const polled = ok(await t.run("hsp_status", { commitmentId: id, flowId: pay.flowId, payToken: pay.payToken }));
+  assert.equal(polled.simulated, true);
 });

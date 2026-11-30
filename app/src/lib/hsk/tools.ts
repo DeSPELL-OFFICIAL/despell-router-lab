@@ -65,7 +65,14 @@ function lazyRelayHsp(config: { url: string; secret: string; escrow: Address | n
       return refusingHsp("HSP relay mode needs the settlement escrow deployed and its RPC set.");
     }
     try {
-      client = createRelayHspClient({ url: config.url, secret: config.secret, escrow: config.escrow, chainId: config.chainId, token: deployment.token });
+      client = createRelayHspClient({
+        url: config.url,
+        secret: config.secret,
+        escrow: config.escrow,
+        chainId: config.chainId,
+        token: deployment.token,
+        decimals: deployment.decimals,
+      });
       return client;
     } catch {
       return refusingHsp("HSP relay mode needs an https relay URL and a shared secret of 32 characters or more.");

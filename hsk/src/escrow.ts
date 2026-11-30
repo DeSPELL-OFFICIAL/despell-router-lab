@@ -69,9 +69,13 @@ export function recordTx(escrow: Address, verdict: VerdictMessageJson, signature
   };
 }
 
-export type Deployment = { readonly status: "deployed"; readonly token: Address } | { readonly status: "not_deployed"; readonly reason: string };
+export type Deployment =
+  | { readonly status: "deployed"; readonly token: Address; readonly decimals: number }
+  | { readonly status: "not_deployed"; readonly reason: string };
 
-/** Whether `escrow` has code on that chain and answers TOKEN(). Never throws. */
+const DECIMALS_SELECTOR = "0x313ce567";
+
+/** Whether `escrow` has code on that chain and answers TOKEN(), and that token's decimals(). Never throws. */
 export async function readDeployment(rpc: RpcOptions, escrow: Address | null, expectChainId: number): Promise<Deployment> {
   if (!escrow) return { status: "not_deployed", reason: "no address configured" };
   try {
@@ -81,7 +85,12 @@ export async function readDeployment(rpc: RpcOptions, escrow: Address | null, ex
     if (typeof code !== "string" || code === "0x" || code.length < 4) return { status: "not_deployed", reason: "no code at the address" };
     const token = await rpcCall<string>(rpc, "eth_call", [{ to: getAddress(escrow), data: encodeFunctionData({ abi: ESCROW_ABI, functionName: "TOKEN" }) }, "latest"]);
     if (typeof token !== "string" || !/^0x0{24}[0-9a-fA-F]{40}$/u.test(token)) return { status: "not_deployed", reason: "TOKEN() did not answer" };
-    return { status: "deployed", token: getAddress(`0x${token.slice(26)}`) };
+    const tokenAddress = getAddress(`0x${token.slice(26)}`);
+    const decimals = await rpcCall<string>(rpc, "eth_call", [{ to: tokenAddress, data: DECIMALS_SELECTOR }, "latest"]);
+    if (typeof decimals !== "string" || !/^0x[0-9a-fA-F]{64}$/u.test(decimals) || BigInt(decimals) < 2n || BigInt(decimals) > 36n) {
+      return { status: "not_deployed", reason: "the escrow token's decimals() did not answer" };
+    }
+    return { status: "deployed", token: tokenAddress, decimals: Number(BigInt(decimals)) };
   } catch {
     return { status: "not_deployed", reason: "RPC did not answer" };
   }

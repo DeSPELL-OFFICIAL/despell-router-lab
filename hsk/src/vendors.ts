@@ -87,8 +87,28 @@ function addressOf(value: unknown): Address | null {
   return typeof value === "string" && isAddress(value, { strict: false }) ? getAddress(value) : null;
 }
 
+/**
+  The contracts each vendor's calldata may call and be approved to, by chain. Read from the vendors' own answers on
+  Base (2026-11-30): LI.FI's diamond, KyberSwap's MetaAggregationRouterV2, OpenOcean's exchange, and Uniswap's
+  SwapRouter02 for our direct routes. A route to any other contract is dropped, so neither the comparison nor the
+  swap card ever asks the wallet to approve or call an address a vendor answer made up.
+*/
+export const VENDOR_CONTRACTS: Readonly<Record<number, Readonly<Record<Vendor, readonly Address[]>>>> = {
+  8453: {
+    "LI.FI": ["0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE"],
+    KyberSwap: ["0x6131B5fae19EA4f9D964eAc0408E4408b66337b5"],
+    OpenOcean: ["0x6352a56caadC4F1E25CD6c75970Fa768A3304e64"],
+    "Uniswap v3": ["0x2626664c2603336E57B271c5C0b26F421741e481"],
+  },
+};
+
+export function vendorContractAllowed(chainId: number, vendor: Vendor, address: Address): boolean {
+  return (VENDOR_CONTRACTS[chainId]?.[vendor] ?? []).some((allowed) => allowed.toLowerCase() === address.toLowerCase());
+}
+
 /** Builds a candidate after checking every field, or returns null. */
 export function checkedCandidate(input: {
+  chainId: number;
   label: string;
   vendor: Vendor;
   name?: string;
@@ -104,6 +124,8 @@ export function checkedCandidate(input: {
   const quotedOut = decimal(input.quotedOut);
   const spender = input.spender === undefined || input.spender === null ? undefined : addressOf(input.spender);
   if (!to || !data || value === null || quotedOut === null || quotedOut === 0n || spender === null) return null;
+  if (!vendorContractAllowed(input.chainId, input.vendor, to)) return null;
+  if (spender && !vendorContractAllowed(input.chainId, input.vendor, spender)) return null;
   return {
     label: input.label,
     vendor: input.vendor,
@@ -117,28 +139,28 @@ export function checkedCandidate(input: {
 }
 
 /** LI.FI GET /v1/quote. */
-export function parseLifi(label: string, body: unknown): RouteCandidate | null {
+export function parseLifi(chainId: number, label: string, body: unknown): RouteCandidate | null {
   const root = record(body);
   const tx = record(root?.transactionRequest);
   const estimate = record(root?.estimate);
   if (!tx || !estimate) return null;
-  return checkedCandidate({ label, vendor: "LI.FI", to: tx.to, data: tx.data, value: tx.value ?? "0", spender: estimate.approvalAddress, quotedOut: estimate.toAmount });
+  return checkedCandidate({ chainId, label, vendor: "LI.FI", to: tx.to, data: tx.data, value: tx.value ?? "0", spender: estimate.approvalAddress, quotedOut: estimate.toAmount });
 }
 
 /** KyberSwap POST route/build. Approval goes to the router. */
-export function parseKyber(label: string, body: unknown): RouteCandidate | null {
+export function parseKyber(chainId: number, label: string, body: unknown): RouteCandidate | null {
   const root = record(body);
   const data = record(root?.data);
   if (!root || root.code !== 0 || !data) return null;
-  return checkedCandidate({ label, vendor: "KyberSwap", to: data.routerAddress, data: data.data, value: data.transactionValue ?? "0", quotedOut: data.amountOut });
+  return checkedCandidate({ chainId, label, vendor: "KyberSwap", to: data.routerAddress, data: data.data, value: data.transactionValue ?? "0", quotedOut: data.amountOut });
 }
 
 /** OpenOcean GET v4/<chain>/swap. Approval goes to the target contract. */
-export function parseOpenOcean(label: string, body: unknown): RouteCandidate | null {
+export function parseOpenOcean(chainId: number, label: string, body: unknown): RouteCandidate | null {
   const root = record(body);
   const data = record(root?.data);
   if (!root || Number(root.code) !== 200 || !data) return null;
-  return checkedCandidate({ label, vendor: "OpenOcean", to: data.to, data: data.data, value: data.value ?? "0", quotedOut: data.outAmount });
+  return checkedCandidate({ chainId, label, vendor: "OpenOcean", to: data.to, data: data.data, value: data.value ?? "0", quotedOut: data.outAmount });
 }
 
 async function getJson(url: string, options: VendorOptions, init: RequestInit = {}): Promise<unknown> {
@@ -178,7 +200,7 @@ export async function lifiRoute(leg: QuoteLeg, label: string, options: VendorOpt
   });
   const headers: Record<string, string> = { accept: "application/json" };
   if (options.lifiApiKey) headers["x-lifi-api-key"] = options.lifiApiKey;
-  const candidate = parseLifi(label, await getJson(`https://li.quest/v1/quote?${query}`, options, { headers }));
+  const candidate = parseLifi(leg.chainId, label, await getJson(`https://li.quest/v1/quote?${query}`, options, { headers }));
   if (!candidate) throw new Error("bad_response");
   return candidate;
 }
@@ -195,7 +217,7 @@ export async function kyberRoute(leg: QuoteLeg, label: string, options: VendorOp
     headers: { ...headers, "content-type": "application/json" },
     body: JSON.stringify({ routeSummary: summary, sender: leg.taker, recipient: leg.taker, slippageTolerance: Math.round((options.slippage ?? SLIPPAGE) * 10_000) }),
   });
-  const candidate = parseKyber(label, built);
+  const candidate = parseKyber(leg.chainId, label, built);
   if (!candidate) throw new Error("bad_response");
   return candidate;
 }
@@ -210,7 +232,7 @@ export async function openOceanRoute(leg: QuoteLeg, label: string, options: Vend
     slippage: String((options.slippage ?? SLIPPAGE) * 100),
     account: leg.taker,
   });
-  const candidate = parseOpenOcean(label, await getJson(`https://open-api.openocean.finance/v4/${slug(leg.chainId)}/swap?${query}`, options));
+  const candidate = parseOpenOcean(leg.chainId, label, await getJson(`https://open-api.openocean.finance/v4/${slug(leg.chainId)}/swap?${query}`, options));
   if (!candidate) throw new Error("bad_response");
   return candidate;
 }

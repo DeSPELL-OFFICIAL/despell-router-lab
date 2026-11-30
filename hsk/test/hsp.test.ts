@@ -67,8 +67,8 @@ test("simulated HSP: the payment signs a no-value message and confirms only for 
 
 type FakeRelay = { fetch: Fetch; requests: { path: string; auth: string | null; body: unknown }[] };
 
-/** A stand-in for the VM relay (despellwallet scripts/hsk-hackathon), answering in its shapes. */
-function fakeRelay(options: { routerKey: Hex; tamper?: "promise" | "signature" | "escrow" | "token" | "amount" | "recipient" }): FakeRelay {
+/** A stand-in for the seller's relay VM, answering in the shapes of its HTTP API. */
+function fakeRelay(options: { routerKey: Hex; tamper?: "promise" | "signature" | "escrow" | "token" | "amount" | "recipient" | "decimals" }): FakeRelay {
   const router = privateKeyToAccount(options.routerKey);
   const other = privateKeyToAccount(generatePrivateKey());
   const requests: FakeRelay["requests"] = [];
@@ -93,7 +93,8 @@ function fakeRelay(options: { routerKey: Hex; tamper?: "promise" | "signature" |
         chain_id: CHAIN,
         network: "sepolia",
         token: options.tamper === "token" ? ESCROW : TOKEN,
-        decimals: 6,
+        // A relay that claims 18 decimals would raise the payment cap by 10^12; the client must not take it.
+        decimals: options.tamper === "decimals" ? 18 : 6,
         price_usd: body.priceUsd,
         promise: promiseToJson(signed),
         promise_hash: promiseHash(signed),
@@ -157,7 +158,7 @@ function fakeRelay(options: { routerKey: Hex; tamper?: "promise" | "signature" |
 }
 
 function relayClient(relay: FakeRelay): HspClient {
-  return createRelayHspClient({ url: "https://relay.example", secret: SECRET, escrow: ESCROW, chainId: CHAIN, token: TOKEN, fetch: relay.fetch, nowSec: () => NOW });
+  return createRelayHspClient({ url: "https://relay.example", secret: SECRET, escrow: ESCROW, chainId: CHAIN, token: TOKEN, decimals: 6, fetch: relay.fetch, nowSec: () => NOW });
 }
 
 test("live relay: a promise signed by the relay's router opens the order and the payment completes", async () => {
@@ -190,6 +191,7 @@ test("live relay: a changed promise, a foreign signature or another escrow is re
     ["signature", "router_signature_invalid"],
     ["escrow", "relay_wrong_escrow"],
     ["token", "relay_wrong_escrow"],
+    ["decimals", "relay_bad_response"],
   ] as const) {
     const relay = fakeRelay({ routerKey: generatePrivateKey(), tamper });
     const hsp = relayClient(relay);
@@ -219,5 +221,5 @@ test("relay settings: https only (or localhost), and a long secret", () => {
   assert.equal(relayUrlAllowed("http://127.0.0.1:3103"), true);
   assert.equal(relayUrlAllowed("http://relay.example"), false);
   assert.equal(relayUrlAllowed("https://user:pw@relay.example"), false);
-  assert.throws(() => createRelayHspClient({ url: "https://relay.example", secret: "short", escrow: ESCROW, chainId: CHAIN, token: TOKEN }));
+  assert.throws(() => createRelayHspClient({ url: "https://relay.example", secret: "short", escrow: ESCROW, chainId: CHAIN, token: TOKEN, decimals: 6 }));
 });

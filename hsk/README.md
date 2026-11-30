@@ -19,8 +19,11 @@ Rules this folder keeps (same as the repository's):
   app never signs or sends a transaction; every money step is a card the person signs in their own wallet.
 - Cards fail closed: an unknown field, a mismatched hash, a signature that does not recover, or a simulation that did
   not pass turns the card off; it never guesses.
-- Before HSP QA allows our relay's IP, HSP is simulated and every HSP card says so (`mode.hsp = "simulated"`,
-  badge "HSP QA not allowed yet · simulated"). Nothing in that mode asks for a signature over a real token.
+- Before HSP QA allows our relay's IP, HSP is simulated and every HSP card says so (`simulated: true`,
+  `mode.hsp = "simulated"`, badge "HSP QA not allowed yet · simulated"). Nothing in that mode asks for a signature
+  over a real token.
+- In live mode the payment authorization is checked against values read from the settlement chain (the escrow's
+  `TOKEN()` and that token's `decimals()`), never against figures the relay sends.
 
 ## Tool API
 
@@ -135,7 +138,9 @@ The payment card then drives four card actions itself (not chat tools, the model
 route `POST /api/hsk/tools/<action>`:
 
 Each answer has the same envelope as the tools: `{ ok: true, card: { kind, ... } }`, or
-`{ ok: false, error, message }`. The fields below are inside `card`.
+`{ ok: false, error, message }`. The fields below are inside `card`; every action card (and the `hsp_payment` card)
+also carries `simulated` (true until HSP QA allows the relay), `mode` and `badges`. When `simulated` is true,
+`payment-safe` and `registered` describe the simulation, not a real payment.
 
 | Action | Body | `card` |
 | --- | --- | --- |
@@ -282,6 +287,7 @@ has no code is `not_deployed` and its `tx` is null.
     "sends": { "raw": "5000000", "formatted": "5", "token": "USDC" },
     "receives": { "raw": "…", "formatted": "…", "token": "WETH" } | null,   // from the simulation below
     "minReceives": { … } | null,          // Uniswap v3 routes: the minimum written into the calldata
+    "compared": { "block": "…", "out": { … }, "floor": { … } },  // this route at block N, and 98% of it
     "steps": [ { "kind": "approve", "tx": {…}, "spender": "0x…", "amount": "5000000" }, { "kind": "swap", "tx": {…} } ],
     "simulation": { "status": "passed" | "failed", "block": "latest", "reason": { "untrusted_text": "…" } | null },
     "builtAt": 1764500000,
@@ -291,9 +297,11 @@ has no code is `not_deployed` and its `tx` is null.
 ```
 
 The route's calldata is fetched again with `account` as sender and recipient (the comparison's calldata pays the
-public simulation address, so it is never reused for a real swap). The server simulates exactly `steps` from
-`account` at the latest block; `simulation.status` is `passed` only if exactly `sends.raw` USDC leaves `account`, at
-least one unit of WETH arrives at `account`, and nothing else leaves. The card turns its sign button on only when it
+public simulation address, so it is never reused for a real swap). It must call, and be approved to, that vendor's own
+router (LI.FI diamond, KyberSwap MetaAggregationRouterV2, OpenOcean exchange, Uniswap SwapRouter02; `src/vendors.ts`
+`VENDOR_CONTRACTS`), as every vendor route in the comparison must. The server simulates exactly `steps` from `account`
+at the latest block; `simulation.status` is `passed` only if exactly `sends.raw` USDC leaves `account`, nothing else
+leaves, and the WETH arriving at `account` is at least `compared.floor`: 98% of what the same route gave at block N. The card turns its sign button on only when it
 is `passed`, the same rule as the `/swap` card, and re-runs the tool right before sending if the quote is older than
 30 seconds. The approval covers this swap's amount only.
 
@@ -308,7 +316,8 @@ left, a new commitment is refused (`server_busy`).
 
 One payment per commitment and one verdict per commitment: `hsp_pay` never opens a second order (a failed status read
 is returned as the error), and once `verdict` has answered, it and `verify_best_execution` return that same verdict
-and comparison, so a signature over it stays valid.
+and comparison, so a signature over it stays valid. Calls that arrive at the same time share one comparison and one
+verdict.
 
 If a tool answers `unknown_commitment` (another server instance took the call), pass the `commitment` object from
 `seller_commitment`'s answer back in the optional `commitment` argument (every tool's schema has it). The server
