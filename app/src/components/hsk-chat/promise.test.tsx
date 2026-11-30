@@ -6,12 +6,12 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { WagmiProvider } from "wagmi";
 import { makeWagmiConfig } from "@/components/wallet/config";
-import { checkComparison, checkVerdict, diffBps, expectedVerdict, promiseResult } from "@/lib/hsk-chat/checks";
+import { checkComparison, checkUncompared, checkVerdict, diffBps, expectedVerdict, promiseResult } from "@/lib/hsk-chat/checks";
 import { modelView, SYSTEM } from "@/lib/hsk-chat/chat-server";
 import { runStubTool } from "@/lib/hsk-chat/stub-tools";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
-import type { ComparisonCard, Hex, OffersCard, PaymentCard, ToolAnswer, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
-import { comparisonPill, ComparisonView, VerdictView, type CardContext } from "./cards";
+import type { ComparisonCard, Hex, OffersCard, PaymentCard, ToolAnswer, TypedData, Uncompared, VerdictCard } from "@/lib/hsk-chat/types";
+import { comparisonPill, ComparisonView, UncomparedView, VerdictView, type CardContext } from "./cards";
 
 /*
   The promised output, counted again by the cards: the promisedOut of
@@ -339,5 +339,105 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
       expect(checkComparison(lied, commitment).problems).toContain("The sold route's rank cannot be counted from the rows.");
       expect(expectedVerdict(lied, commitment)).toBe("refund");
     }
+  });
+});
+
+describe("which rows count", { timeout: 30_000 }, () => {
+  const reverted = (r: ComparisonCard["rows"][number]) => ({ ...r, out: null, diffBps: null, verdict: "reverted" as const });
+  const nothing = (r: ComparisonCard["rows"][number]) => ({ ...r, out: weth(0n), diffBps: -10_000, verdict: "worse" as const });
+  const uncomparedOf = (c: ComparisonCard): Uncompared => ({ promiseDoc: c.promiseDoc, promiseHash: c.promiseHash, seller: c.seller, route: c.route!, blockNumber: c.blockNumber, rows: c.rows, promise: c.promise });
+
+  it("counts a row only when it gave something: two that did are no comparison for a promise that was kept", async () => {
+    const w = promising(await walk(), 0n);
+    for (const drop of [reverted, nothing]) {
+      // Sold and one of the buyer's own gave something; the other two did not.
+      const rows = w.comparison.rows.map((r, i) => (i === 1 || i === 3 ? drop(r) : r));
+      const best = rows.filter((r) => r.out).reduce((a, b) => (BigInt(b.out!.raw) > BigInt(a.out!.raw) ? b : a));
+      const c: ComparisonCard = { ...w.comparison, rows, best: { label: best.label, routeHash: best.routeHash, out: best.out! }, tca: { ...w.comparison.tca!, message: { ...w.comparison.tca!.message, bestRouteHash: best.routeHash } } };
+      expect(checkComparison(c, w.commitment).problems).toContain("Fewer than three routes gave something.");
+      expect(checkVerdict(w.verdict, w.commitment, c, w.payment).ok).toBe(false);
+    }
+  });
+
+  it("lets a broken promise be refunded however few rows are left, none of the buyer's own among them", async () => {
+    const w = promising(await walk(), 50n);
+    for (const rows of [
+      [w.comparison.rows[0]],
+      [w.comparison.rows[0], nothing(w.comparison.rows[2]), reverted(w.comparison.rows[3])],
+      // Not even who measured the others is needed: nothing is ranked.
+      w.comparison.rows.map((r) => ({ ...r, source: undefined })),
+    ]) {
+      const best = rows.filter((r) => r.out).reduce((a, b) => (BigInt(b.out!.raw) > BigInt(a.out!.raw) ? b : a));
+      const d = diffBps(w.out, BigInt(best.out!.raw));
+      const message = { ...w.comparison.tca!.message, bestRouteHash: best.routeHash, bestOut: best.out!.raw, diffBps: d };
+      const c: ComparisonCard = {
+        ...w.comparison,
+        rows: rows.map((r) => (r.sold ? { ...r, diffBps: d } : r)),
+        best: { label: best.label, routeHash: best.routeHash, out: best.out! },
+        sold: { ...w.comparison.sold, diffBps: d, sellerDiffBps: null, judgedDiffBps: null },
+        tca: { ...w.comparison.tca!, message },
+      };
+      expect(checkComparison(c, w.commitment)).toEqual({ ok: true, problems: [] });
+      const verdict = sign({ ...w.verdict, comparison: c }, { tca: message });
+      expect(checkVerdict(verdict, w.commitment, c, w.payment)).toEqual({ ok: true, problems: [] });
+      // The seller still gets nothing: a share is refused.
+      expect(checkVerdict(sign({ ...verdict, verdict: "partial", sellerShareBps: 5_000 }, { kind: 1, sellerShareBps: 5_000 }), w.commitment, c, w.payment).ok).toBe(false);
+    }
+  });
+
+  it("refunds a sold route that gave nothing", async () => {
+    const w = promising(await walk(), 0n);
+    const best = w.comparison.rows[1];
+    const message = { ...w.comparison.tca!.message, routeOut: "0", bestOut: best.out!.raw, bestRouteHash: best.routeHash, diffBps: -10_000 };
+    const c: ComparisonCard = {
+      ...w.comparison,
+      rows: w.comparison.rows.map((r) => (r.sold ? nothing(r) : r)),
+      best: { label: best.label, routeHash: best.routeHash, out: best.out! },
+      promise: { ...w.comparison.promise, measured: weth(0n), shortBps: -10_000, kept: false, noiseBand: false },
+      sold: { ...w.comparison.sold, verdict: "worse", rawVerdict: "worse", diffBps: -10_000, sellerDiffBps: null, judgedDiffBps: null, noiseBand: false },
+      tca: { ...w.comparison.tca!, message },
+    };
+    expect(checkComparison(c, w.commitment)).toEqual({ ok: true, problems: [] });
+    expect(expectedVerdict(c, w.commitment)).toBe("refund");
+  });
+
+  it("draws a broken promise where no route gave anything, without a record to sign", async () => {
+    const w = promising(await walk(), 0n);
+    const c: ComparisonCard = {
+      ...w.comparison,
+      rows: w.comparison.rows.map(reverted),
+      best: null,
+      tca: null,
+      promise: { ...w.comparison.promise, measured: null, shortBps: null, kept: false, noiseBand: false },
+      sold: { ...w.comparison.sold, verdict: "reverted", rawVerdict: "reverted", diffBps: null, sellerDiffBps: null, judgedDiffBps: null, noiseBand: false },
+    };
+    expect(checkComparison(c, w.commitment)).toEqual({ ok: true, problems: [] });
+    expect(renderToStaticMarkup(<ComparisonView card={c} ctx={ctx({ commitment: w.commitment })} />)).toContain("Promise broken");
+    // Nothing to sign from it, and a best or a record that no row gives is not accepted, nor a missing one that rows do give.
+    expect(checkVerdict(w.verdict, w.commitment, c, w.payment).ok).toBe(false);
+    expect(checkComparison({ ...c, best: w.comparison.best }, w.commitment).ok).toBe(false);
+    expect(checkComparison({ ...c, tca: w.comparison.tca }, w.commitment).ok).toBe(false);
+    for (const gone of [{ best: null }, { tca: null }, { best: null, tca: null }]) expect(checkComparison({ ...w.comparison, ...gone }, w.commitment).ok).toBe(false);
+  });
+
+  it("says a kept promise cannot be compared, and counts that itself", async () => {
+    const w = promising(await walk(), 0n);
+    const few = uncomparedOf({ ...w.comparison, rows: w.comparison.rows.map((r, i) => (i >= 2 ? reverted(r) : r)) });
+    const noBuyer = uncomparedOf({ ...w.comparison, rows: w.comparison.rows.map((r) => (r.source === "buyer" ? { ...r, source: "seller" as const } : r)) });
+    for (const u of [few, noBuyer]) expect(checkUncompared(u, w.commitment)).toEqual({ ok: true, problems: [] });
+    const html = renderToStaticMarkup(<UncomparedView card={few} message="TOOL MESSAGE" commitment={w.commitment} />);
+    expect(html).toContain("Cannot be compared");
+    expect(html).toContain("TOOL MESSAGE");
+    expect(html).not.toContain("<button");
+    // There was enough, or the promise was broken: the answer should have been a verdict.
+    expect(checkUncompared(uncomparedOf(w.comparison), w.commitment).problems).toContain("There was enough to compare, but no verdict was made.");
+    const broken = promising(await walk(), 50n);
+    const b = uncomparedOf({ ...broken.comparison, rows: broken.comparison.rows.slice(0, 2) });
+    expect(checkUncompared(b, broken.commitment).problems).toContain("The promise was broken, but no refund was made.");
+    // And it is the promise that was paid for.
+    expect(checkUncompared({ ...few, promise: { ...few.promise, kept: false } }, w.commitment).ok).toBe(false);
+    expect(checkUncompared({ ...few, blockNumber: "1" }, w.commitment).ok).toBe(false);
+    expect(checkUncompared({ ...few, promiseDoc: broken.comparison.promiseDoc, promiseHash: broken.comparison.promiseHash }, w.commitment).ok).toBe(false);
+    expect(checkUncompared(few, undefined).ok).toBe(false);
   });
 });

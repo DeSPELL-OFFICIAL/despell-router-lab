@@ -528,6 +528,19 @@ describe("tool runner edges", () => {
     expect(toolParts(await turn(messages, run)).map((x) => x.type)).toEqual(["tool-verify_best_execution", "tool-verdict"]);
   });
 
+  it("lets the person start again when a paid sale could not be compared", () => {
+    const paid = [
+      { type: "tool" as const, name: "seller_offers" as const, ok: true, commitmentId: "c_1" },
+      { type: "tool" as const, name: "hsp_pay" as const, ok: true, commitmentId: "c_1" },
+      { type: "signed" as const, step: "payment" as const, commitmentId: "c_1" },
+    ];
+    for (const [name, error] of [["verify_best_execution", "not_enough_candidates"], ["verdict", "not_enough_candidates"], ["verdict", "no_best_route"]] as const) {
+      expect(flowState([...paid, { type: "tool", name, ok: false, error }]).next).toContain("seller_offers");
+    }
+    // A node that could not simulate is asked again, not left.
+    expect(flowState([...paid, { type: "tool", name: "verify_best_execution", ok: false, error: "simulation_unavailable" }]).next).toEqual(["verify_best_execution"]);
+  });
+
   it("ends on refused offers without opening anything, and takes a new request", async () => {
     let refuse = true;
     const run: RunTool = async (name, args) => (name === "seller_offers" && refuse ? { ok: false, error: "not_enough_candidates", message: "x" } : runStubTool(name, args));

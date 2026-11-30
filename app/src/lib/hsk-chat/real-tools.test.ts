@@ -4,13 +4,13 @@ import { getAddress, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { handleChat } from "./chat-server";
-import { checkComparison, checkOffers, checkVerdict, KNOWN_ROUTERS, PROMISE_DOMAIN, PROMISE_FIELDS } from "./checks";
+import { checkComparison, checkOffers, checkUncompared, checkVerdict, KNOWN_ROUTERS, PROMISE_DOMAIN, PROMISE_FIELDS } from "./checks";
 import { chatLimits } from "./guard";
 import { type HskUIMessage } from "./messages";
 import { makeChatModel } from "./model";
 import { statesFromMessages } from "./state";
 import { toViemTypedData } from "./typed-data";
-import type { ComparisonCard, OffersCard, PaymentCard, RunTool, ToolAnswer, TypedData, VerdictCard } from "./types";
+import type { ComparisonCard, OffersCard, PaymentCard, RunTool, ToolAnswer, TypedData, Uncompared, VerdictCard } from "./types";
 
 /*
   The chat with the real tools and a made-up market (no network): what leaves
@@ -27,7 +27,9 @@ const VENDORS = [
 const NAMES = /LI\.FI|KyberSwap|OpenOcean|Uniswap/i;
 
 /** A market where every route gives its own recognisable amount; everything quoted or measured is written down. */
-function makeMarket(pick: number, outs: Record<string, bigint>) {
+function makeMarket(pick: number, outs: Record<string, bigint>, late?: (r: { label: string; vendor: string }) => bigint | "reverted" | undefined) {
+  /** Once set, `late` decides what a route gives: a node that answers otherwise after the fee is paid. */
+  const paid = { now: false };
   const seen = { targets: new Set<string>(), data: new Set<string>(), outs: new Set<string>() };
   const note = (r: { to: string; data: string }) => {
     seen.targets.add(r.to.toLowerCase().slice(2));
@@ -52,13 +54,15 @@ function makeMarket(pick: number, outs: Record<string, bigint>) {
       return { candidates, failures: [] };
     },
     measure: async (_l, r) => {
-      const out = outs[r.vendor] ?? 2_300_000_000_000_001n;
       note(r);
+      const after = paid.now ? late?.(r) : undefined;
+      if (after === "reverted") return { kind: "reverted" as const, cause: "execution" as const, reason: "late", gasUsed: null };
+      const out = after ?? outs[r.vendor] ?? 2_300_000_000_000_001n;
       seen.outs.add(out.toString());
       return { kind: "ok" as const, out, sent: 5_000_000n, gasUsed: 1 };
     },
   } as Market;
-  return { market, seen };
+  return { market, seen, paid };
 }
 
 function realTools(market: Market): RunTool {
@@ -91,6 +95,23 @@ async function turn(messages: HskUIMessage[], run: RunTool) {
   for await (const m of readUIMessageStream<HskUIMessage>({ stream: new ReadableStream({ start(c) { chunks.forEach((x) => c.enqueue(x)); c.close(); } }) })) reply = m;
   messages.push(reply!);
   return { reply: reply!, page, model: prompts.join("\n") };
+}
+
+/** Pays on the card, as the page does, and reports it. */
+async function payOnCard(messages: HskUIMessage[], run: RunTool, id: string, flowId: string) {
+  const payer = privateKeyToAccount(generatePrivateKey());
+  let state = { ...(statesFromMessages(messages).get(id) ?? {}) };
+  const step = async (name: string, args: Record<string, unknown>) => {
+    const a = (await run(name, { commitmentId: id, flowId, ...args, state })) as unknown as { ok: boolean; card: Record<string, unknown>; state?: Record<string, string> };
+    expect(a.ok, `${name}: ${JSON.stringify(a).slice(0, 200)}`).toBe(true);
+    state = { ...state, ...(a.state ?? {}) };
+    return a.card;
+  };
+  const prep = (await step("hsp_prepare", { payer: payer.address })) as { typedData: TypedData; payTo: string; payer: string; amountRaw: string };
+  const confirmed = { payTo: prep.payTo, payer: prep.payer, amountRaw: prep.amountRaw };
+  await step("hsp_finalize", { signature: await payer.signTypedData(toViemTypedData(prep.typedData)), confirmed });
+  await step("hsp_submit", { confirmed });
+  messages.push(user("I paid.", { hsk: { step: "payment", commitmentId: id, flowId, state: { p: state.p! } } }));
 }
 
 const MARKETS: Array<[string, number, Record<string, bigint>, "buy" | "refund"]> = [
@@ -130,21 +151,7 @@ describe("the chat with the real tools", { timeout: 30_000 }, () => {
       expect(card.choice.sellerId).toBe(seller);
       expect(checkOffers(card, Date.now())).toEqual({ ok: true, problems: [] });
 
-      // Pay on the card, as the page does.
-      const payer = privateKeyToAccount(generatePrivateKey());
-      const flowId = (payment.card as PaymentCard).flowId;
-      let state = { ...(statesFromMessages(messages).get(id) ?? {}) };
-      const step = async (name: string, args: Record<string, unknown>) => {
-        const a = (await run(name, { commitmentId: id, flowId, ...args, state })) as unknown as { ok: boolean; card: Record<string, unknown>; state?: Record<string, string> };
-        expect(a.ok, `${name}: ${JSON.stringify(a).slice(0, 200)}`).toBe(true);
-        state = { ...state, ...(a.state ?? {}) };
-        return a.card;
-      };
-      const prep = (await step("hsp_prepare", { payer: payer.address })) as { typedData: TypedData; payTo: string; payer: string; amountRaw: string };
-      const confirmed = { payTo: prep.payTo, payer: prep.payer, amountRaw: prep.amountRaw };
-      await step("hsp_finalize", { signature: await payer.signTypedData(toViemTypedData(prep.typedData)), confirmed });
-      await step("hsp_submit", { confirmed });
-      messages.push(user("I paid.", { hsk: { step: "payment", commitmentId: id, flowId, state: { p: state.p! } } }));
+      await payOnCard(messages, run, id, (payment.card as PaymentCard).flowId);
       const checked = await turn(messages, run);
       const [comparison, made] = outputs(checked.reply);
       const cmp = comparison.card as ComparisonCard;
@@ -158,4 +165,65 @@ describe("the chat with the real tools", { timeout: 30_000 }, () => {
       for (const s of seen.outs) expect(checked.model).not.toContain(s);
     });
   }
+
+  const OUTS = MARKETS[0][2];
+  const isSold = (r: { label: string }) => r.label === "sold";
+  /** One sale from Alder, in a market that answers otherwise after the fee is paid. */
+  async function sale(late: (r: { label: string; vendor: string }) => bigint | "reverted" | undefined) {
+    const { market, paid } = makeMarket(0, OUTS, late);
+    const run = realTools(market);
+    const messages = [user("Buy WETH with 5 USDC on Base.")];
+    const [offers, payment] = outputs((await turn(messages, run)).reply);
+    await payOnCard(messages, run, offers.commitmentId, (payment.card as PaymentCard).flowId);
+    paid.now = true;
+    const checked = await turn(messages, run);
+    return { offers: offers.card as OffersCard, payment: payment.card as PaymentCard, answers: outputs(checked.reply), checked };
+  }
+
+  it("agrees with the tools on a refund for a sold route that reverted or gave nothing, with too few rows left to rank", async () => {
+    for (const late of [
+      (r: { label: string }) => (isSold(r) || r.label !== "buyer_1" ? ("reverted" as const) : undefined),
+      (r: { label: string }) => (isSold(r) ? 0n : r.label === "buyer_1" ? undefined : ("reverted" as const)),
+      (r: { label: string }) => (isSold(r) ? 1_000n : r.label === "buyer_1" ? 0n : ("reverted" as const)),
+    ]) {
+      const { offers, payment, answers } = await sale(late);
+      const [comparison, made] = answers;
+      const cmp = comparison.card as ComparisonCard;
+      expect(checkComparison(cmp, offers)).toEqual({ ok: true, problems: [] });
+      expect((made.card as VerdictCard).verdict).toBe("refund");
+      expect(checkVerdict(made.card as VerdictCard, offers, cmp, payment)).toEqual({ ok: true, problems: [] });
+    }
+  });
+
+  it("agrees with the tools that a kept promise with too little to compare has no verdict", async () => {
+    for (const late of [(r: { label: string }) => (isSold(r) || r.label === "buyer_1" ? undefined : ("reverted" as const)), (r: { label: string }) => (isSold(r) || r.label === "buyer_1" ? undefined : 0n)]) {
+      const { offers, answers, checked } = await sale(late);
+      expect(answers).toHaveLength(1);
+      const answer = answers[0] as unknown as { ok: boolean; error: string; message: string; uncompared: Uncompared };
+      expect(answer).toMatchObject({ ok: false, error: "not_enough_candidates" });
+      expect(checkUncompared(answer.uncompared, offers)).toEqual({ ok: true, problems: [] });
+      expect(answer.message).toMatch(/anyone can return the fee/);
+      expect(checked.model).not.toMatch(NAMES);
+      expect(checked.model).toContain("anyone can return the fee to the buyer after the escrow's deadline.");
+    }
+  });
+
+  it("agrees with the tools that nothing is signed where no route gave anything", async () => {
+    const { offers, answers } = await sale(() => "reverted");
+    const cmp = answers[0].card as ComparisonCard;
+    expect([cmp.best, cmp.tca]).toEqual([null, null]);
+    expect(checkComparison(cmp, offers)).toEqual({ ok: true, problems: [] });
+    expect(answers[1]).toMatchObject({ ok: false, error: "no_best_route" });
+  });
+
+  it("is refused before paying when a quote reverts or gives nothing and too few are left", async () => {
+    for (const bad of ["reverted", 0n] as const) {
+      const { market, paid } = makeMarket(0, OUTS, (r) => (r.label.startsWith("buyer_") && r.label !== "buyer_1" ? bad : undefined));
+      paid.now = true;
+      const messages = [user("Buy WETH with 5 USDC on Base.")];
+      const answers = outputs((await turn(messages, realTools(market))).reply);
+      expect(answers).toHaveLength(1);
+      expect(answers[0]).toMatchObject({ ok: false, error: "not_enough_candidates" });
+    }
+  });
 });

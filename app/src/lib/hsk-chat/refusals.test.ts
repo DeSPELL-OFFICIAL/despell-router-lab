@@ -48,6 +48,15 @@ describe("refused steps", () => {
     }
   });
 
+  it("says a paid sale that cannot be compared as the tools say it, whole, and shows the model none of its rows", () => {
+    const message = `The promise was kept, but fewer than three routes gave something. ${"w".repeat(150)} Without a verdict, anyone can return the fee to the buyer after the escrow's deadline.`;
+    const a = { ok: false, error: "not_enough_candidates", message, uncompared: { rows: [{ vendor: "SECRET" }] } } as unknown as ToolAnswer;
+    for (const tool of ["verify_best_execution", "verdict"]) {
+      expect(refusalText(tool, a)).toBe(message);
+      expect(modelView(a, tool)).toEqual({ ok: false, error: "not_enough_candidates", message });
+    }
+  });
+
   it("passes any other refusal on as the tools say it, capped for the model", () => {
     expect(refusalText("seller_offers", no("amount_out_of_range", "Between 1 and 100 USDC."))).toBe("Between 1 and 100 USDC.");
     expect((modelView(no("x", "m".repeat(5_000)), "hsp_pay").message as string).length).toBeLessThanOrEqual(240);
