@@ -272,11 +272,16 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
 
 const VERDICT_TEXT: Record<string, string> = { best: "Best", within_tolerance: "Within tolerance", worse: "Worse", reverted: "Reverted" };
 
+/** "Best" only when the sold route really gave the most; a route passed by the noise or fresh-quote allowance says so. */
+export function comparisonPill(card: ComparisonCard): string {
+  return card.sold.verdict === "best" && card.sold.diffBps !== 0 ? "Within allowance" : VERDICT_TEXT[card.sold.verdict] ?? "";
+}
+
 export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardContext }) {
   const check = checkComparison(card, ctx.commitment);
   const tone = card.sold.verdict === "best" ? "ok" : card.sold.verdict === "within_tolerance" ? "partial" : "stop";
   return (
-    <CardShell title="Same-block check" scope={`· ${card.chain.name} · block ${card.blockNumber}`} kind="same_block_comparison" meta={<Pill accent={tone === "ok"}>{VERDICT_TEXT[card.sold.verdict]}</Pill>}>
+    <CardShell title="Same-block check" scope={`· ${card.chain.name} · block ${card.blockNumber}`} kind="same_block_comparison" meta={<Pill accent={tone === "ok"}>{comparisonPill(card)}</Pill>}>
       <p className="hsk-basis">{card.basis}. Tolerance {card.toleranceBps} bps.</p>
       <div className="lab-table-wrap">
         <table className="lab-table hsk-table">

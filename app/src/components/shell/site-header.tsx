@@ -1,3 +1,4 @@
+import { BrandSub } from "./brand";
 import { ThemeToggle } from "./theme-toggle";
 import { WalletSlot } from "./wallet-slot";
 
@@ -10,7 +11,7 @@ export function SiteHeader() {
   return (
     <header className="lab-header">
       <span className="lab-brand">
-        DeSpell <span className="lab-brand-sub">Router Lab</span>
+        DeSpell <BrandSub />
       </span>
       <div className="lab-header-end">
         <ThemeToggle />

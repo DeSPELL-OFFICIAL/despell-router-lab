@@ -1,17 +1,10 @@
 /* /hsk: the chat column, its bubbles and the cards inside it. Colours only from tokens.css. */
 
-.hsk-main { max-width: 760px; }
+.hsk-main { max-width: 760px; padding-top: 24px; padding-bottom: 24px; gap: 16px; }
 .hsk-chat { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
-.hsk-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.hsk-chip:disabled { opacity: 0.55; cursor: default; }
 
-.hsk-rail { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; font-size: 12px; color: var(--ds-fg-dim); }
-.hsk-rail li { padding: 6px 0 0; border-top: 2px solid var(--ds-line-3); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hsk-rail li[data-state="done"] { border-color: var(--ds-accent-a40); color: var(--ds-fg); }
-.hsk-rail li[data-state="now"] { border-color: var(--ds-accent-ink); color: var(--ds-accent-ink); font-weight: 600; }
 
-.hsk-log { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-height: 160px; padding: 16px; border-radius: var(--ds-r-card); border: 1px solid var(--ds-line-3); background: var(--ds-glass-card); }
-.hsk-empty { margin: 0; color: var(--ds-fg-dim); font-size: 14px; }
+.hsk-log { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; min-height: 50dvh; }
 .hsk-msg { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
 .hsk-msg.is-user { justify-items: end; }
 .hsk-bubble { margin: 0; max-width: 85%; padding: 8px 12px; border-radius: 14px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -30,17 +23,23 @@
 .hsk-table tr[data-sold][data-verdict="worse"] td { color: var(--ds-danger); }
 .hsk-table tr[data-sold][data-verdict="within_tolerance"] td { color: var(--ds-warn); }
 
-.hsk-composer { display: flex; gap: 8px; }
-.hsk-input { flex: 1; min-width: 0; min-height: var(--ds-hit-lg); padding: 0 14px; border-radius: var(--ds-r-lg); border: 1px solid var(--ds-line-4); background: var(--ds-glass); color: var(--ds-fg); font: inherit; font-size: 15px; }
+.hsk-bar { display: flex; justify-content: flex-end; }
+.hsk-composer { position: relative; }
+.hsk-chat .hsk-composer { position: sticky; bottom: 12px; }
+.hsk-input { width: 100%; min-height: 56px; padding: 0 60px 0 18px; border-radius: 18px; border: 1px solid var(--ds-line-4); background: var(--ds-bg); color: var(--ds-fg); font: inherit; font-size: 16px; }
 .hsk-input:focus-visible { outline: 2px solid var(--ds-accent-ink); outline-offset: 1px; }
 .hsk-input:disabled { opacity: 0.6; }
+.hsk-send { position: absolute; right: 8px; top: 8px; width: 40px; height: 40px; border: 0; border-radius: 12px; background: var(--ds-accent); color: var(--ds-on-accent); font: inherit; font-size: 18px; font-weight: 700; cursor: pointer; }
+.hsk-send:disabled { opacity: 0.35; cursor: default; }
+.hsk-send.is-stop { background: var(--ds-surface-track); color: var(--ds-fg); font-size: 12px; }
+.hsk-send:focus-visible { outline: 2px solid var(--ds-accent-ink); outline-offset: 2px; }
+.hsk-bubble a { color: var(--ds-accent-ink); }
 .hsk-foot { margin: 0; font-size: 12px; color: var(--ds-fg-dim); }
 
 @media (max-width: 640px) {
-  .hsk-log { padding: 10px; }
+  .hsk-log { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; min-height: 50dvh; }
   .hsk-bubble { max-width: 92%; }
-  .hsk-rail { font-size: 11px; gap: 4px; }
-}
+  }
 
 /* Card heads in the chat column: let the scope drop under the title instead of cutting it off. */
 .hsk-card .ds-card-head { flex-wrap: wrap; row-gap: 4px; }

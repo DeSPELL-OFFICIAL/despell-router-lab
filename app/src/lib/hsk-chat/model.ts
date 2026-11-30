@@ -19,7 +19,7 @@ export function makeChatModel(config: Exclude<ChatModelConfig, { kind: "off" }>)
 }
 
 const LINES: Record<string, string> = {
-  seller_commitment: "I'll ask the seller router for a signed best-execution promise for that swap.",
+  seller_commitment: "I'll ask the seller router for a best-execution promise for that swap.",
   hsp_pay: "The promise is in. The route fee is paid through HSP, so I'm opening the payment card.",
   verify_best_execution: "Payment confirmed. Now I check the promise myself: every route simulated at the same block.",
   verdict: "Here is the verdict from that comparison. You sign it, not me.",
@@ -72,7 +72,7 @@ export function scriptedStep(options: Pick<LanguageModelV4CallOptions, "prompt" 
   }
   const prev = lastToolName(options.prompt);
   if (prev && WAIT[prev]) return { text: WAIT[prev], call: null };
-  return { text: "Tell me what to buy, for example: buy WETH with 4 USDC on Base under a best-execution promise.", call: null };
+  return { text: "Tell me what to buy, for example: swap 4 USDC to WETH on Base. This demo gives WETH, not ETH.", call: null };
 }
 
 const USAGE = {
