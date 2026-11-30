@@ -1,5 +1,6 @@
 import { runHskTool } from "@/lib/hsk/tools";
 import { MEASURING_TOOLS, takeMeasuringCall } from "@/lib/hsk/measuring-limit";
+import { callerAddress, createChatGate } from "@/lib/hsk-chat/guard";
 import { createRateLimit } from "@/lib/rate-limit";
 
 /*
@@ -16,6 +17,8 @@ const CARD_ACTIONS = new Set(["hsp_prepare", "hsp_finalize", "hsp_submit", "hsp_
 const MAX_BODY_CHARS = 64 * 1024;
 // Measuring tools share one counter with the /hsk chat and its cards (lib/hsk/measuring-limit.ts).
 const takeOther = createRateLimit(120, 60_000);
+const takePerAddress = createChatGate();
+const MEASURING_PER_ADDRESS = { perAddressPerMinute: 6, globalPerMinute: 1_000 };
 
 function refuse(status: number, error: string, message: string) {
   return Response.json({ ok: false, error, message }, { status });
@@ -24,7 +27,6 @@ function refuse(status: number, error: string, message: string) {
 export async function POST(request: Request, { params }: { params: Promise<{ tool: string }> }) {
   const { tool } = await params;
   if (!CHAT_TOOLS.has(tool) && !CARD_ACTIONS.has(tool)) return refuse(404, "unknown_tool", "There is no such tool.");
-  if (!(MEASURING_TOOLS.has(tool) ? takeMeasuringCall(tool) : takeOther())) return refuse(429, "rate_limited", "Too many calls right now. Try again in a minute.");
   const text = await request.text();
   if (text.length > MAX_BODY_CHARS) return refuse(413, "too_large", "The request body is too large.");
   let args: unknown = {};
@@ -35,5 +37,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ too
       return refuse(400, "invalid_json", "The request body is not JSON.");
     }
   }
+  // Counted only for a well-formed request. A measuring tool first passes this caller's own share, then the counter
+  // it shares with the /hsk chat and its cards, so one caller cannot use up the chat's checks.
+  const allowed = MEASURING_TOOLS.has(tool)
+    ? takePerAddress(callerAddress(request.headers), MEASURING_PER_ADDRESS) && takeMeasuringCall(tool)
+    : takeOther();
+  if (!allowed) return refuse(429, "rate_limited", "Too many calls right now. Try again in a minute.");
   return Response.json(await runHskTool(tool, args), { headers: { "cache-control": "no-store" } });
 }
