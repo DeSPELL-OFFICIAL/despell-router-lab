@@ -1,3 +1,4 @@
+import { takeMeasuringCall } from "@/lib/hsk/measuring-limit";
 import { runHskTool } from "@/lib/hsk/tools";
 import { runStubTool } from "./stub-tools";
 import type { RunTool, ToolAnswer } from "./types";
@@ -61,7 +62,9 @@ export function httpRunner(base: string, fetchImpl: typeof fetch = fetch): RunTo
   };
 }
 
-export const runTool: RunTool = (name, args) => {
+export const runTool: RunTool = async (name, args) => {
+  // Quote-and-simulate tools share one per-process counter with /api/hsk/tools (lib/hsk/measuring-limit.ts).
+  if (!takeMeasuringCall(name)) return { ok: false, error: "rate_limited", message: "Too many checks right now. Try again in a minute." };
   const mode = toolsMode();
   if (mode.kind === "http") return httpRunner(mode.base)(name, args);
   if (mode.kind === "stub") return runStubTool(name, args);

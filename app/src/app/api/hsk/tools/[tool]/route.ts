@@ -1,4 +1,5 @@
 import { runHskTool } from "@/lib/hsk/tools";
+import { MEASURING_TOOLS, takeMeasuringCall } from "@/lib/hsk/measuring-limit";
 import { createRateLimit } from "@/lib/rate-limit";
 
 /*
@@ -12,11 +13,8 @@ export const maxDuration = 60;
 
 const CHAT_TOOLS = new Set(["seller_commitment", "hsp_pay", "verify_best_execution", "verdict", "settle_and_record", "swap_card"]);
 const CARD_ACTIONS = new Set(["hsp_prepare", "hsp_finalize", "hsp_submit", "hsp_status"]);
-/** Tools that fetch vendor quotes and run simulations: each costs several outside calls. */
-const MEASURING = new Set(["seller_commitment", "verify_best_execution", "verdict", "swap_card"]);
-
 const MAX_BODY_CHARS = 64 * 1024;
-const takeMeasuring = createRateLimit(30, 60_000);
+// Measuring tools share one counter with the /hsk chat and its cards (lib/hsk/measuring-limit.ts).
 const takeOther = createRateLimit(120, 60_000);
 
 function refuse(status: number, error: string, message: string) {
@@ -26,7 +24,7 @@ function refuse(status: number, error: string, message: string) {
 export async function POST(request: Request, { params }: { params: Promise<{ tool: string }> }) {
   const { tool } = await params;
   if (!CHAT_TOOLS.has(tool) && !CARD_ACTIONS.has(tool)) return refuse(404, "unknown_tool", "There is no such tool.");
-  if (!(MEASURING.has(tool) ? takeMeasuring() : takeOther())) return refuse(429, "rate_limited", "Too many calls right now. Try again in a minute.");
+  if (!(MEASURING_TOOLS.has(tool) ? takeMeasuringCall(tool) : takeOther())) return refuse(429, "rate_limited", "Too many calls right now. Try again in a minute.");
   const text = await request.text();
   if (text.length > MAX_BODY_CHARS) return refuse(413, "too_large", "The request body is too large.");
   let args: unknown = {};
