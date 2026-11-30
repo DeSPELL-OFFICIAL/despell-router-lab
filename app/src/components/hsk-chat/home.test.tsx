@@ -8,7 +8,9 @@ import { modelView, SYSTEM } from "@/lib/hsk-chat/chat-server";
 import { refundChoice } from "@/lib/hsk-chat/flow";
 import type { ComparisonCard, ToolAnswer } from "@/lib/hsk-chat/types";
 import { comparisonPill } from "./cards";
-import { HskChat, HOME_PROMPTS, proofParts, REFUND_PROMPTS, RefundChoice } from "./hsk-chat";
+import { SLOW_LINE } from "@/lib/hsk-chat/answer";
+import type { HskUIMessage } from "@/lib/hsk-chat/messages";
+import { canSendAgain, HskChat, HOME_PROMPTS, proofParts, REFUND_PROMPTS, RefundChoice } from "./hsk-chat";
 
 /*
   The first screen: one line, one input, five things a person would type. What the page can do shows up as the answer
@@ -65,6 +67,18 @@ describe("/hsk first screen", () => {
     expect(last).toContain("Swap on the best route you found");
     expect(last).not.toContain("Try another seller");
     expect(SYSTEM).toMatch(/never choose for them/);
+  });
+
+  it("offers the same words again when the model was too slow, and only then", () => {
+    const msg = (role: "user" | "assistant", text: string) => ({ id: role + text, role, parts: [{ type: "text" as const, text }] });
+    const slow = [msg("user", "Swap 4 USDC to WETH on Base"), msg("assistant", `One whole sentence. ${SLOW_LINE}`)] as HskUIMessage[];
+    expect(canSendAgain(slow)).toBe("Swap 4 USDC to WETH on Base");
+    expect(canSendAgain(slow.slice(0, 1))).toBeNull();
+    expect(canSendAgain([])).toBeNull();
+    expect(canSendAgain([slow[0], msg("assistant", "The payment card is open.")] as HskUIMessage[])).toBeNull();
+    expect(canSendAgain([...slow, msg("user", "hello")] as HskUIMessage[])).toBeNull();
+    // Once a tool ran there is something on screen that sending again would drop.
+    expect(canSendAgain([slow[0], { ...slow[1], parts: [{ type: "tool-seller_offers", toolCallId: "t", state: "output-available", input: {}, output: { ok: true } }, ...slow[1].parts] }] as unknown as HskUIMessage[])).toBeNull();
   });
 
   it("drops Router Lab from the header on /hsk only", () => {

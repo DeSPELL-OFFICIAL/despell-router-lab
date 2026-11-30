@@ -28,8 +28,9 @@ Rules this folder keeps (same as the repository's):
 
 ## Tool API
 
-The chat model (DeepInfra) calls seven tools. The app runs them on the server; the model sees the JSON result and the
-page draws a card from `card`.
+There are seven tools. The app runs them on the server: for the chat model (DeepInfra), and itself where nothing is left
+for a model to read (after a verdict's signature, and where the model is slow or stops). The model sees a short status
+of each result; the page draws a card from `card`.
 
 - HTTP: `POST /api/hsk/tools/<tool>` with the JSON arguments as the body. `GET /api/hsk/tools` lists the seven tools
   as OpenAI-style function definitions (`{ type: "function", function: { name, description, parameters } }`), ready

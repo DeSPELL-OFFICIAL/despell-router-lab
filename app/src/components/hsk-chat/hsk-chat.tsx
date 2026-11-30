@@ -7,6 +7,7 @@ import { useConnection } from "wagmi";
 import { ChatLanding, PromptList, type LandingPrompt } from "@/components/landing/chat-landing";
 import { useWalletPicker } from "@/components/wallet/providers";
 import { flowState } from "@/lib/hsk-chat/flow";
+import { SLOW_LINE } from "@/lib/hsk-chat/answer";
 import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "@/lib/hsk-chat/messages";
 import { refusalText } from "@/lib/hsk-chat/refusals";
 import { statesFromMessages, type HskState } from "@/lib/hsk-chat/state";
@@ -15,8 +16,9 @@ import { ComparisonView, explorerTx, OffersView, PaymentView, SettleView, SwapVi
 
 /*
   The /hsk chat. It opens as a plain chat: one line, the input, a few things to
-  type. The model answers and calls the one tool the server opened, and each
-  tool answer is drawn as a card. The cards report the person's two signatures
+  type. The model answers and calls the one tool the server opened, or the
+  server runs the fixed steps itself (answer.ts), and each tool answer is drawn
+  as a card. The cards report the person's two signatures
   back as message metadata. The connected wallet travels in the request body,
   beside the messages, so the model never picks it.
 */
@@ -61,6 +63,14 @@ export const REFUND_PROMPTS: readonly LandingPrompt[] = [
   { text: "Swap on the best route you found", mark: "SWAP" },
   { text: "Try another seller", mark: "NEXT" },
 ];
+
+/** The person's last words when the model was too slow for them and nothing ran: they can be sent again as they are. */
+export function canSendAgain(messages: readonly HskUIMessage[]): string | null {
+  const [asked, reply] = messages.slice(-2);
+  if (asked?.role !== "user" || reply?.role !== "assistant" || reply.parts.some((p) => p.type.startsWith("tool-"))) return null;
+  const text = (m: HskUIMessage) => m.parts.map((p) => (p.type === "text" ? p.text : "")).join(" ").trim();
+  return text(reply).endsWith(SLOW_LINE) ? text(asked) || null : null;
+}
 
 export function RefundChoice({ moreSellers, disabled, onPick }: { moreSellers: boolean; disabled: boolean; onPick: (text: string) => void }) {
   return <PromptList prompts={moreSellers ? REFUND_PROMPTS : REFUND_PROMPTS.slice(0, 1)} disabled={disabled} onPick={onPick} />;
@@ -130,7 +140,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
       }),
   );
   const chat = useChat<HskUIMessage>({ transport });
-  const { messages, setMessages, status, error, stop } = chat;
+  const { messages, setMessages, status, error, stop, regenerate } = chat;
   // The wallet goes beside the messages on every request, never through the model.
   const sendMessage = (message: Parameters<typeof chat.sendMessage>[0]) => chat.sendMessage(message, { body: account ? { account } : {} });
   const busy = status === "submitted" || status === "streaming";
@@ -252,6 +262,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
   });
 
   const closed = modelLabel === null;
+  const again = canSendAgain(messages);
 
   const composer = (
     <form className="hsk-composer" onSubmit={onSubmit}>
@@ -374,6 +385,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
         {flow.choose && !busy && (
           <RefundChoice moreSellers={Boolean(flow.commitmentId && known.commitments.get(flow.commitmentId)?.offers.some((o) => o.status === "open"))} disabled={closed} onPick={(text) => void sendMessage({ text })} />
         )}
+        {again && !busy && <PromptList prompts={[{ text: again, mark: "AGAIN" }]} disabled={closed} onPick={() => void regenerate({ body: account ? { account } : {} })} />}
         {status === "submitted" && <p className="hsk-tool-line" role="status">Thinking…</p>}
         {error && (
           <p className="hsk-tool-line hsk-error" role="alert">
@@ -385,7 +397,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
       {composer}
       <p className="hsk-foot">
         {modelLabel ?? "LLM not configured"}
-        {toolsLabel ? ` · ${toolsLabel}` : ""} · The model only talks and picks the next step; every number on a card comes from the tools, and nothing moves until you sign.
+        {toolsLabel ? ` · ${toolsLabel}` : ""} · The model talks and takes your request; after you sign a verdict the server runs the fixed steps. Every number on a card comes from the tools, and nothing moves until you sign.
       </p>
     </section>
   );

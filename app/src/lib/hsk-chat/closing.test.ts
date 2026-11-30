@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { closingText, withClosing, type Result } from "./closing";
+import { closingText, type Result } from "./closing";
 import type { OffersCard, VerdictCard } from "./types";
-import type { UIMessageChunk } from "ai";
 
 /*
   How an answer after the verdict's signature ends: our words, from the tool's answers, never the model's.
@@ -65,7 +64,7 @@ describe("how an answer after the signature ends", () => {
     expect(closingText([no("settle_and_record", "bad_signature", "The verdict signature is not from the payer.")], verdict(), OPEN)).toBe("The verdict signature is not from the payer.");
     expect(closingText([settle("simulated", "ready"), no("swap_card", "rate_limited", "Too many checks right now.")], verdict("buy"), OPEN)).toMatch(/Too many checks right now\.$/);
     // Long words from a tool are not passed on whole.
-    expect(closingText([no("settle_and_record", "x", "m".repeat(5_000))], verdict(), OPEN)!.length).toBeLessThanOrEqual(400);
+    expect(closingText([no("settle_and_record", "x", "m".repeat(5_000))], verdict(), OPEN)!.length).toBeLessThanOrEqual(480);
   });
 
   it("leaves the verdict to its card when its values do not go together, and closes nothing else", () => {
@@ -73,43 +72,5 @@ describe("how an answer after the signature ends", () => {
     expect(closingText([settle("simulated", "ready")], odd, OPEN)).toMatch(/^You signed the verdict\. Its values are on its card\. Nothing was settled/);
     expect(closingText([settle("simulated", "ready")], null, OPEN)).toMatch(/^You signed the verdict\. Its values are on its card\./);
     for (const r of [[], [{ name: "next_seller", output: { ok: true } as never }], [{ name: "verdict", output: { ok: true } as never }]] as Result[][]) expect(closingText(r, verdict(), OPEN)).toBeNull();
-  });
-});
-
-describe("the stream of such an answer", () => {
-  const run = async (chunks: UIMessageChunk[], own: boolean, close: (r: Result[]) => string | null) => {
-    const stream = new ReadableStream<UIMessageChunk>({ start(c) { chunks.forEach((x) => c.enqueue(x)); c.close(); } }).pipeThrough(withClosing(own, close));
-    const out: UIMessageChunk[] = [];
-    for await (const x of stream as unknown as AsyncIterable<UIMessageChunk>) out.push(x);
-    return out;
-  };
-  const text = (id: string, delta: string) => [{ type: "text-start", id }, { type: "text-delta", id, delta }, { type: "text-end", id }] as UIMessageChunk[];
-  const tool = (name: string, output: unknown) => [{ type: "tool-input-available", toolCallId: name, toolName: name, input: {} }, { type: "tool-output-available", toolCallId: name, output }] as UIMessageChunk[];
-  const words = (chunks: UIMessageChunk[]) => chunks.filter((c) => c.type === "text-delta").map((c) => (c as { delta: string }).delta);
-  const answer = [{ type: "start" }, { type: "start-step" }, ...text("a", "MODEL BEFORE"), ...tool("settle_and_record", { ok: true }), { type: "finish-step" }, { type: "start-step" }, ...text("b", "MODEL AFTER"), { type: "finish-step" }, { type: "finish" }] as UIMessageChunk[];
-
-  it("drops the model's words and ends on ours, after every tool and before the end", async () => {
-    let seen: Result[] = [];
-    const out = await run(answer, true, (r) => ((seen = r), "OURS"));
-    expect(seen).toEqual([{ name: "settle_and_record", output: { ok: true } }]);
-    expect(words(out)).toEqual(["OURS"]);
-    expect(out.at(-1)).toEqual({ type: "finish" });
-    // In a step of its own, so the conversation reads it after the tool.
-    const types = out.map((c) => c.type);
-    expect(types.slice(types.lastIndexOf("start-step"))).toEqual(["start-step", "text-start", "text-delta", "text-end", "finish-step", "finish"]);
-    expect(types.indexOf("tool-output-available")).toBeLessThan(types.indexOf("text-start"));
-  });
-
-  it("gives the model's words back when there is nothing of ours to say, rather than nothing", async () => {
-    expect(words(await run(answer, true, () => null))).toEqual(["MODEL BEFORE", "MODEL AFTER"]);
-  });
-
-  it("leaves a free answer as it is, and adds ours after it only when a closing tool ran", async () => {
-    expect(await run(answer, false, () => null)).toEqual(answer);
-    expect(words(await run(answer, false, () => "OURS"))).toEqual(["MODEL BEFORE", "MODEL AFTER", "OURS"]);
-  });
-
-  it("adds nothing to an answer that was stopped", async () => {
-    expect(words(await run([...answer.slice(0, -1), { type: "abort" } as UIMessageChunk], true, () => "OURS"))).toEqual([]);
   });
 });

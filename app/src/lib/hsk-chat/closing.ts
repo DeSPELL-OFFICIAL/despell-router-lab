@@ -1,18 +1,15 @@
-import type { UIMessageChunk } from "ai";
 import { refusalText } from "./refusals";
 import type { OffersCard, ToolAnswer, VerdictCard } from "./types";
 import { verdictWords } from "./verdict-words";
 
 /*
   How an answer after the verdict's signature ends: in our words, made from the
-  tools' answers, not the model's. The model still calls the tools; in these
-  answers its own words are not shown. They say what has not happened: at this
-  point the person has sent nothing from these cards.
+  tools' answers. The server runs those tools itself (answer.ts); no model is
+  asked. They say what has not happened: at this point the person has sent
+  nothing from these cards.
 */
 
 export type Result = { name: string; output: ToolAnswer };
-
-const CLOSING_TOOLS = new Set(["settle_and_record", "swap_card"]);
 
 const SETTLE: Record<string, string> = {
   simulated: "Nothing was settled: the payment is simulated.",
@@ -25,7 +22,7 @@ const RECORD: Record<string, string> = {
   not_deployed: "Nothing is recorded on HashKey Chain: the record contract is not deployed.",
 };
 
-const refusal = (r: Result) => refusalText(r.name, r.output).slice(0, 400);
+export const refusal = (r: Result) => refusalText(r.name, r.output).slice(0, 480);
 
 /** Null when none of the closing tools ran in this answer. */
 export function closingText(results: readonly Result[], verdict: VerdictCard | null, offers: OffersCard | null): string | null {
@@ -62,42 +59,4 @@ export function isClosed(last: readonly Result[], choose: boolean): boolean {
   if (last.some((r) => r.name === "swap_card")) return true;
   const settle = last.find((r) => r.name === "settle_and_record");
   return Boolean(settle) && (!settle!.output.ok || choose);
-}
-
-/**
- * Ends the page's stream on our words when `close` has any. With `own` the model's words are left out; they are given
- * back only if there is nothing of ours to say, so an answer is never empty.
- */
-export function withClosing(own: boolean, close: (results: Result[]) => string | null): TransformStream<UIMessageChunk, UIMessageChunk> {
-  const names = new Map<string, string>();
-  const results: Result[] = [];
-  const held: UIMessageChunk[] = [];
-  return new TransformStream({
-    transform(chunk, controller) {
-      if (chunk.type === "tool-input-available") names.set(chunk.toolCallId, chunk.toolName);
-      if (chunk.type === "tool-output-available") {
-        const name = names.get(chunk.toolCallId) ?? "";
-        if (CLOSING_TOOLS.has(name)) results.push({ name, output: chunk.output as ToolAnswer });
-      }
-      if (own && (chunk.type === "text-start" || chunk.type === "text-delta" || chunk.type === "text-end")) {
-        held.push(chunk);
-        return;
-      }
-      if (chunk.type === "finish") {
-        const text = close(results);
-        if (text) {
-          controller.enqueue({ type: "start-step" });
-          controller.enqueue({ type: "text-start", id: "closing" });
-          controller.enqueue({ type: "text-delta", id: "closing", delta: text });
-          controller.enqueue({ type: "text-end", id: "closing" });
-          controller.enqueue({ type: "finish-step" });
-        } else if (held.length > 0) {
-          controller.enqueue({ type: "start-step" });
-          for (const h of held) controller.enqueue(h);
-          controller.enqueue({ type: "finish-step" });
-        }
-      }
-      controller.enqueue(chunk);
-    },
-  });
 }

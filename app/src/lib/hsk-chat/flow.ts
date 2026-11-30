@@ -81,6 +81,10 @@ export function refundChoice(text: string): RefundChoice | null {
   return swap === next ? null : swap ? "swap" : "next";
 }
 
+/** Words that only ask to go on with what is open. */
+const CONTINUE = /^\W*(?:(?:please|ok|okay)\W+)*(?:go on|go ahead|continue|proceed|retry|again|try again|check (?:it )?again)(?:\W+please)?\W*$/i;
+export const asksToContinue = (text: string) => CONTINUE.test(text);
+
 /** A tool answer that means "this commitment is gone" (or its signed state is no longer usable): start again from a new promise. */
 const RESTART_ERRORS = new Set(["unknown_commitment", "commitment_expired", "state_expired", "state_invalid", "promise_block_stale"]);
 
