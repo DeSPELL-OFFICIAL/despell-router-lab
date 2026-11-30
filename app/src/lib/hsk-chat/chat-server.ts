@@ -271,6 +271,15 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
         if (e) during.push(e);
       }
       flow = flowState([...before, ...during]);
+      // The tools said "too many right now": no more tool calls in this answer; the model tells the person to wait.
+      const busyTools = steps.some((st) => st.toolResults.some((r) => (r.output as { error?: unknown } | undefined)?.error === "rate_limited"));
+      if (busyTools) {
+        return {
+          activeTools: [],
+          toolChoice: "auto" as const,
+          instructions: `${SYSTEM}\n\nThe checks are busy right now (rate limited). Do not call any tool. Tell the person in one sentence to send a message again in a minute to continue.`,
+        };
+      }
       // Right after a tool answer or a card's report the next step is not a question: the open tool is called.
       // After words the person typed, the model may answer instead.
       const automatic = flow.next.length > 0 && !flow.next.includes("seller_commitment") && (steps.length > 0 || cardReport);
