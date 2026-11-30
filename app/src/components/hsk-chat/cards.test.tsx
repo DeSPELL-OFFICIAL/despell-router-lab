@@ -220,4 +220,17 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     expect(html).toContain("Seller · ");
     expect(html).toContain("Yours · ");
   });
+
+  it("counts the judged shortfall again from the rows and stops a comparison that does not add up", async () => {
+    const w = await walk("partial");
+    // Sold -12 against the best overall; the seller's own routes are the sold one and one 2 bps under it.
+    const rows = w.comparison.rows.map((r, i) => ({ ...r, source: r.sold ? ("sold" as const) : i === 3 ? ("seller" as const) : ("buyer" as const) }));
+    const soldOut = BigInt(rows[0].out!.raw);
+    rows[3] = { ...rows[3], out: { ...rows[3].out!, raw: ((soldOut * 9_998n) / 10_000n).toString() } };
+    // Seller's own best is the sold route: sellerDiffBps 0, judged = min(0, min(0, -12 + 10)) = -2.
+    const ok: ComparisonCard = { ...w.comparison, rows, sold: { ...w.comparison.sold, sellerDiffBps: 0, judgedDiffBps: -2, freshAllowance: true } };
+    expect(checkComparison(ok, w.commitment).problems).toEqual([]);
+    const wrong: ComparisonCard = { ...ok, sold: { ...ok.sold, judgedDiffBps: 0 } };
+    expect(checkComparison(wrong, w.commitment).problems).toContain("The judged shortfall does not add up from the rows.");
+  });
 });
