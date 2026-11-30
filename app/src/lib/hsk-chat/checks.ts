@@ -1,0 +1,212 @@
+import { decodeFunctionData, erc20Abi, getAddress, hashTypedData, isAddress } from "viem";
+import { toViemTypedData } from "./typed-data";
+import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, SwapCardValues, TypedData, VerdictCard, VerdictKind } from "./types";
+
+/*
+  The cards' own checks. A card trusts nothing the model said and checks
+  each tool answer against the earlier answers it belongs to (same
+  commitment, same block, same hashes). Any problem keeps its button off and
+  is listed on the card. These run in the browser and in tests.
+*/
+
+export type Check = { ok: boolean; problems: string[] };
+
+/** approve, transfer, transferFrom, increaseAllowance, permit (EIP-2612), permit (DAI): never a swap. */
+const TOKEN_SELECTORS = new Set(["0x095ea7b3", "0xa9059cbb", "0x23b872dd", "0x39509351", "0xd505accf", "0x8fcbaf0c"]);
+
+const BASE_CHAIN_ID = 8453;
+export const BASE_USDC: Hex = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+export const BASE_WETH: Hex = "0x4200000000000000000000000000000000000006";
+
+function sameAddress(a: unknown, b: unknown): boolean {
+  return typeof a === "string" && typeof b === "string" && isAddress(a) && isAddress(b) && getAddress(a) === getAddress(b);
+}
+
+function digestOf(t: TypedData): Hex | null {
+  try {
+    return hashTypedData(toViemTypedData(t));
+  } catch {
+    return null;
+  }
+}
+
+function done(problems: string[]): Check {
+  return { ok: problems.length === 0, problems };
+}
+
+/** Ceil rule from the Tool API: any shortfall is at least -1 bps. */
+export function diffBps(out: bigint, best: bigint): number {
+  if (best <= 0n) return 0;
+  if (out >= best) return 0;
+  return -Number(((best - out) * 10_000n + best - 1n) / best);
+}
+
+export function checkCommitment(card: CommitmentCard, nowMs: number): Check {
+  const p: string[] = [];
+  if (card.chain.id !== BASE_CHAIN_ID) p.push("Not on Base.");
+  if (!sameAddress(card.sell.address, BASE_USDC) || card.sell.token !== "USDC") p.push("The sell token is not Base USDC.");
+  if (!sameAddress(card.buy.address, BASE_WETH)) p.push("The buy token is not Base WETH.");
+  if (card.expiresAt * 1000 <= nowMs) p.push("The promise expired.");
+  if (digestOf(card.promise) !== card.promiseHash) p.push("The promise hash does not match the promise.");
+  const m = card.promise.message;
+  if (String(m.blockNumber) !== card.blockNumber) p.push("The promise names another block.");
+  if (String(m.sellAmount) !== card.sell.raw) p.push("The promise names another amount.");
+  if (String(m.promisedOut) !== card.promisedOut.raw) p.push("The promise names another output.");
+  if (String(m.routeHash).toLowerCase() !== card.route.routeHash.toLowerCase()) p.push("The promise names another route.");
+  if (String(m.chainId) !== String(card.chain.id)) p.push("The promise names another chain.");
+  if (!sameAddress(m.sellToken, card.sell.address) || !sameAddress(m.buyToken, card.buy.address)) p.push("The promise names other tokens.");
+  if (Number(m.toleranceBps) !== card.toleranceBps) p.push("The promise names another tolerance.");
+  if (String(m.expiresAt) !== String(card.expiresAt)) p.push("The promise names another expiry.");
+  return done(p);
+}
+
+export function checkPayment(card: PaymentCard, commitment: CommitmentCard | undefined): Check {
+  const p: string[] = [];
+  if (!commitment) return done(["No promise for this payment."]);
+  if (card.commitmentId !== commitment.commitmentId) p.push("The payment is for another promise.");
+  if (!sameAddress(card.router.address, commitment.router.address)) p.push("The payment names another router.");
+  if (!isAddress(card.payTo)) p.push("The payment has no valid recipient.");
+  if (card.mode.hsp === "live" && card.router.status !== "verified") p.push("The router's promise signature is not verified.");
+  return done(p);
+}
+
+/** What the payer is asked to sign, checked before the wallet sees it. */
+export function checkPaymentToSign(
+  prep: { payTo: string; payer: string; amount: { raw: string }; typedData: TypedData; balanceSufficient: boolean },
+  card: PaymentCard,
+  commitment: CommitmentCard,
+  account: string | undefined,
+): Check {
+  const p: string[] = [];
+  if (!account || !sameAddress(prep.payer, account)) p.push("The payment is not for the connected wallet.");
+  if (!sameAddress(prep.payTo, card.payTo)) p.push("The payment goes to another recipient.");
+  if (prep.amount.raw !== commitment.fee.raw) p.push("The amount is not the route fee.");
+  if (!prep.balanceSufficient) p.push("Not enough balance for the route fee.");
+  const d = prep.typedData.domain;
+  if (card.mode.hsp === "simulated") {
+    // A simulated payment must not be signable as anything real: no chain, no contract.
+    if (!String(d.name ?? "").includes("simulation") || "chainId" in d || "verifyingContract" in d) p.push("A simulated payment asks for a real signature.");
+  } else {
+    if (Number(d.chainId) !== card.settlement.chainId || !sameAddress(d.verifyingContract, card.settlement.token)) p.push("The payment signature is for another token or network.");
+    const m = prep.typedData.message;
+    if (!sameAddress(m.to, card.payTo) || String(m.value) !== commitment.fee.raw || !sameAddress(m.from, account)) p.push("The payment authorization does not match the card.");
+  }
+  if (digestOf(prep.typedData) === null) p.push("The payment document is malformed.");
+  return done(p);
+}
+
+export function checkComparison(card: ComparisonCard, commitment: CommitmentCard | undefined): Check {
+  const p: string[] = [];
+  if (!commitment) return done(["No promise for this comparison."]);
+  if (card.chain.id !== commitment.chain.id) p.push("Compared on another chain.");
+  if (card.blockNumber !== commitment.blockNumber) p.push("Not compared at the promise's block.");
+  const sold = card.rows.find((r) => r.sold);
+  if (!sold) p.push("The sold route is missing.");
+  else if (sold.routeHash.toLowerCase() !== commitment.route.routeHash.toLowerCase()) p.push("The sold route is not the promised route.");
+  const measured = card.rows.filter((r) => r.out && r.verdict !== "reverted");
+  if (measured.length < 3) p.push("Fewer than three routes were measured.");
+  const bestOut = measured.reduce((m, r) => (BigInt(r.out!.raw) > m ? BigInt(r.out!.raw) : m), 0n);
+  if (card.best.out.raw !== bestOut.toString()) p.push("The best route is not the highest output.");
+  if (sold?.out) {
+    const d = diffBps(BigInt(sold.out.raw), bestOut);
+    if (d !== card.sold.diffBps || sold.diffBps !== d) p.push("The sold route's difference does not add up.");
+  }
+  const t = card.tca.message;
+  if (t.blockNumber !== card.blockNumber || String(t.chainId) !== String(card.chain.id)) p.push("The TCA record names another block.");
+  if (sold && (t.routeHash.toLowerCase() !== sold.routeHash.toLowerCase() || t.routeOut !== sold.out?.raw)) p.push("The TCA record is not the sold route.");
+  if (t.bestRouteHash.toLowerCase() !== card.best.routeHash.toLowerCase() || t.bestOut !== card.best.out.raw) p.push("The TCA record is not the best route.");
+  if (t.diffBps !== card.sold.diffBps) p.push("The TCA record's difference does not match.");
+  return done(p);
+}
+
+export function expectedVerdict(cmp: ComparisonCard): VerdictKind {
+  return cmp.sold.verdict === "best" ? "buy" : cmp.sold.verdict === "within_tolerance" ? "partial" : "refund";
+}
+
+export function expectedShare(kind: VerdictKind, diff: number | null): number {
+  if (kind === "buy") return 10_000;
+  if (kind === "refund" || diff === null) return 0;
+  return Math.min(9_999, Math.max(1, Math.trunc(10_000 + diff * 200)));
+}
+
+const KIND_CODE: Record<VerdictKind, number> = { buy: 0, partial: 1, refund: 2 };
+
+export function checkVerdict(card: VerdictCard, commitment: CommitmentCard | undefined, comparison: ComparisonCard | undefined, payment: PaymentCard | undefined): Check {
+  const p: string[] = [];
+  if (!commitment) return done(["No promise for this verdict."]);
+  if (!payment) return done(["No payment for this verdict."]);
+  // The verdict settles the escrow order this payment opened, on the escrow it paid into.
+  const vm = card.typedData.message;
+  if (String(vm.orderId).toLowerCase() !== payment.orderId.toLowerCase()) p.push("The verdict names another escrow order.");
+  if (!sameAddress(vm.escrow, payment.payTo)) p.push("The verdict names another escrow.");
+  if (String(vm.settlementChainId) !== String(payment.settlement.chainId)) p.push("The verdict names another settlement network.");
+  const cmp = comparison ?? card.comparison;
+  const cmpCheck = checkComparison(cmp, commitment);
+  p.push(...cmpCheck.problems);
+  if (comparison && JSON.stringify(comparison.tca.message) !== JSON.stringify(card.comparison.tca.message)) p.push("The verdict used another comparison.");
+  const kind = expectedVerdict(cmp);
+  if (card.verdict !== kind) p.push(`The comparison says ${kind}, the verdict says ${card.verdict}.`);
+  const share = expectedShare(kind, cmp.sold.diffBps);
+  if (card.sellerShareBps !== share) p.push("The seller's share does not follow the rule.");
+  if ((BigInt(card.seller.raw) + BigInt(card.buyer.raw)).toString() !== commitment.fee.raw) p.push("The split does not add up to the route fee.");
+  const t = card.typedData;
+  const m = t.message;
+  if (t.primaryType !== "Verdict" || t.domain.name !== "DeSpellBestExecution") p.push("The document to sign is not a verdict.");
+  if (String(m.promiseHash).toLowerCase() !== commitment.promiseHash.toLowerCase()) p.push("The verdict names another promise.");
+  if (Number(m.kind) !== KIND_CODE[kind] || Number(m.sellerShareBps) !== share) p.push("The document to sign says something else than the card.");
+  if (!sameAddress(m.buyer, card.signer)) p.push("The verdict names another buyer.");
+  const tca = m.tca as Record<string, unknown> | undefined;
+  const want = cmp.tca.message;
+  if (
+    !tca ||
+    String(tca.blockNumber) !== want.blockNumber ||
+    String(tca.routeOut) !== want.routeOut ||
+    String(tca.bestOut) !== want.bestOut ||
+    Number(tca.diffBps) !== want.diffBps ||
+    String(tca.routeHash).toLowerCase() !== want.routeHash.toLowerCase() ||
+    String(tca.bestRouteHash).toLowerCase() !== want.bestRouteHash.toLowerCase()
+  ) {
+    p.push("The TCA record in the verdict is not the comparison's.");
+  }
+  if (digestOf(t) !== card.digest) p.push("The verdict digest does not match.");
+  return done(p);
+}
+
+export function checkSettle(card: SettleCard, verdict: VerdictCard | undefined): Check {
+  const p: string[] = [];
+  if (!verdict) return done(["No verdict for this settlement."]);
+  if (!card.signer.verified || !sameAddress(card.signer.address, verdict.signer)) p.push("The verdict signature was not verified for the payer.");
+  if (card.record.chain.id !== 177) p.push("The record is not on HashKey Chain.");
+  return done(p);
+}
+
+export function checkSwap(card: SwapCardValues, commitment: CommitmentCard | undefined, account: string | undefined): Check {
+  const p: string[] = [];
+  if (!commitment) return done(["No promise for this swap."]);
+  if (card.stub) p.push("Stand-in tool: nothing was simulated, so there is nothing to sign.");
+  if (card.chain.id !== BASE_CHAIN_ID) p.push("Not on Base.");
+  if (!account || !sameAddress(card.account, account)) p.push("The swap is for another wallet.");
+  if (card.sends.raw !== commitment.sell.raw || card.sends.token !== "USDC") p.push("The swap spends another amount.");
+  // Exactly two steps in order: approve this swap's amount to a spender, then the swap sent to that same spender.
+  const [approve, swap, ...extra] = card.steps;
+  if (!approve || approve.kind !== "approve" || !swap || swap.kind !== "swap" || extra.length > 0) {
+    p.push("The swap is not exactly an approval and a swap.");
+  } else {
+    if (approve.tx.value !== "0" || swap.tx.value !== "0") p.push("A step sends ETH.");
+    if (!sameAddress(approve.tx.to, BASE_USDC)) p.push("The approval is not for Base USDC.");
+    try {
+      const d = decodeFunctionData({ abi: erc20Abi, data: approve.tx.data });
+      if (d.functionName !== "approve" || !sameAddress(d.args[0], approve.spender) || d.args[1] !== BigInt(card.sends.raw) || approve.amount !== card.sends.raw) {
+        p.push("The approval is not exactly this swap's amount for the named spender.");
+      }
+    } catch {
+      p.push("The approval cannot be read.");
+    }
+    if (!sameAddress(swap.tx.to, approve.spender)) p.push("The swap does not go to the approved spender.");
+    if (card.which === "bought" && !sameAddress(swap.tx.to, commitment.route.to)) p.push("The swap does not go to the route the seller promised.");
+    if (sameAddress(swap.tx.to, BASE_USDC) || sameAddress(swap.tx.to, BASE_WETH)) p.push("The swap calls a token contract.");
+    if (TOKEN_SELECTORS.has(swap.tx.data.slice(0, 10).toLowerCase())) p.push("The swap step is a token approval or transfer.");
+  }
+  if (card.simulation.status !== "passed" || !card.receives) p.push("The swap did not pass its simulation.");
+  return done(p);
+}

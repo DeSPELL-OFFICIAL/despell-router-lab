@@ -1,5 +1,5 @@
 import { createConfig, http } from "wagmi";
-import { baseSepolia, giwaSepolia } from "wagmi/chains";
+import { base, baseSepolia, giwaSepolia, hashkey } from "wagmi/chains";
 import { injected } from "wagmi/connectors";
 
 /*
@@ -11,7 +11,11 @@ import { injected } from "wagmi/connectors";
   RPC; transactions go through the user's wallet.
 */
 
-export const LAB_CHAINS = [baseSepolia, giwaSepolia] as const;
+/*
+  Base and HashKey Chain are for /hsk: the swap card on Base and the verdict
+  record on HashKey Chain (177) are sent from the person's wallet.
+*/
+export const LAB_CHAINS = [baseSepolia, giwaSepolia, base, hashkey] as const;
 
 export function makeWagmiConfig() {
   return createConfig({
@@ -22,6 +26,8 @@ export function makeWagmiConfig() {
     transports: {
       [baseSepolia.id]: http(),
       [giwaSepolia.id]: http(),
+      [base.id]: http(),
+      [hashkey.id]: http(),
     },
   });
 }

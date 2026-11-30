@@ -1,0 +1,513 @@
+"use client";
+
+import { useState } from "react";
+import { formatUnits, recoverTypedDataAddress, size } from "viem";
+import { useConnection, usePublicClient, useSendTransaction, useSignTypedData, useSwitchChain } from "wagmi";
+import { SignCard } from "@/components/sign-card/sign-card";
+import {
+  checkComparison,
+  checkCommitment,
+  checkPayment,
+  checkPaymentToSign,
+  checkSettle,
+  checkSwap,
+  checkVerdict,
+  type Check,
+} from "@/lib/hsk-chat/checks";
+import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
+import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
+import { Badges, CardShell, CheckBox, Pill, Row, short, trimAmount } from "./card-parts";
+
+/*
+  The six cards of the /hsk chat. Each one is drawn from its tool answer only
+  and checks that answer against the earlier answers of the same commitment
+  (checks.ts) before any button turns on. Signatures go from the wallet to the
+  card and from the card to the server as message metadata; the model never
+  handles them.
+*/
+
+export type CardContext = {
+  account?: Hex;
+  commitment?: CommitmentCard;
+  comparison?: ComparisonCard;
+  verdict?: VerdictCard;
+  /** The payment card of this commitment: the verdict must name its escrow order. */
+  payment?: PaymentCard;
+  /** Already reported to the chat (payment paid, verdict signed) and not refused since. */
+  reported: boolean;
+  /** The verdict signature the tools refused (bad_signature), if any: the verdict card offers to sign again. */
+  rejectedSig?: Hex | null;
+  /** The chat is answering: hold buttons that would report. */
+  chatBusy: boolean;
+  openWallet: () => void;
+  /** Tell the chat: the payment is confirmed (with the flow, so the server can check it) or the verdict is signed. */
+  report: (proof: { signature?: Hex; flowId?: string; payToken?: string | null }) => void;
+};
+
+const BASESCAN = "https://basescan.org";
+const HSK_EXPLORER = "https://hsk.blockscout.com";
+
+function useNow(): number {
+  // Checked once when the card draws; the server checks expiry again on every tool call.
+  const [now] = useState(() => Date.now());
+  return now;
+}
+
+function errorText(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/reject|denied|cancel/i.test(msg)) return "Declined in your wallet. Nothing was signed.";
+  return "The wallet did not sign.";
+}
+
+export function CommitmentView({ card }: { card: CommitmentCard }) {
+  const now = useNow();
+  const check = checkCommitment(card, now);
+  const left = Math.max(0, card.expiresAt - Math.floor(now / 1000));
+  return (
+    <CardShell title="Seller's promise" scope={`· ${card.chain.name} · block ${card.blockNumber}`} kind="seller_commitment" meta={<Pill>{card.router.status.replace("_", " ")}</Pill>}>
+      <div className="ds-rows">
+        <Row k="Sends" note={`via ${card.route.vendor}`}>
+          {card.sell.formatted} {card.sell.token}
+        </Row>
+        <Row k="Promised" note={`within ${card.toleranceBps} bps of best`}>
+          ≥ {trimAmount(card.promisedOut.formatted)} {card.promisedOut.token}
+        </Row>
+        <Row k="Route">{card.route.name}</Row>
+        <Row k="Fee" note={`paid via ${card.fee.paidVia}`}>
+          {card.fee.formatted} {card.fee.token}
+        </Row>
+        <Row k="Expires" note={left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left at draw` : "expired"}>
+          {new Date(card.expiresAt * 1000).toISOString().slice(11, 19)} UTC
+        </Row>
+      </div>
+      <Badges badges={card.badges} />
+      <CheckBox
+        check={check}
+        okTitle="Promise reads back"
+        items="· hash · pair · block · route"
+        detail={[
+          ["Promised out", `${card.promisedOut.formatted} ${card.promisedOut.token} (${card.promisedOut.raw})`],
+          ["Promise hash", card.promiseHash],
+          ["Route hash", card.route.routeHash],
+          ["Router", card.router.address],
+          ["Router signature", card.router.signature ?? card.router.status],
+        ]}
+      />
+    </CardShell>
+  );
+}
+
+type Prepared = { payTo: Hex; payer: Hex; amount: { raw: string; formatted: string; token: string }; typedData: TypedData; balanceSufficient: boolean; quoteExpiresAt: number };
+type PayPhase =
+  | { kind: "idle" }
+  | { kind: "working"; label: string }
+  | { kind: "prepared"; prep: Prepared }
+  | { kind: "confirm"; prep: Prepared; confirmed: { payTo: Hex; payer: Hex; amountRaw: string } }
+  | { kind: "paid"; txHash: string | null }
+  | { kind: "error"; message: string };
+
+async function cardAction(action: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const res = await fetch("/api/hsk/chat/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, args }) });
+  const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!json || json.ok !== true) throw new Error(typeof json?.message === "string" ? json.message : "The payment step failed.");
+  // The tools answer card actions as { ok, card: {...} }; the stand-in tools answer flat. Read both the same way.
+  const card = json.card && typeof json.card === "object" ? (json.card as Record<string, unknown>) : {};
+  return { ...json, ...card };
+}
+
+export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext }) {
+  const [phase, setPhase] = useState<PayPhase>(ctx.reported ? { kind: "paid", txHash: null } : { kind: "idle" });
+  const sign = useSignTypedData();
+  const check = checkPayment(card, ctx.commitment);
+  const simulated = card.mode.hsp === "simulated";
+
+  const prepare = async () => {
+    if (!ctx.account) return ctx.openWallet();
+    setPhase({ kind: "working", label: "Preparing the payment…" });
+    try {
+      const prep = (await cardAction("hsp_prepare", { commitmentId: card.commitmentId, flowId: card.flowId, payToken: card.payToken, payer: ctx.account })) as unknown as Prepared;
+      setPhase({ kind: "prepared", prep });
+    } catch (e) {
+      setPhase({ kind: "error", message: (e as Error).message });
+    }
+  };
+
+  const signPayment = async (prep: Prepared) => {
+    if (!ctx.commitment || !ctx.account) return;
+    const c = checkPaymentToSign(prep, card, ctx.commitment, ctx.account);
+    if (!c.ok) return setPhase({ kind: "error", message: c.problems.join(" ") });
+    setPhase({ kind: "working", label: "Waiting for your wallet…" });
+    let signature: Hex;
+    try {
+      signature = await sign.mutateAsync({ account: ctx.account, ...toViemTypedData(prep.typedData) });
+    } catch (e) {
+      return setPhase({ kind: "error", message: errorText(e) });
+    }
+    try {
+      const fin = await cardAction("hsp_finalize", { commitmentId: card.commitmentId, flowId: card.flowId, payToken: card.payToken, signature, confirmed: { payTo: prep.payTo, payer: prep.payer, amountRaw: prep.amount.raw } });
+      const confirmed = fin.confirm as { payTo: Hex; payer: Hex; amountRaw: string } | undefined;
+      // What HSP will be told to pay must be what the card showed and the wallet signed.
+      const same =
+        confirmed &&
+        confirmed.payTo?.toLowerCase() === prep.payTo.toLowerCase() &&
+        confirmed.payer?.toLowerCase() === ctx.account.toLowerCase() &&
+        confirmed.amountRaw === ctx.commitment.fee.raw;
+      if (!same) return setPhase({ kind: "error", message: "The payment to submit differs from the one you signed. Nothing was submitted." });
+      setPhase({ kind: "confirm", prep, confirmed });
+    } catch (e) {
+      setPhase({ kind: "error", message: (e as Error).message });
+    }
+  };
+
+  const submit = async (confirmed: { payTo: Hex; payer: Hex; amountRaw: string }) => {
+    setPhase({ kind: "working", label: "Submitting to HSP…" });
+    try {
+      await cardAction("hsp_submit", { commitmentId: card.commitmentId, flowId: card.flowId, payToken: card.payToken, confirmed });
+      for (let i = 0; i < 60; i++) {
+        const st = await cardAction("hsp_status", { commitmentId: card.commitmentId, flowId: card.flowId, payToken: card.payToken, refresh: i > 0 });
+        const pay = st.payment as { status?: string; attributionVerified?: boolean; txHash?: string } | undefined;
+        // Paid means HSP confirmed and attributed it and the escrow order is registered (the tool's `ready`).
+        if (st.ready === true && (pay?.status === "payment-safe" || pay?.status === "payment-finalized") && pay.attributionVerified === true) {
+          setPhase({ kind: "paid", txHash: pay.txHash ?? null });
+          ctx.report({ flowId: card.flowId, payToken: card.payToken });
+          return;
+        }
+        if (pay?.status === "payment-failed") throw new Error("HSP reported the payment as failed.");
+        setPhase({ kind: "working", label: typeof st.pendingLabel === "string" ? st.pendingLabel : "Waiting for HSP to confirm…" });
+        await new Promise((r) => setTimeout(r, 3_000));
+      }
+      throw new Error("HSP has not confirmed yet. Check again in a minute.");
+    } catch (e) {
+      setPhase({ kind: "error", message: (e as Error).message });
+    }
+  };
+
+  const paid = phase.kind === "paid" || ctx.reported;
+  let action: { label: string; onClick?: () => void; disabled?: boolean } = { label: "Pay route fee", onClick: prepare, disabled: !check.ok || ctx.chatBusy };
+  if (!ctx.account && !paid) action = { label: "Connect wallet", onClick: ctx.openWallet };
+  if (phase.kind === "working") action = { label: phase.label, disabled: true };
+  if (phase.kind === "prepared") {
+    const c = ctx.commitment ? checkPaymentToSign(phase.prep, card, ctx.commitment, ctx.account) : { ok: false, problems: [] };
+    action = { label: simulated ? "Sign (simulated, no value)" : "Sign payment", onClick: () => void signPayment(phase.prep), disabled: !c.ok };
+  }
+  if (phase.kind === "confirm") action = { label: "Submit payment", onClick: () => void submit(phase.confirmed) };
+  if (phase.kind === "error") action = { label: "Try again", onClick: prepare };
+
+  const shown = phase.kind === "prepared" || phase.kind === "confirm" ? phase.prep : null;
+  return (
+    <CardShell title="Pay for the route" scope={`· HSP${simulated ? " (simulated)" : ""}`} kind="hsp_payment" meta={paid ? <Pill accent>Paid</Pill> : <Pill>Signature 1/2</Pill>}>
+      <div className="ds-rows">
+        <Row k="Price">{card.price.usd} USD</Row>
+        <Row k="Pays to" note={card.settlement.network}>
+          <span className="ds-mono">{short(card.payTo)}</span>
+        </Row>
+        <Row k="Order">
+          <span className="ds-mono">{short(card.orderId, 10, 6)}</span>
+        </Row>
+        {shown && (
+          <>
+            <Row k="Payer">
+              <span className="ds-mono">{short(shown.payer)}</span>
+            </Row>
+            <Row k="Amount">
+              {shown.amount.formatted} {shown.amount.token}
+            </Row>
+          </>
+        )}
+      </div>
+      <Badges badges={card.badges} />
+      <CheckBox check={check} okTitle="Payment matches the promise" items="· router · order" detail={[["Flow", card.flowId], ["Router", `${card.router.address} · ${card.router.status}`]]} />
+      {paid ? (
+        <p className="ds-footline" role="status">
+          HSP confirmed the payment{phase.kind === "paid" && phase.txHash && !/^0x0+$/.test(phase.txHash) ? ` · ${short(phase.txHash, 10, 6)}` : simulated ? " (simulated, nothing moved)" : ""}.
+        </p>
+      ) : (
+        <div className="ds-actions" data-row="actions">
+          <button type="button" className="ds-btn is-lg is-primary" data-action="pay" disabled={action.disabled} onClick={action.onClick}>
+            {action.label}
+          </button>
+        </div>
+      )}
+      {phase.kind === "confirm" && (
+        <p className="ds-footline">
+          Check once more: {formatUnits(BigInt(phase.confirmed.amountRaw), card.settlement.decimals)} {phase.prep.amount.token} from {short(phase.confirmed.payer)} to{" "}
+          {short(phase.confirmed.payTo)}.
+        </p>
+      )}
+      {phase.kind === "error" && (
+        <p className="ds-footline hsk-error" role="alert">
+          {phase.message}
+        </p>
+      )}
+    </CardShell>
+  );
+}
+
+const VERDICT_TEXT: Record<string, string> = { best: "Best", within_tolerance: "Within tolerance", worse: "Worse", reverted: "Reverted" };
+
+export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardContext }) {
+  const check = checkComparison(card, ctx.commitment);
+  const tone = card.sold.verdict === "best" ? "ok" : card.sold.verdict === "within_tolerance" ? "partial" : "stop";
+  return (
+    <CardShell title="Same-block check" scope={`· ${card.chain.name} · block ${card.blockNumber}`} kind="same_block_comparison" meta={<Pill accent={tone === "ok"}>{VERDICT_TEXT[card.sold.verdict]}</Pill>}>
+      <p className="hsk-basis">{card.basis}. Tolerance {card.toleranceBps} bps.</p>
+      <div className="lab-table-wrap">
+        <table className="lab-table hsk-table">
+          <thead>
+            <tr>
+              <th scope="col">Route</th>
+              <th scope="col">WETH out</th>
+              <th scope="col">vs best</th>
+            </tr>
+          </thead>
+          <tbody>
+            {card.rows.map((r) => (
+              <tr key={r.label} data-sold={r.sold || undefined} data-verdict={r.verdict}>
+                <td>
+                  {r.sold ? <b>Sold · </b> : null}
+                  {r.name}
+                  {r.revert ? <span className="ds-dim"> · reverted: {r.revert.untrusted_text}</span> : null}
+                </td>
+                <td className="ds-tnum" title={r.out?.formatted}>{r.out ? trimAmount(r.out.formatted) : "—"}</td>
+                <td className="ds-tnum">{r.diffBps === null ? "—" : r.diffBps === 0 ? "best" : `${r.diffBps} bps`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {card.vendorFailures.length > 0 && (
+        <p className="hsk-basis">Not measured: {card.vendorFailures.map((f) => `${f.vendor} (${f.reason.untrusted_text})`).join(", ")}</p>
+      )}
+      <Badges badges={card.badges} />
+      <CheckBox
+        check={check}
+        okTitle="Same block as the promise"
+        items={`· sold route ${card.sold.diffBps === 0 ? "is the best" : `${card.sold.diffBps} bps`}${card.sold.noiseBand ? " (inside 2 bps noise)" : ""}`}
+        detail={[
+          ["TCA struct hash", card.tca.structHash],
+          ["Sold route hash", card.tca.message.routeHash],
+          ["Best route hash", card.tca.message.bestRouteHash],
+        ]}
+      />
+    </CardShell>
+  );
+}
+
+export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext }) {
+  const sign = useSignTypedData();
+  const [state, setState] = useState<{ kind: "idle" | "signing" | "signed" | "error"; message?: string; signature?: Hex }>(ctx.reported ? { kind: "signed" } : { kind: "idle" });
+  const check = checkVerdict(card, ctx.commitment, ctx.comparison, ctx.payment);
+  const wrongWallet = Boolean(ctx.account) && ctx.account!.toLowerCase() !== card.signer.toLowerCase();
+  // A signature the tools refused does not count: the card offers to sign again.
+  const signed = ctx.reported || (state.kind === "signed" && Boolean(state.signature) && state.signature !== ctx.rejectedSig);
+  const rejected = Boolean(ctx.rejectedSig) && !signed;
+
+  const onSign = async () => {
+    if (!ctx.account || wrongWallet || !check.ok) return;
+    setState({ kind: "signing" });
+    try {
+      const doc = toViemTypedData(card.typedData);
+      const signature = await sign.mutateAsync({ account: ctx.account, ...doc });
+      // An account's 65-byte signature is checked here before it is reported; a contract wallet's (ERC-1271) longer one
+      // can only be checked on chain, which the tools do. The server checks either kind again.
+      if (size(signature) === 65) {
+        const by = await recoverTypedDataAddress({ ...doc, signature });
+        if (by.toLowerCase() !== card.signer.toLowerCase()) throw new Error("The signature is not from the payer.");
+      }
+      setState({ kind: "signed", signature });
+      ctx.report({ signature });
+    } catch (e) {
+      setState({ kind: "error", message: errorText(e) });
+    }
+  };
+
+  const title = card.verdict === "buy" ? "Verdict: buy" : card.verdict === "partial" ? "Verdict: partial" : "Verdict: refund";
+  return (
+    <CardShell title={title} scope="· your signature settles the fee" kind="verdict" meta={signed ? <Pill accent>Signed</Pill> : <Pill>Signature 2/2</Pill>}>
+      <div className="ds-rows">
+        <Row k="Seller gets" note={`${card.sellerShareBps / 100}% of the fee`}>
+          {card.seller.formatted} {card.seller.token}
+        </Row>
+        <Row k="You get back">
+          {card.buyer.formatted} {card.buyer.token}
+        </Row>
+        <Row k="Why">{card.reason}</Row>
+        <Row k="Signer">
+          <span className="ds-mono">{short(card.signer)}</span>
+        </Row>
+      </div>
+      <Badges badges={card.badges} />
+      <CheckBox
+        check={check}
+        okTitle="Verdict follows the comparison"
+        items="· kind · share · promise · TCA"
+        detail={[
+          ["Digest", card.digest],
+          ["Domain", `${String(card.typedData.domain.name)} v${String(card.typedData.domain.version)}`],
+          ["Promise hash", String(card.typedData.message.promiseHash)],
+        ]}
+      />
+      {signed ? (
+        <p className="ds-footline" role="status">
+          You signed this verdict{state.signature ? ` · ${short(state.signature, 10, 6)}` : ""}.
+        </p>
+      ) : (
+        <div className="ds-actions" data-row="actions">
+          {!ctx.account ? (
+            <button type="button" className="ds-btn is-lg is-primary" data-action="prerequisite" onClick={ctx.openWallet}>
+              Connect wallet
+            </button>
+          ) : (
+            <button type="button" className="ds-btn is-lg is-primary" data-action="sign" disabled={!check.ok || wrongWallet || state.kind === "signing" || ctx.chatBusy} onClick={() => void onSign()}>
+              {state.kind === "signing" ? "Waiting for your wallet…" : "Sign verdict"}
+            </button>
+          )}
+        </div>
+      )}
+      {rejected && state.kind !== "signing" && (
+        <p className="ds-footline hsk-error" role="alert">
+          That signature was not accepted. Sign again from the wallet that paid ({short(card.signer)}).
+        </p>
+      )}
+      {wrongWallet && !signed && <p className="ds-footline hsk-error">Switch to the wallet that paid ({short(card.signer)}).</p>}
+      {state.kind === "error" && (
+        <p className="ds-footline hsk-error" role="alert">
+          {state.message}
+        </p>
+      )}
+    </CardShell>
+  );
+}
+
+const SETTLE_TEXT: Record<string, string> = {
+  ready: "Ready to send from your wallet",
+  simulated: "Simulated: HSP QA has not allowed our relay yet, so no fee moved",
+  not_deployed: "Contract not deployed yet",
+  waiting_settlement: "Waits for the settlement transaction",
+};
+
+export function SettleView({ card, ctx }: { card: SettleCard; ctx: CardContext }) {
+  const check = checkSettle(card, ctx.verdict);
+  return (
+    <CardShell title="Settle and record" scope="· HashKey Chain 177" kind="settle_and_record" meta={<Pill accent={card.signer.verified}>{card.signer.verified ? "Signature verified" : "Not verified"}</Pill>}>
+      <div className="ds-rows">
+        <Row k="Settle" note={card.settle.chain.name}>
+          {SETTLE_TEXT[card.settle.status]}
+        </Row>
+        <Row k="Record" note={card.record.chain.name}>
+          {SETTLE_TEXT[card.record.status]}
+        </Row>
+        {card.record.escrow && (
+          <Row k="Contract">
+            <a className="ds-mono" href={`${HSK_EXPLORER}/address/${card.record.escrow}`} target="_blank" rel="noreferrer">
+              {short(card.record.escrow)}
+            </a>
+          </Row>
+        )}
+        <Row k="Settled on">{card.record.settlementNetwork}</Row>
+      </div>
+      <Badges badges={card.badges} />
+      <CheckBox
+        check={check}
+        okTitle="Verdict signature recovers to the payer"
+        detail={[
+          ["Signer", card.signer.address],
+          ["Settlement tx", card.record.settlementTx],
+          ["Record tx", card.record.tx ? `${card.record.tx.to} · ${card.record.tx.data.slice(0, 10)}…` : "none yet"],
+        ]}
+      />
+    </CardShell>
+  );
+}
+
+type SendState = { kind: "idle" | "sending" | "done" | "error"; message?: string; hashes: Hex[] };
+
+export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: CardContext }) {
+  const [card, setCard] = useState(first);
+  const [fetchedAt, setFetchedAt] = useState(() => (first.builtAt ? first.builtAt * 1000 : Date.now()));
+  const [send, setSend] = useState<SendState>({ kind: "idle", hashes: [] });
+  const connection = useConnection();
+  const switchChain = useSwitchChain();
+  const sendTx = useSendTransaction();
+  const client = usePublicClient({ chainId: 8453 });
+  const check: Check = checkSwap(card, ctx.commitment, ctx.account);
+  const passed = card.simulation.status === "passed" && check.ok;
+  const approve = card.steps.find((s) => s.kind === "approve");
+
+  const onSign = async () => {
+    if (!ctx.account || !client || send.kind === "sending") return;
+    setSend({ kind: "sending", hashes: [] });
+    try {
+      // A quote older than 30 seconds is built and simulated again before anything is sent.
+      let fresh = card;
+      if (Date.now() - fetchedAt > 30_000) {
+        const answer = (await cardAction("swap_card", { commitmentId: card.commitmentId, account: ctx.account })) as unknown as { card: SwapCardValues };
+        fresh = { ...answer.card, commitmentId: card.commitmentId };
+        setCard(fresh);
+        setFetchedAt(fresh.builtAt ? fresh.builtAt * 1000 : Date.now());
+      }
+      const again = checkSwap(fresh, ctx.commitment, ctx.account);
+      if (!again.ok || fresh.simulation.status !== "passed") throw new Error(again.problems.join(" ") || "The swap no longer passes its simulation.");
+      const hashes: Hex[] = [];
+      for (const step of fresh.steps) {
+        const hash = await sendTx.mutateAsync({ account: ctx.account, chainId: 8453, to: step.tx.to, data: step.tx.data, value: BigInt(step.tx.value) });
+        hashes.push(hash);
+        setSend({ kind: "sending", hashes: [...hashes] });
+        const receipt = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
+        if (receipt.status !== "success") throw new Error(`The ${step.kind} transaction reverted.`);
+      }
+      setSend({ kind: "done", hashes });
+    } catch (e) {
+      setSend((s) => ({ kind: "error", message: e instanceof Error && !/reject|denied/i.test(e.message) ? e.message : errorText(e), hashes: s.hashes }));
+    }
+  };
+
+  const onBase = connection.chainId === card.chain.id;
+  return (
+    <div className="hsk-swap" data-card="swap_card">
+      <SignCard
+        title={`${card.sends.token} → ${card.receives?.token ?? "WETH"}`}
+        scope={`· ${card.chain.name}`}
+        meta={<Pill accent={passed}>{card.which === "bought" ? "Route you bought" : "Best route found"}</Pill>}
+        sends={{ amount: `-${card.sends.formatted}`, token: card.sends.token, chain: card.chain.name }}
+        receives={card.receives ? { amount: `+${trimAmount(card.receives.formatted)}`, token: card.receives.token, note: card.minReceives ? `min ${trimAmount(card.minReceives.formatted, 6)}` : undefined } : undefined}
+        route={{ label: card.route.name, note: card.route.vendor }}
+        extraRows={card.badges.length > 0 ? <Badges badges={card.badges} /> : null}
+        check={{
+          tone: check.ok ? "ok" : "stop",
+          title: check.ok ? "Simulation passed for your wallet" : "Card check failed",
+          items: check.ok ? "· exact amount · approval for this swap only" : check.problems.join(" "),
+          detail: [
+            ["Wallet", card.account],
+            ...(approve && approve.kind === "approve" ? ([["Approval", `${approve.amount} to ${approve.spender}`]] as const) : []),
+            ["Simulation", `${card.simulation.status} at block ${card.simulation.block}` + (card.simulation.reason ? ` · ${card.simulation.reason.untrusted_text}` : "")],
+          ],
+        }}
+        sign={{ simulation: passed ? "passed" : "failed", busy: send.kind === "sending", onSign: () => void onSign() }}
+        prerequisite={
+          !ctx.account
+            ? { label: "Connect wallet", onClick: ctx.openWallet }
+            : !onBase && passed
+              ? { label: "Switch to Base", onClick: () => switchChain.mutate({ chainId: 8453 }), busy: switchChain.isPending }
+              : undefined
+        }
+        signLabel={send.kind === "sending" ? "Sending…" : "Sign swap"}
+        notice={
+          send.hashes.length > 0 || send.message || card.stub ? (
+            <span>
+              {card.stub ? "Stand-in tool: this card shows the shape only. The live tools build and simulate the real swap. " : null}
+              {send.message ? `${send.message} ` : null}
+              {send.kind === "done" ? "Swap confirmed. " : null}
+              {send.hashes.map((h) => (
+                <a key={h} className="ds-mono" href={`${BASESCAN}/tx/${h}`} target="_blank" rel="noreferrer">
+                  {short(h, 10, 6)}{" "}
+                </a>
+              ))}
+            </span>
+          ) : undefined
+        }
+      />
+    </div>
+  );
+}
+
