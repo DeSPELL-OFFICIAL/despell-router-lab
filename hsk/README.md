@@ -1,10 +1,16 @@
 # hsk/ — best-execution route market (HashKey Chain Seoul, track 2)
 
-A seller router sells a swap route with a signed promise: "at Base block N this route gives you at least
+**Designed to:** a seller router sells a swap route with a signed promise: "at Base block N this route gives you at least
 `promisedOut`, within `toleranceBps` of the best route anyone could have used". The buyer pays the route fee through
 HSP (HashKey Merchant), then checks the promise on its own: it takes its own quotes when the promise is made, simulates every route
 against the same block N (`eth_simulateV1`), and signs a verdict (buy, partial or refund) that an escrow settles.
 The same signed verdict, with the same-block comparison inside it (the TCA record), is recorded on HashKey Chain (177).
+
+**Today** (2026-12-01): the quotes, the simulation at block N and the buyer's signature over the verdict are real. The
+sellers are three demo sellers run by DeSpell. Each is bound by the hash of its promise, shown before paying; the promise
+itself is not signed (the router signs it only in relay mode). HSP is simulated, because its QA environment does not allow our relay
+yet, so no fee moves. The settlement escrow is not deployed, so nothing is settled. The contract is deployed on HashKey
+Chain, and no verdict is recorded on it. `/hsk/proof` lists every transaction there is.
 
 | Path | What it holds |
 | --- | --- |

@@ -12,7 +12,7 @@ The DeSpell app itself is an existing private product. This repository holds onl
 | `reactive/` | Reactive Omni | A pool setting changes, and a Reactive contract marks that pool as narrowed on-chain within seconds. Quotes leave the marked pool out. | from 2026-11-25 |
 | `xlayer/` | X Layer TapeOut | The router's pool judgment rules as a TapeOut NAND circuit on X Layer, so anyone can reproduce each judgment. | from 2026-11-25 |
 | `cmc/` | CoinMarketCap API | Tokenized wrappers of one stock ranked by what you actually receive, using CMC RWA prices plus route cost. | from 2026-11-25 |
-| `hsk/` | HashKey Chain Seoul | A seller router sells a swap route with a signed best-execution promise; the buyer checks it against its own quotes at the same Base block and signs a verdict that an escrow settles and HashKey Chain records. | from 2026-11-30 |
+| `hsk/` | HashKey Chain Seoul | Designed to: a seller router sells a swap route with a signed best-execution promise; the buyer checks it against its own quotes at the same Base block and signs a verdict that an escrow settles and HashKey Chain records.<br>Today (2026-12-01): three demo sellers run by DeSpell, bound by the hash of a promise that is not signed; the quotes, the same-block check and the buyer's signature are real; the payment is simulated, the settlement escrow is not deployed, and the contract on HashKey Chain holds no record yet. | from 2026-11-30 |
 | `ethglobal/` | ETHGlobal Agentic Markets | A card waiting for your signature is held when its pool changes, with a receipt saying why. | from 2026-12-03 (event start) |
 
 ## Rules this code keeps
