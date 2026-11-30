@@ -2,7 +2,7 @@ import { readUIMessageStream, type UIMessageChunk } from "ai";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { handleChat, modelView } from "./chat-server";
-import type { HskUIMessage } from "./messages";
+import { dropStrayToolParts, type HskUIMessage } from "./messages";
 import { flowState } from "./flow";
 import { chatLimits } from "./guard";
 import { makeChatModel } from "./model";
@@ -290,5 +290,12 @@ describe("tool runner edges", () => {
     expect(res.status).toBe(200);
     const reply = await readAssistant(res);
     expect(toolParts(reply)[0]?.type).toBe("tool-seller_commitment");
+  });
+
+  it("drops only stray tool parts, and an assistant message left empty", () => {
+    const keep = { id: "a", role: "assistant", parts: [{ type: "text", text: "ok" }, { type: "tool-verdict", toolCallId: "v", state: "input-available", input: {} }] };
+    const empty = { id: "b", role: "assistant", parts: [{ type: "dynamic-tool", toolName: "x", toolCallId: "d", state: "output-error", input: {}, errorText: "e" }] };
+    const u = { id: "c", role: "user", parts: [{ type: "text", text: "hi" }] };
+    expect(dropStrayToolParts([u, keep, empty])).toEqual([u, keep]);
   });
 });

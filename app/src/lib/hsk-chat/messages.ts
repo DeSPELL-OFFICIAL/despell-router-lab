@@ -64,3 +64,26 @@ export function eventsFromMessages(messages: readonly HskUIMessage[]): FlowEvent
   return events;
 }
 
+/**
+ * Drops the parts of a tool call the model made to a name outside the chat's six tools (the SDK keeps it as a
+ * `dynamic-tool` error part, or a `tool-<name>` part). They carry nothing for the cards or the flow, and left in, they
+ * would make every later request malformed. Works on the raw JSON the page sends, before validation; an assistant
+ * message left with no parts is dropped.
+ */
+export function dropStrayToolParts<T>(messages: readonly T[]): T[] {
+  const out: T[] = [];
+  for (const m of messages) {
+    const msg = m as { role?: unknown; parts?: unknown };
+    if (msg?.role !== "assistant" || !Array.isArray(msg.parts)) {
+      out.push(m);
+      continue;
+    }
+    const parts = msg.parts.filter((p: unknown) => {
+      const type = (p as { type?: unknown } | null)?.type;
+      if (type === "dynamic-tool") return false;
+      return !(typeof type === "string" && type.startsWith("tool-") && !(CHAT_TOOLS as readonly string[]).includes(type.slice(5)));
+    });
+    if (parts.length > 0) out.push({ ...(m as object), parts } as T);
+  }
+  return out;
+}

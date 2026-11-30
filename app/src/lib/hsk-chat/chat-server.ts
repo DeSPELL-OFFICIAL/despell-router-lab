@@ -11,7 +11,7 @@ import {
 } from "ai";
 import { z } from "zod";
 import { flowState, stageNote, type FlowEvent, type FlowState } from "./flow";
-import { commitmentOf, eventsFromMessages, hskMetadataSchema, toolEvent, type HskUIMessage } from "./messages";
+import { commitmentOf, dropStrayToolParts, eventsFromMessages, hskMetadataSchema, toolEvent, type HskUIMessage } from "./messages";
 import type { ChatLimits } from "./guard";
 import { CHAT_TOOLS, SCENES, type ChatToolName, type Hex, type RunTool, type Scene, type ToolAnswer } from "./types";
 
@@ -210,7 +210,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   let flow: FlowState = flowState([]);
   const records = new Map<string, unknown>();
   const tools = buildTools({ flow: () => flow, scene, account: (account as Hex | undefined) ?? null, runTool: deps.runTool, records });
-  const validated = await safeValidateUIMessages<HskUIMessage>({ messages: parsed.data.messages, metadataSchema: hskMetadataSchema, tools: tools as never });
+  const validated = await safeValidateUIMessages<HskUIMessage>({ messages: dropStrayToolParts(parsed.data.messages), metadataSchema: hskMetadataSchema, tools: tools as never });
   if (!validated.success) return jsonError(400, "bad_messages", "The chat messages are malformed.");
   const messages = validated.data;
   // The page only ever sends typed text and what this server streamed back. Anything else (a file part the SDK would

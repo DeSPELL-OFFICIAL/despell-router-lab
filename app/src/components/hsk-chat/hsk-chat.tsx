@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useConnection } from "wagmi";
 import { useWalletPicker } from "@/components/wallet/providers";
 import { flowState, type Stage } from "@/lib/hsk-chat/flow";
-import { eventsFromMessages, type HskUIMessage } from "@/lib/hsk-chat/messages";
+import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "@/lib/hsk-chat/messages";
 import type { AnyCard, CommitmentCard, ComparisonCard, Hex, PaymentCard, Scene, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
 import { CommitmentView, ComparisonView, PaymentView, SettleView, SwapView, VerdictView, type CardContext } from "./cards";
 
@@ -81,7 +81,8 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     () =>
       new DefaultChatTransport<HskUIMessage>({
         api: "/api/hsk/chat",
-        prepareSendMessagesRequest: ({ messages, body }) => ({ body: { ...body, messages } }),
+        // A call the model made to a tool that does not exist is not sent back (the server drops it too).
+        prepareSendMessagesRequest: ({ messages, body }) => ({ body: { ...body, messages: dropStrayToolParts(messages) } }),
       }),
   );
   const chat = useChat<HskUIMessage>({ transport });
