@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ProofView } from "@/components/hsk-proof/proof-view";
 import receipts from "./fixtures/receipts.json";
-import { EVENTS, explorerUrl, judge, parseProof, proof, sections, units, type ProofFile, type ProofRow, type Receipt } from "./proof";
+import { EVENTS, explorerUrl, judge, parseProof, proof, rowLabel, sections, units, type ProofFile, type ProofRow, type Receipt } from "./proof";
 import raw from "./proof.json";
 import { createProofCache, readProof, rowKey, type ProofReport } from "./read";
 
@@ -47,12 +47,22 @@ describe("the listed transactions", () => {
     expect(judge(proof, { ...swap1, tx: approve1.tx }, real[approve1.tx]).state).toBe("mismatch");
     expect(judge(proof, swap1, real[swap2.tx]).state).toBe("mismatch");
     expect(judge(proof, swap1, { ...real[swap1.tx], status: "0x0" }).state).toBe("failed");
+    expect(judge(proof, swap1, { ...real[swap1.tx], status: undefined as never }).state).toBe("not_read");
+    expect(judge(proof, deploy, real[deploy.tx]).what).not.toContain("BestExecutionEscrow");
     expect(judge(proof, swap1, { ...real[swap1.tx], to: A(9) }).state).toBe("mismatch");
     const revoke = real[approve1.tx].logs.map((l) => ({ ...l, data: H(0) }));
     expect(judge(proof, approve1, { ...real[approve1.tx], logs: revoke }).state).toBe("mismatch");
     expect(judge(proof, deploy, { ...real[deploy.tx], contractAddress: A(9) }).state).toBe("mismatch");
     expect(judge(proof, { ...deploy, kind: "record" }, real[deploy.tx]).state).toBe("mismatch");
   });
+});
+
+it("an approval or swap from a wallet other than ours does not match", () => {
+  // The same receipts with another sender, its token events rewritten to that sender.
+  const from = A(0xbad);
+  const swapped = (r: Receipt): Receipt => ({ ...r, from, logs: r.logs.map((l) => ({ ...l, topics: l.topics.map((t) => (t.endsWith(r.from.slice(2).toLowerCase()) ? H(0xbad) : t)) })) });
+  expect(judge(proof, approve1, swapped(real[approve1.tx]))).toMatchObject({ state: "mismatch", what: expect.stringContaining("wallet") });
+  expect(judge(proof, swap1, swapped(real[swap1.tx]))).toMatchObject({ state: "mismatch", what: expect.stringContaining("wallet") });
 });
 
 describe("lines that come later", () => {
@@ -65,10 +75,13 @@ describe("lines that come later", () => {
   it("a record shows the verdict, the difference and that no settlement happened, from its events", () => {
     const row: ProofRow = { kind: "record", chainId: 177, tx };
     const got = judge(proof, row, receipt(tx, recordLogs(2, H(0))));
-    expect(got).toEqual({ state: "success", what: "Refund · seller keeps 0% · -105 bps against the best route at Base block 64225034 · no settlement transaction, network “HSP QA simulated”" });
+    expect(got).toEqual({ state: "success", what: "Refund · seller keeps 0% · -105 bps against the best route at Base block 64225034, as recorded by the buyer · no settlement transaction, network “HSP QA simulated”" });
     expect(judge(proof, row, receipt(tx, recordLogs(2, H(0xbeef)))).what).toContain("names settlement 0x00000000…beef");
     expect(judge(proof, row, receipt(tx, recordLogs(2, H(0), proof.record.address, { chainId: 1n }))).state).toBe("mismatch");
     expect(judge(proof, row, receipt(tx, recordLogs(2, H(0), proof.record.address, { buyer: A(9) }))).state).toBe("mismatch");
+    const long = recordLogs(2, H(0));
+    long[1] = log(proof.record.address, "Recorded", { orderId: H(1), buyer: A(3), kind: 2, sellerShareBps: 0, promiseHash: H(7), settlementChainId: 1n, escrow: A(8), settlementNetwork: "n".repeat(300), settlementTx: H(0) });
+    expect(judge(proof, row, receipt(tx, long)).what).toContain(`“${"n".repeat(60)}…”`);
     // The same events from another contract are not a record.
     expect(judge(proof, row, receipt(tx, recordLogs(2, H(0), A(9)))).state).toBe("mismatch");
   });
@@ -85,6 +98,7 @@ describe("lines that come later", () => {
     const transfer = (to: Address) => receipt(tx, [log(s.token.address, "Transfer", { from: A(3), to, value: 100_000n })]);
     expect(judge(withSettlement, pay, transfer(s.address))).toEqual({ state: "success", what: "0.1 USDC into the escrow" });
     expect(judge(withSettlement, pay, transfer(A(9))).state).toBe("mismatch");
+    expect(rowLabel(pay)).toBe("Escrow deposit");
     const direct = log(s.address, "Deposited", { orderId: H(1), buyer: A(3), seller: A(4), amount: 100_000n, promiseHash: H(7), deadline: 1n });
     expect(judge(withSettlement, pay, receipt(tx, [...transfer(s.address).logs, direct])).state).toBe("mismatch");
 
@@ -142,7 +156,7 @@ function fakeFetch(a: Answers = {}) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/logs?topic=")) return Response.json(a.logs ?? { items: [], next_page_params: null });
-    if (url.includes("blockscout")) return Response.json(a.verified ?? { hash: proof.record.address, is_verified: true });
+    if (url.includes("blockscout")) return Response.json(a.verified ?? { hash: proof.record.address, is_verified: true, name: "BestExecutionEscrow" });
     const { method, params } = JSON.parse(String(init?.body)) as { method: string; params: string[] };
     const result: Record<string, () => unknown> = {
       eth_chainId: () => a.chainId?.(url) ?? (url.includes("hsk") ? "0xb1" : "0x2105"),
@@ -162,7 +176,7 @@ describe("reading the chains", () => {
   it("reads every line and the contract", async () => {
     const r = await read(fakeFetch());
     expect(proof.rows.map((row) => stateOf(r, row))).toEqual(proof.rows.map(() => "success"));
-    expect(r.contract).toEqual({ hasCode: true, sourceVerified: true, records: { count: 0, more: false } });
+    expect(r.contract).toEqual({ hasCode: true, source: { verified: true, name: "BestExecutionEscrow" }, records: { count: 0, more: false } });
     expect(r.complete).toBe(true);
   });
 
@@ -183,7 +197,7 @@ describe("reading the chains", () => {
     expect(wrong.contract).toMatchObject({ hasCode: null });
     const down = await read(vi.fn(async () => new Response("no", { status: 503 })) as never);
     expect(proof.rows.map((row) => stateOf(down, row))).toEqual(proof.rows.map(() => "not_read"));
-    expect(down.contract).toEqual({ hasCode: null, sourceVerified: null, records: null });
+    expect(down.contract).toEqual({ hasCode: null, source: null, records: null });
     expect(down.complete).toBe(false);
   });
 
@@ -224,7 +238,11 @@ describe("reading the chains", () => {
 
   it("another address in the explorer's answer does not count as verified", async () => {
     const r = await read(fakeFetch({ verified: { hash: A(9), is_verified: true } }));
-    expect(r.contract.sourceVerified).toBeNull();
+    expect(r.contract.source).toBeNull();
+    // A name is taken only from a verified answer.
+    const unverified = await read(fakeFetch({ verified: { hash: proof.record.address, is_verified: false, name: "BestExecutionEscrow" } }));
+    expect(unverified.contract.source).toEqual({ verified: false, name: null });
+    expect(renderToStaticMarkup(<ProofView file={proof} report={unverified} />)).not.toContain("BestExecutionEscrow");
   });
 
   it("shares one report for a minute, and only ten seconds when a read failed", async () => {
@@ -249,6 +267,7 @@ describe("the page", () => {
   it("links every line, and marks what does not exist as none yet", async () => {
     const html = renderToStaticMarkup(<ProofView file={proof} report={await read(fakeFetch())} />);
     for (const row of proof.rows) expect(html).toContain(`href="${explorerUrl(row.chainId, "tx", row.tx)}"`);
+    expect(html).toContain("verified as BestExecutionEscrow");
     expect(html.match(/>Success</gu)).toHaveLength(5);
     expect(html.match(/data-state="none"/gu)).toHaveLength(7);
     expect(html).toContain("4 USDC → 0.002420037 WETH on Uniswap v3");
