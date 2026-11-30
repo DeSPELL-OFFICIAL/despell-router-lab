@@ -153,6 +153,20 @@ test("when all of the shortfall counts it is said once", async () => {
   assert.deepEqual([card.verdict, card.promiseKept, card.comparison.sold.diffBps, card.comparison.sold.judgedDiffBps], ["buy", true, -2, -2]);
   assert.equal(card.why.bestExecution, "The sold route was 2 bps short of the best found at block 100, inside what is allowed.");
   assert.equal(card.reason, `${card.why.bestExecution} The 2 bps that count are within the 2 bps noise band, so nothing is taken off the fee.`);
+
+  // The seller's other pool gives more on the buyer's run than when the seller chose: nothing of that is allowed.
+  for (const [other, words, kind, outcome] of [
+    [30_024n, "8 bps short of the best found at block 100, inside the promised 10 bps.", "partial", "The seller keeps 84% of the fee (10000 - 8 x 200)."],
+    [30_060n, "20 bps short of the best found at block 100, more than the promised 10 bps.", "refund", "Full refund."],
+  ] as const) {
+    const outs: Record<string, bigint> = { ...twoPools };
+    const { call } = await paidSale(CEDAR, outs);
+    outs[POOLS[1]] = other;
+    const own = await call("verdict");
+    assert.deepEqual([own.verdict, own.promiseKept, own.comparison.sold.judgedDiffBps], [kind, true, own.comparison.sold.diffBps]);
+    assert.equal(own.why.bestExecution, `The sold route was ${words}`);
+    assert.equal(own.reason, `${own.why.bestExecution} ${outcome}`);
+  }
 });
 
 test("a broken promise: what was promised, what the sold row gave and by how much less; the rank is only said, not weighed", async () => {
