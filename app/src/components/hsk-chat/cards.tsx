@@ -17,6 +17,7 @@ import {
   type Check,
 } from "@/lib/hsk-chat/checks";
 import { mergeState, type HskState } from "@/lib/hsk-chat/state";
+import { EMPTY_PROGRESS, readPendingReceipt, sendSwapSteps, type SwapProgress } from "@/lib/hsk-chat/swap-steps";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
 import { Badges, CardShell, CheckBox, Pill, Row, short, trimAmount } from "./card-parts";
@@ -494,7 +495,11 @@ function RecordSender({ card, ctx }: { card: SettleCard; ctx: CardContext }) {
         receipt = await client!.waitForTransactionReceipt({ hash, timeout: 120_000 });
       } catch {
         // Sent but not seen in time: keep the hash and offer only to read its receipt again.
-        return setSend({ kind: "unconfirmed", hash, message: "Sent, not confirmed yet. Check its receipt again; do not send it twice." });
+        return setSend({
+          kind: "unconfirmed",
+          hash,
+          message: "Sent, not confirmed yet. Check its receipt again; do not send it twice. If you sped up or cancelled it in your wallet, look there: this card only reads the hash it sent.",
+        });
       }
       if (receipt.status !== "success") throw new Error("The record transaction reverted.");
       setSend({ kind: "done", hash });
@@ -620,8 +625,13 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
   const [card, setCard] = useState(first);
   const [fetchedAt, setFetchedAt] = useState(() => (first.builtAt ? first.builtAt * 1000 : Date.now()));
   const [send, setSend] = useState<SendState>({ kind: "idle", hashes: [] });
-  // Steps already confirmed on chain (the approval, after a receipt read late): signing again resumes after them.
-  const [confirmedSteps, setConfirmedSteps] = useState(0);
+  // What was sent, by step (swap-steps.ts): confirmed steps and the one step waiting for its receipt.
+  const progressRef = useRef<SwapProgress>(EMPTY_PROGRESS);
+  const [progress, setProgressState] = useState<SwapProgress>(EMPTY_PROGRESS);
+  const setProgress = (p: SwapProgress) => {
+    progressRef.current = p;
+    setProgressState(p);
+  };
   const connection = useConnection();
   const switchChain = useSwitchChain();
   const sendTx = useSendTransaction();
@@ -629,59 +639,75 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
   const check: Check = checkSwap(card, ctx.commitment, ctx.account);
   const passed = card.simulation.status === "passed" && check.ok;
   const approve = card.steps.find((s) => s.kind === "approve");
+  const hashesOf = (p: SwapProgress) => [...p.confirmed.map((c) => c.hash), ...(p.pending ? [p.pending.hash] : [])];
+  const UNCONFIRMED = "Sent, not confirmed yet. Check its receipt again; do not sign it twice. If you sped up or cancelled it in your wallet, look there: this card only reads the hash it sent.";
 
   const onSign = async () => {
-    if (!ctx.account || !client || send.kind === "sending") return;
-    setSend({ kind: "sending", hashes: [] });
+    if (!ctx.account || !client || send.kind === "sending" || progressRef.current.pending) return;
+    const account = ctx.account;
+    setSend({ kind: "sending", hashes: hashesOf(progressRef.current) });
     try {
       // A quote older than 30 seconds is built and simulated again before anything is sent.
       let fresh = card;
       if (Date.now() - fetchedAt > 30_000) {
-        const answer = (await cardAction("swap_card", { commitmentId: card.commitmentId, account: ctx.account, state: ctx.state })) as unknown as { card: SwapCardValues };
+        const answer = (await cardAction("swap_card", { commitmentId: card.commitmentId, account, state: ctx.state })) as unknown as { card: SwapCardValues };
         fresh = { ...answer.card, commitmentId: card.commitmentId };
         setCard(fresh);
         setFetchedAt(fresh.builtAt ? fresh.builtAt * 1000 : Date.now());
       }
-      const again = checkSwap(fresh, ctx.commitment, ctx.account);
+      const again = checkSwap(fresh, ctx.commitment, account);
       if (!again.ok || fresh.simulation.status !== "passed") throw new Error(again.problems.join(" ") || "The swap no longer passes its simulation.");
-      const hashes: Hex[] = [...send.hashes.slice(0, confirmedSteps)];
-      for (const [i, step] of fresh.steps.entries()) {
-        if (i < confirmedSteps) continue;
-        const hash = await sendTx.mutateAsync({ account: ctx.account, chainId: 8453, to: step.tx.to, data: step.tx.data, value: BigInt(step.tx.value) });
-        hashes.push(hash);
-        setSend({ kind: "sending", hashes: [...hashes] });
-        let receipt;
-        try {
-          receipt = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
-        } catch {
-          // Sent but not seen in time: keep the hashes and offer only to read the receipt again.
-          return setSend({ kind: "unconfirmed", hashes: [...hashes], message: `The ${step.kind} was sent, not confirmed yet. Check its receipt again; do not sign it twice.` });
-        }
-        if (receipt.status !== "success") throw new Error(`The ${step.kind} transaction reverted.`);
-        setConfirmedSteps(i + 1);
-      }
-      setSend({ kind: "done", hashes });
+      const steps = fresh.steps.map((st) => st.tx);
+      const result = await sendSwapSteps(steps, progressRef.current, {
+        send: (tx) => sendTx.mutateAsync({ account, chainId: 8453, to: tx.to, data: tx.data, value: BigInt(tx.value) }),
+        wait: async (hash) => {
+          try {
+            const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
+            return r.status === "success" ? "success" : "reverted";
+          } catch {
+            return "missing";
+          }
+        },
+        onProgress: (p) => {
+          setProgress(p);
+          setSend({ kind: "sending", hashes: hashesOf(p) });
+        },
+      });
+      const hashes = hashesOf(result.progress);
+      if (result.outcome === "done") setSend({ kind: "done", hashes });
+      else if (result.outcome === "unconfirmed") setSend({ kind: "unconfirmed", hashes, message: UNCONFIRMED });
+      else setSend({ kind: "error", hashes, message: "A transaction reverted." });
     } catch (e) {
-      setSend((s) => ({ kind: "error", message: e instanceof Error && !/reject|denied/i.test(e.message) ? e.message : errorText(e), hashes: s.hashes }));
+      // The progress (confirmed steps, a pending one) is kept as it was reported; only this attempt failed.
+      setSend({ kind: "error", hashes: hashesOf(progressRef.current), message: e instanceof Error && !/reject|denied/i.test(e.message) ? e.message : errorText(e) });
     }
   };
 
   const checkReceipt = async () => {
-    const hash = send.hashes[send.hashes.length - 1];
-    if (!hash || !client) return;
-    try {
-      const receipt = await client.getTransactionReceipt({ hash });
-      if (receipt.status !== "success") return setSend((st) => ({ ...st, kind: "error", message: "The transaction reverted." }));
-      const n = send.hashes.length;
-      setConfirmedSteps(n);
-      setSend((st) => (n >= card.steps.length ? { kind: "done", hashes: st.hashes } : { kind: "idle", hashes: st.hashes, message: "The approval is confirmed. Sign again to send the swap." }));
-    } catch {
-      setSend((st) => ({ ...st, kind: "unconfirmed", message: "Still not confirmed. Check again in a moment." }));
-    }
+    if (!client || !progressRef.current.pending) return;
+    const read = await readPendingReceipt(
+      progressRef.current,
+      card.steps.length,
+      async (hash) => {
+        try {
+          const r = await client.getTransactionReceipt({ hash });
+          return r.status === "success" ? "success" : "reverted";
+        } catch {
+          return "missing";
+        }
+      },
+      card.steps.map((st) => st.tx),
+    );
+    setProgress(read.progress);
+    const hashes = hashesOf(read.progress);
+    if (read.outcome === "done") setSend({ kind: "done", hashes });
+    else if (read.outcome === "resume") setSend({ kind: "idle", hashes, message: "The approval is confirmed. Sign again to send the swap." });
+    else if (read.outcome === "reverted") setSend({ kind: "error", hashes, message: "The transaction reverted." });
+    else setSend({ kind: "unconfirmed", hashes, message: `Still not confirmed. ${UNCONFIRMED}` });
   };
 
   const onBase = connection.chainId === card.chain.id;
-  const gate = swapPrerequisite({ hasAccount: Boolean(ctx.account), onBase, passed, unconfirmed: send.kind === "unconfirmed" });
+  const gate = swapPrerequisite({ hasAccount: Boolean(ctx.account), onBase, passed, unconfirmed: Boolean(progress.pending) && send.kind !== "sending" });
   return (
     <div className="hsk-swap" data-card="swap_card">
       <SignCard
