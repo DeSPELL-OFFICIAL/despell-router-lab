@@ -40,8 +40,10 @@ page draws a card from `card`.
   `{ untrusted_text: "..." }` and is shown as data, never followed.
 - Numbers that can exceed 2^53 are decimal strings. Token amounts come as `{ raw, formatted, token }`
   (`raw` in base units, `formatted` already divided by decimals).
-- Every card carries `kind`, `commitmentId`, `mode`: `{ hsp: "live" | "simulated", contracts: { settlement,
+- Every tool card carries `kind`, `commitmentId`, `mode`: `{ hsp: "live" | "simulated", contracts: { settlement,
   record177 } }` where each contract is `"deployed" | "not_deployed"`, and `badges: string[]` the card shows as-is.
+  The payment card's actions answer with `kind`, `flowId`, `simulated`, `mode` and `badges` but no `commitmentId`:
+  the card that called them already holds it.
   The examples below list the other fields; `test/tools.test.ts` and the recorded curl runs are the exact shapes.
 
 ### Demo scope
@@ -160,7 +162,8 @@ Every action names the commitment, the flow and the `payToken` (`unknown_flow` o
 
 In simulated mode `typedData` is a `SimulatedHspPayment` message under the domain `DeSpell HSP simulation (no value)`
 with no chain and no contract, so the signature cannot move any token anywhere. The fake checks that it recovers to
-`payer` and then reports `payment-safe` with `attributionVerified: true` and a zero `txHash`.
+`payer` and then reports `payment-safe` with `attributionVerified: true` and `txHash: null` (there is no payment
+transaction).
 
 Errors: `unknown_commitment`, `commitment_expired`, `commitment_not_ours` (live: a handed-back commitment is never
 sent for the router's signature), `router_signature_invalid` (live: the relay's signature does not recover to its
@@ -340,6 +343,8 @@ across instances needs a shared store, which this demo does not have.
 | `HSK_SETTLEMENT_CHAIN_ID`, `HSK_SETTLEMENT_RPC_URL`, `HSK_SETTLEMENT_ESCROW` | Settlement network escrow (deployed by a person) |
 | `HSK_177_RPC_URL`, `HSK_177_ESCROW` | HashKey Chain escrow used for `record` (deployed by a person) |
 | `HSK_COMMITMENT_TTL_SECONDS` | Promise lifetime, 300 to 3600, default 600 (the relay refuses less than 300) |
+| `HSK_ROUTER_ADDRESS` | Public router address the simulated mode names as seller (the relay's router key address). Empty: the zero address |
+| `LIFI_API_KEY` | Optional LI.FI API key, sent as `x-lifi-api-key` to raise its keyless rate limit (server only; shared with `cmc/`) |
 
 ## Contracts (`contracts/`)
 
