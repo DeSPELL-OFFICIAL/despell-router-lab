@@ -1,4 +1,4 @@
-import { callerAddress, createChatGate } from "@/lib/hsk-chat/guard";
+import { callerAddress, chatModelConfig, createChatGate } from "@/lib/hsk-chat/guard";
 import { runTool } from "@/lib/hsk-chat/runner";
 import { CARD_ACTIONS } from "@/lib/hsk-chat/types";
 
@@ -14,6 +14,8 @@ const take = createChatGate();
 const LIMITS = { perAddressPerMinute: 60, globalPerMinute: 600 };
 
 export async function POST(req: Request) {
+  // Closed with the chat: no model, no cards, so nothing here either.
+  if (chatModelConfig().kind === "off") return Response.json({ ok: false, error: "llm_not_configured", message: "LLM not configured" }, { status: 503 });
   if (!take(callerAddress(req.headers), LIMITS)) return Response.json({ ok: false, error: "rate_limited", message: "Too many requests just now." }, { status: 429 });
   let body: { action?: unknown; args?: unknown };
   try {

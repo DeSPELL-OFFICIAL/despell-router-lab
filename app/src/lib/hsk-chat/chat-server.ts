@@ -150,6 +150,32 @@ export function buildTools(ctx: {
   };
 }
 
+/** The tools' answer to a card action: { ok, card: {...} } from the tools, flat from the stand-ins. */
+function actionView(answer: ToolAnswer): Record<string, unknown> | null {
+  if (!answer.ok) return null;
+  const a = answer as Record<string, unknown>;
+  const card = a.card && typeof a.card === "object" ? (a.card as Record<string, unknown>) : {};
+  return { ...a, ...card };
+}
+
+/**
+ * A card's "I paid" counts only when the tools confirm it: the server asks hsp_status for the flow the card names
+ * (the pay token proves the card opened it) and drops the report unless the payment is ready. Only the latest
+ * report for the newest commitment is checked; older ones cannot move the flow anyway.
+ */
+export async function withCheckedPayments(events: FlowEvent[], runTool: RunTool): Promise<FlowEvent[]> {
+  let newest: string | null = null;
+  for (const e of events) if (e.type === "tool" && e.name === "seller_commitment" && e.ok && e.commitmentId) newest = e.commitmentId;
+  const reports = events.filter((e) => e.type === "signed" && e.step === "payment");
+  const latest = reports.findLast((e) => e.commitmentId === newest);
+  let confirmed = false;
+  if (latest && latest.type === "signed" && latest.step === "payment" && latest.flowId && latest.payToken) {
+    const status = actionView(await runTool("hsp_status", { commitmentId: latest.commitmentId, flowId: latest.flowId, payToken: latest.payToken }));
+    confirmed = status?.ready === true;
+  }
+  return events.filter((e) => !(e.type === "signed" && e.step === "payment") || (confirmed && e === latest));
+}
+
 export async function handleChat(body: unknown, deps: ChatDeps): Promise<Response> {
   const parsed = bodySchema.safeParse(body);
   if (!parsed.success) return jsonError(400, "bad_request", "The chat request is malformed.");
@@ -165,11 +191,14 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   if (!validated.success) return jsonError(400, "bad_messages", "The chat messages are malformed.");
   const messages = validated.data;
 
-  const last = messages[messages.length - 1];
-  if (last.role === "user") {
-    const typed = last.parts.reduce((n, p) => n + (p.type === "text" ? p.text.length : 0), 0);
-    if (typed > deps.limits.maxInputChars) return jsonError(413, "message_too_long", `Keep a message under ${deps.limits.maxInputChars} characters.`);
+  // Every message counts, not only the last: the page sends the whole conversation back each time.
+  let total = 0;
+  for (const m of messages) {
+    const chars = m.parts.reduce((n, p) => n + (p.type === "text" || p.type === "reasoning" ? p.text.length : 0), 0);
+    if (m.role === "user" && chars > deps.limits.maxInputChars) return jsonError(413, "message_too_long", `Keep a message under ${deps.limits.maxInputChars} characters.`);
+    total += chars;
   }
+  if (total > deps.limits.maxTotalChars) return jsonError(413, "conversation_too_long", "This conversation is at its length limit. Start a new one.");
 
   for (const m of messages) {
     if (m.role !== "assistant") continue;
@@ -180,7 +209,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       if (id && part.output.commitment !== undefined) records.set(id, part.output.commitment);
     }
   }
-  const before = eventsFromMessages(messages);
+  const before = await withCheckedPayments(eventsFromMessages(messages), deps.runTool);
   flow = flowState(before);
 
   const result = streamText({

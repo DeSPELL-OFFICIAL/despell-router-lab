@@ -13,7 +13,9 @@
     HSK_CHAT_RPM            Chat requests per minute per address (default 6).
     HSK_CHAT_GLOBAL_RPM     Chat requests per minute for the process (default 30).
     HSK_CHAT_MAX_MESSAGES   Longest conversation, in messages (default 40).
-    HSK_CHAT_MAX_INPUT_CHARS  Longest typed message (default 400).
+    HSK_CHAT_MAX_INPUT_CHARS  Longest typed message (default 400), for every
+        user message in the conversation, not only the last.
+    HSK_CHAT_MAX_TOTAL_CHARS  All text in the conversation (default 12000).
     HSK_CHAT_DAILY_BUDGET_USD Model spend per UTC day per process (default 1).
     HSK_LLM_PRICE_IN_PER_M, HSK_LLM_PRICE_OUT_PER_M  USD per million tokens
         (defaults 0.30 and 1.20, DeepSeek V4.1 Flash on DeepInfra).
@@ -59,6 +61,7 @@ export type ChatLimits = {
   globalPerMinute: number;
   maxMessages: number;
   maxInputChars: number;
+  maxTotalChars: number;
   dailyBudgetUsd: number;
   priceInPerM: number;
   priceOutPerM: number;
@@ -70,6 +73,7 @@ export function chatLimits(env: Env = process.env): ChatLimits {
     globalPerMinute: intEnv(env, "HSK_CHAT_GLOBAL_RPM", 30, 1, 6000),
     maxMessages: intEnv(env, "HSK_CHAT_MAX_MESSAGES", 40, 4, 400),
     maxInputChars: intEnv(env, "HSK_CHAT_MAX_INPUT_CHARS", 400, 20, 4000),
+    maxTotalChars: intEnv(env, "HSK_CHAT_MAX_TOTAL_CHARS", 12_000, 1_000, 200_000),
     dailyBudgetUsd: numEnv(env, "HSK_CHAT_DAILY_BUDGET_USD", 1, 0, 1000),
     priceInPerM: numEnv(env, "HSK_LLM_PRICE_IN_PER_M", 0.3, 0, 100),
     priceOutPerM: numEnv(env, "HSK_LLM_PRICE_OUT_PER_M", 1.2, 0, 100),
@@ -98,7 +102,12 @@ export function createChatGate(now: () => number = Date.now) {
   };
 }
 
-/** Model spend per UTC day, in USD, for this process. */
+/**
+  Model spend per UTC day, in USD, for this process. A request reserves its
+  estimated cost before it streams, so parallel requests see each other; when
+  the model reports its real use, the reservation is replaced by it. A request
+  that never reports (aborted, failed) keeps its reservation.
+*/
 export function createBudget(now: () => number = Date.now) {
   let day = "";
   let spent = 0;
@@ -109,14 +118,23 @@ export function createBudget(now: () => number = Date.now) {
       spent = 0;
     }
   };
+  const cost = (usage: { inputTokens?: number; outputTokens?: number }, limits: Pick<ChatLimits, "priceInPerM" | "priceOutPerM">) =>
+    ((usage.inputTokens ?? 0) * limits.priceInPerM + (usage.outputTokens ?? 0) * limits.priceOutPerM) / 1_000_000;
   return {
-    open(limits: Pick<ChatLimits, "dailyBudgetUsd">): boolean {
+    /** Reserves `estimate` if today's budget has room. Returns a settle function, or null when the budget is spent. */
+    reserve(estimate: { inputTokens: number; outputTokens: number }, limits: Pick<ChatLimits, "dailyBudgetUsd" | "priceInPerM" | "priceOutPerM">) {
       roll();
-      return spent < limits.dailyBudgetUsd;
-    },
-    add(usage: { inputTokens?: number; outputTokens?: number }, limits: Pick<ChatLimits, "priceInPerM" | "priceOutPerM">) {
-      roll();
-      spent += ((usage.inputTokens ?? 0) * limits.priceInPerM + (usage.outputTokens ?? 0) * limits.priceOutPerM) / 1_000_000;
+      const held = cost(estimate, limits);
+      if (spent + held > limits.dailyBudgetUsd) return null;
+      spent += held;
+      const reservedDay = day;
+      let settled = false;
+      return (usage: { inputTokens?: number; outputTokens?: number }) => {
+        if (settled) return;
+        settled = true;
+        roll();
+        if (day === reservedDay) spent += cost(usage, limits) - held;
+      };
     },
     spent: () => spent,
   };

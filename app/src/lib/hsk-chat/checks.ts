@@ -11,6 +11,9 @@ import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, Swap
 
 export type Check = { ok: boolean; problems: string[] };
 
+/** approve, transfer, transferFrom, increaseAllowance, permit (EIP-2612), permit (DAI): never a swap. */
+const TOKEN_SELECTORS = new Set(["0x095ea7b3", "0xa9059cbb", "0x23b872dd", "0x39509351", "0xd505accf", "0x8fcbaf0c"]);
+
 const BASE_CHAIN_ID = 8453;
 export const BASE_USDC: Hex = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 export const BASE_WETH: Hex = "0x4200000000000000000000000000000000000006";
@@ -50,6 +53,10 @@ export function checkCommitment(card: CommitmentCard, nowMs: number): Check {
   if (String(m.sellAmount) !== card.sell.raw) p.push("The promise names another amount.");
   if (String(m.promisedOut) !== card.promisedOut.raw) p.push("The promise names another output.");
   if (String(m.routeHash).toLowerCase() !== card.route.routeHash.toLowerCase()) p.push("The promise names another route.");
+  if (String(m.chainId) !== String(card.chain.id)) p.push("The promise names another chain.");
+  if (!sameAddress(m.sellToken, card.sell.address) || !sameAddress(m.buyToken, card.buy.address)) p.push("The promise names other tokens.");
+  if (Number(m.toleranceBps) !== card.toleranceBps) p.push("The promise names another tolerance.");
+  if (String(m.expiresAt) !== String(card.expiresAt)) p.push("The promise names another expiry.");
   return done(p);
 }
 
@@ -174,21 +181,26 @@ export function checkSwap(card: SwapCardValues, commitment: CommitmentCard | und
   if (card.chain.id !== BASE_CHAIN_ID) p.push("Not on Base.");
   if (!account || !sameAddress(card.account, account)) p.push("The swap is for another wallet.");
   if (card.sends.raw !== commitment.sell.raw || card.sends.token !== "USDC") p.push("The swap spends another amount.");
-  for (const s of card.steps) {
-    if (s.tx.value !== "0") p.push("A step sends ETH.");
-    if (s.kind === "approve") {
-      if (!sameAddress(s.tx.to, BASE_USDC)) p.push("The approval is not for Base USDC.");
-      try {
-        const d = decodeFunctionData({ abi: erc20Abi, data: s.tx.data });
-        if (d.functionName !== "approve" || !sameAddress(d.args[0], s.spender) || d.args[1] !== BigInt(card.sends.raw) || s.amount !== card.sends.raw) {
-          p.push("The approval is not exactly this swap's amount for the named spender.");
-        }
-      } catch {
-        p.push("The approval cannot be read.");
+  // Exactly two steps in order: approve this swap's amount to a spender, then the swap sent to that same spender.
+  const [approve, swap, ...extra] = card.steps;
+  if (!approve || approve.kind !== "approve" || !swap || swap.kind !== "swap" || extra.length > 0) {
+    p.push("The swap is not exactly an approval and a swap.");
+  } else {
+    if (approve.tx.value !== "0" || swap.tx.value !== "0") p.push("A step sends ETH.");
+    if (!sameAddress(approve.tx.to, BASE_USDC)) p.push("The approval is not for Base USDC.");
+    try {
+      const d = decodeFunctionData({ abi: erc20Abi, data: approve.tx.data });
+      if (d.functionName !== "approve" || !sameAddress(d.args[0], approve.spender) || d.args[1] !== BigInt(card.sends.raw) || approve.amount !== card.sends.raw) {
+        p.push("The approval is not exactly this swap's amount for the named spender.");
       }
+    } catch {
+      p.push("The approval cannot be read.");
     }
+    if (!sameAddress(swap.tx.to, approve.spender)) p.push("The swap does not go to the approved spender.");
+    if (card.which === "bought" && !sameAddress(swap.tx.to, commitment.route.to)) p.push("The swap does not go to the route the seller promised.");
+    if (sameAddress(swap.tx.to, BASE_USDC) || sameAddress(swap.tx.to, BASE_WETH)) p.push("The swap calls a token contract.");
+    if (TOKEN_SELECTORS.has(swap.tx.data.slice(0, 10).toLowerCase())) p.push("The swap step is a token approval or transfer.");
   }
-  if (!card.steps.some((s) => s.kind === "swap")) p.push("There is no swap step.");
   if (card.simulation.status !== "passed" || !card.receives) p.push("The swap did not pass its simulation.");
   return done(p);
 }

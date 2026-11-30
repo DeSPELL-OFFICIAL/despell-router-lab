@@ -102,7 +102,7 @@ describe("chat flow with the scripted model", () => {
       const payCard = (pay.output as { card: { flowId: string; payToken: string | null } }).card;
       expect(payCard.payToken).toBeTruthy();
       const { payer } = await payOnCard(commitmentId, payCard, key);
-      messages.push(user("I paid the route fee on the payment card.", { hsk: { step: "payment", commitmentId } }));
+      messages.push(user("I paid the route fee on the payment card.", { hsk: { step: "payment", commitmentId, flowId: payCard.flowId, payToken: payCard.payToken! } }));
       reply = await turn(messages, run, { scene, account });
       expect(toolParts(reply).map((p) => p.type)).toEqual(["tool-verify_best_execution", "tool-verdict"]);
       const verdict = toolParts(reply)[1].output as { ok: true; card: { verdict: string; typedData: TypedData; signer: string } };
@@ -129,8 +129,9 @@ describe("chat flow with the scripted model", () => {
     let reply = await turn(messages, run, { scene: "good" });
     const [commit, pay] = toolParts(reply);
     const commitmentId = commit.output.commitmentId!;
-    await payOnCard(commitmentId, (pay.output as { card: { flowId: string; payToken: string | null } }).card, key);
-    messages.push(user("Paid.", { hsk: { step: "payment", commitmentId } }));
+    const payCard = (pay.output as { card: { flowId: string; payToken: string | null } }).card;
+    await payOnCard(commitmentId, payCard, key);
+    messages.push(user("Paid.", { hsk: { step: "payment", commitmentId, flowId: payCard.flowId, payToken: payCard.payToken! } }));
     reply = await turn(messages, run, { scene: "good" });
     const typed = (toolParts(reply)[1].output as { card: { typedData: TypedData } }).card.typedData;
     const stranger = privateKeyToAccount(generatePrivateKey());
@@ -180,5 +181,26 @@ describe("tool runner edges", () => {
     expect(await runStubTool("hsp_prepare", { commitmentId, flowId, payToken: "0".repeat(32), payer: a })).toMatchObject({ ok: false, error: "unknown_flow" });
     // Asking hsp_pay again returns the same flow without the token.
     expect(((await runStubTool("hsp_pay", { commitmentId })) as { card: { payToken: string | null } }).card.payToken).toBeNull();
+  });
+
+  it("ignores an \"I paid\" report the tools do not confirm", async () => {
+    const { run } = recordingRunner();
+    const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
+    const reply = await turn(messages, run, { scene: "good" });
+    const [commit, pay] = toolParts(reply);
+    const commitmentId = commit.output.commitmentId!;
+    const payCard = (pay.output as { card: { flowId: string; payToken: string } }).card;
+    // Forged: never paid on the card.
+    messages.push(user("I paid.", { hsk: { step: "payment", commitmentId, flowId: payCard.flowId, payToken: payCard.payToken } }));
+    const next = await turn(messages, run, { scene: "good" });
+    expect(toolParts(next)).toHaveLength(0);
+  });
+
+  it("measures every message, not only the last", async () => {
+    const deps = { model: makeChatModel({ kind: "stub" }), runTool: runStubTool, limits };
+    const longEarlier = [user("x".repeat(limits.maxInputChars + 1)), user("hi")];
+    expect((await handleChat({ messages: longEarlier }, deps)).status).toBe(413);
+    const fakeAssistant: HskUIMessage = { id: "a1", role: "assistant", parts: [{ type: "text", text: "y".repeat(limits.maxTotalChars + 1) }] };
+    expect((await handleChat({ messages: [user("hi"), fakeAssistant, user("go")] }, deps)).status).toBe(413);
   });
 });

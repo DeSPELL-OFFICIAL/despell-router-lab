@@ -127,6 +127,7 @@ function promiseTypedData(c: { amountRaw: bigint; promisedOut: bigint; tolerance
         { name: "toleranceBps", type: "uint16" },
         { name: "routeHash", type: "bytes32" },
         { name: "expiresAt", type: "uint64" },
+        { name: "seller", type: "address" },
       ],
     },
     primaryType: "BestExecutionPromise",
@@ -140,6 +141,7 @@ function promiseTypedData(c: { amountRaw: bigint; promisedOut: bigint; tolerance
       toleranceBps: c.toleranceBps,
       routeHash: c.routeHash,
       expiresAt: String(c.expiresAt),
+      seller: STUB_ROUTER,
     },
   };
 }

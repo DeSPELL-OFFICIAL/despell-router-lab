@@ -26,19 +26,27 @@ describe("/hsk chat guard", () => {
     expect(take("a", limits)).toBe(true);
   });
 
-  it("closes for the rest of the UTC day once the budget is spent", () => {
+  it("reserves before streaming, settles to the real use, and closes once the day's budget is spent", () => {
     let t = Date.parse("2026-12-01T10:00:00Z");
     const budget = createBudget(() => t);
     const limits = { ...chatLimits({}), dailyBudgetUsd: 0.01 };
-    expect(budget.open(limits)).toBe(true);
-    budget.add({ inputTokens: 20_000, outputTokens: 5_000 }, limits); // 0.006 + 0.006 USD
-    expect(budget.open(limits)).toBe(false);
+    const est = { inputTokens: 10_000, outputTokens: 1_000 }; // 0.003 + 0.0012
+    const a = budget.reserve(est, limits);
+    const b = budget.reserve(est, limits);
+    expect(a && b).toBeTruthy();
+    expect(budget.reserve(est, limits)).toBeNull(); // parallel requests see the reservations
+    a!({ inputTokens: 1_000, outputTokens: 100 });
+    a!({ inputTokens: 1_000_000 }); // settles once
+    expect(budget.spent()).toBeCloseTo(0.00042 + 0.0042, 6);
+    expect(budget.reserve(est, limits)).not.toBeNull();
     t = Date.parse("2026-12-02T00:00:01Z");
-    expect(budget.open(limits)).toBe(true);
+    expect(budget.spent()).toBeGreaterThan(0);
+    expect(budget.reserve(est, limits)).not.toBeNull();
+    expect(budget.spent()).toBeCloseTo(0.0042, 6);
   });
 
   it("uses small defaults and ignores nonsense values", () => {
-    expect(chatLimits({})).toMatchObject({ perAddressPerMinute: 6, globalPerMinute: 30, maxMessages: 40, maxInputChars: 400, dailyBudgetUsd: 1 });
+    expect(chatLimits({})).toMatchObject({ perAddressPerMinute: 6, globalPerMinute: 30, maxMessages: 40, maxInputChars: 400, maxTotalChars: 12_000, dailyBudgetUsd: 1 });
     expect(chatLimits({ HSK_CHAT_RPM: "-3", HSK_CHAT_DAILY_BUDGET_USD: "lots" })).toMatchObject({ perAddressPerMinute: 6, dailyBudgetUsd: 1 });
   });
 });

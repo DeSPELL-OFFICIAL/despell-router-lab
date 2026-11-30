@@ -36,7 +36,8 @@ export type CardContext = {
   /** The chat is answering: hold buttons that would report. */
   chatBusy: boolean;
   openWallet: () => void;
-  report: (signature?: Hex) => void;
+  /** Tell the chat: the payment is confirmed (with the flow, so the server can check it) or the verdict is signed. */
+  report: (proof: { signature?: Hex; flowId?: string; payToken?: string | null }) => void;
 };
 
 const BASESCAN = "https://basescan.org";
@@ -140,7 +141,14 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
     }
     try {
       const fin = await cardAction("hsp_finalize", { commitmentId: card.commitmentId, flowId: card.flowId, payToken: card.payToken, signature, confirmed: { payTo: prep.payTo, payer: prep.payer, amountRaw: prep.amount.raw } });
-      const confirmed = fin.confirm as { payTo: Hex; payer: Hex; amountRaw: string };
+      const confirmed = fin.confirm as { payTo: Hex; payer: Hex; amountRaw: string } | undefined;
+      // What HSP will be told to pay must be what the card showed and the wallet signed.
+      const same =
+        confirmed &&
+        confirmed.payTo?.toLowerCase() === prep.payTo.toLowerCase() &&
+        confirmed.payer?.toLowerCase() === ctx.account.toLowerCase() &&
+        confirmed.amountRaw === ctx.commitment.fee.raw;
+      if (!same) return setPhase({ kind: "error", message: "The payment to submit differs from the one you signed. Nothing was submitted." });
       setPhase({ kind: "confirm", prep, confirmed });
     } catch (e) {
       setPhase({ kind: "error", message: (e as Error).message });
@@ -157,7 +165,7 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
         // Paid means HSP confirmed and attributed it and the escrow order is registered (the tool's `ready`).
         if (st.ready === true && (pay?.status === "payment-safe" || pay?.status === "payment-finalized") && pay.attributionVerified === true) {
           setPhase({ kind: "paid", txHash: pay.txHash ?? null });
-          ctx.report();
+          ctx.report({ flowId: card.flowId, payToken: card.payToken });
           return;
         }
         if (pay?.status === "payment-failed") throw new Error("HSP reported the payment as failed.");
@@ -297,7 +305,7 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
       const by = await recoverTypedDataAddress({ ...doc, signature });
       if (by.toLowerCase() !== card.signer.toLowerCase()) throw new Error("The signature is not from the payer.");
       setState({ kind: "signed", signature });
-      ctx.report(signature);
+      ctx.report({ signature });
     } catch (e) {
       setState({ kind: "error", message: errorText(e) });
     }

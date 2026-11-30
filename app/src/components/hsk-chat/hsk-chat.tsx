@@ -35,6 +35,8 @@ const STEPS: ReadonlyArray<{ label: string; stages: Stage[] }> = [
   { label: "Swap", stages: ["done"] },
 ];
 
+type Report = { step: "payment" | "verdict"; commitmentId: string; signature?: Hex; flowId?: string; payToken?: string | null };
+
 type ToolPart = { type: string; toolCallId: string; state: string; output?: ToolAnswer & { commitmentId?: string }; errorText?: string };
 
 function cardsByCommitment(messages: readonly HskUIMessage[]) {
@@ -94,6 +96,28 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     return set;
   }, [messages]);
 
+  // Card reports wait until the chat is idle, and only the current commitment's reports are sent:
+  // a card from a conversation that was reset, or an old promise, cannot start a model turn.
+  const outbox = useRef<Report[]>([]);
+  const [queued, setQueued] = useState(0);
+  useEffect(() => {
+    if (busy) return;
+    // Send the first report that still applies; drop stale ones on the way. The next one waits for the chat to be idle again.
+    for (let next = outbox.current.shift(); next; next = outbox.current.shift()) {
+      if (next.commitmentId !== flow.commitmentId || reported.has(`${next.step}:${next.commitmentId}`)) continue;
+      if (next.step === "payment" && next.flowId && next.payToken) {
+        void sendMessage({ text: "I paid the route fee on the payment card.", metadata: { hsk: { step: "payment", commitmentId: next.commitmentId, flowId: next.flowId, payToken: next.payToken } } });
+        return;
+      }
+      if (next.step === "verdict" && next.signature) {
+        void sendMessage({ text: "I signed the verdict.", metadata: { hsk: { step: "verdict", commitmentId: next.commitmentId, signature: next.signature } } });
+        return;
+      }
+    }
+    // sendMessage changes every render; the queue, the chat state and the flow drive this effect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, queued, flow.commitmentId, reported]);
+
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     listRef.current?.lastElementChild?.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -102,6 +126,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
   const start = (next: Scene) => {
     if (busy) return;
     setScene(next);
+    outbox.current = [];
     setMessages([]);
     void sendMessage({ text: STARTER }, next);
   };
@@ -122,10 +147,10 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     reported: Boolean(step && commitmentId && reported.has(`${step}:${commitmentId}`)),
     chatBusy: busy,
     openWallet: () => setOpen(true),
-    report: (signature) => {
-      if (!commitmentId || !step || reported.has(`${step}:${commitmentId}`)) return;
-      if (step === "payment") void sendMessage({ text: "I paid the route fee on the payment card.", metadata: { hsk: { step: "payment", commitmentId } } });
-      else if (signature) void sendMessage({ text: "I signed the verdict.", metadata: { hsk: { step: "verdict", commitmentId, signature } } });
+    report: (proof) => {
+      if (!commitmentId || !step) return;
+      outbox.current.push({ step, commitmentId, ...proof });
+      setQueued((n) => n + 1);
     },
   });
 

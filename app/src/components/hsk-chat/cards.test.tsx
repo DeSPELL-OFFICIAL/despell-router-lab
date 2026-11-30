@@ -5,7 +5,8 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { WagmiProvider } from "wagmi";
 import { makeWagmiConfig } from "@/components/wallet/config";
-import { checkComparison, checkPaymentToSign } from "@/lib/hsk-chat/checks";
+import { checkCommitment, checkComparison, checkPaymentToSign, checkSwap } from "@/lib/hsk-chat/checks";
+import { encodeFunctionData, erc20Abi, hashTypedData } from "viem";
 import { runStubTool } from "@/lib/hsk-chat/stub-tools";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, Scene, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
@@ -107,5 +108,35 @@ describe("/hsk cards", () => {
     expect(checkPaymentToSign(w.prep, w.payment, w.commitment, w.payer.address).ok).toBe(true);
     const real = { ...w.prep, typedData: { ...w.prep.typedData, domain: { ...w.prep.typedData.domain, chainId: 8453, verifyingContract: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" } } };
     expect(checkPaymentToSign(real, w.payment, w.commitment, w.payer.address).ok).toBe(false);
+  });
+
+  it("passes a live-shaped swap only as approve then swap to the approved spender", async () => {
+    const w = await walk("good");
+    const live: SwapCardValues = { ...w.swap, stub: false, simulation: { status: "passed", block: "latest", reason: null } };
+    expect(checkSwap(live, w.commitment, w.payer.address)).toEqual({ ok: true, problems: [] });
+    const [approve, swap] = live.steps;
+    const usdc = approve.tx.to;
+    const transfer = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [w.payer.address, 1n] });
+    const bad: SwapCardValues[] = [
+      { ...live, steps: [swap, approve] },
+      { ...live, steps: [approve, swap, swap] },
+      { ...live, steps: [approve, { ...swap, tx: { ...swap.tx, to: w.payer.address } }] },
+      { ...live, steps: [approve, { ...swap, tx: { ...swap.tx, to: usdc, data: transfer } }] },
+      { ...live, steps: [approve, { ...swap, tx: { ...swap.tx, data: transfer } }] },
+      { ...live, steps: [approve, { ...swap, tx: { ...swap.tx, value: "1" } }] },
+      { ...live, receives: null },
+    ];
+    for (const card of bad) expect(checkSwap(card, w.commitment, w.payer.address).ok).toBe(false);
+  });
+
+  it("checks the signed promise itself, not only the card's display fields", async () => {
+    const w = await walk("good");
+    const now = Date.now();
+    expect(checkCommitment(w.commitment, now).ok).toBe(true);
+    for (const change of [{ toleranceBps: 500 }, { sellToken: "0x4200000000000000000000000000000000000006" }, { chainId: "1" }]) {
+      const promise = { ...w.commitment.promise, message: { ...w.commitment.promise.message, ...change } };
+      const forged = { ...w.commitment, promise, promiseHash: hashTypedData(toViemTypedData(promise)) };
+      expect(checkCommitment(forged, now).ok).toBe(false);
+    }
   });
 });

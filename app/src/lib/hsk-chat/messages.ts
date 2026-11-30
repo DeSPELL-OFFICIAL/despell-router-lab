@@ -15,7 +15,7 @@ export const hskMetadataSchema = z
   .object({
     hsk: z
       .discriminatedUnion("step", [
-        z.object({ step: z.literal("payment"), commitmentId: z.string().max(80) }),
+        z.object({ step: z.literal("payment"), commitmentId: z.string().max(80), flowId: z.string().max(128), payToken: z.string().max(128) }),
         z.object({ step: z.literal("verdict"), commitmentId: z.string().max(80), signature: z.string().regex(HEX_SIG) }),
       ])
       .optional(),
@@ -45,7 +45,11 @@ export function eventsFromMessages(messages: readonly HskUIMessage[]): FlowEvent
   for (const m of messages) {
     if (m.role === "user" && m.metadata?.hsk) {
       const s = m.metadata.hsk;
-      events.push(s.step === "payment" ? { type: "signed", step: "payment", commitmentId: s.commitmentId } : { type: "signed", step: "verdict", commitmentId: s.commitmentId, signature: s.signature as Hex });
+      events.push(
+        s.step === "payment"
+          ? { type: "signed", step: "payment", commitmentId: s.commitmentId, flowId: s.flowId, payToken: s.payToken }
+          : { type: "signed", step: "verdict", commitmentId: s.commitmentId, signature: s.signature as Hex },
+      );
     }
     if (m.role !== "assistant") continue;
     for (const p of m.parts) {

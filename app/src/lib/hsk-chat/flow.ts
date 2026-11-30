@@ -12,7 +12,7 @@ import type { ChatToolName, Hex } from "./types";
 
 export type FlowEvent =
   | { type: "tool"; name: ChatToolName; ok: boolean; commitmentId?: string | null; error?: string }
-  | { type: "signed"; step: "payment"; commitmentId: string }
+  | { type: "signed"; step: "payment"; commitmentId: string; flowId?: string; payToken?: string }
   | { type: "signed"; step: "verdict"; commitmentId: string; signature: Hex };
 
 export type Stage =
