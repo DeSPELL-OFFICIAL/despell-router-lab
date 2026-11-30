@@ -48,10 +48,19 @@ export type CardContext = {
   report: (proof: { signature?: Hex; flowId?: string; state?: HskState }) => void;
   /** This commitment's signed state so far (state.ts), sent with every card step. */
   state?: HskState;
+  /** Tell the chat a transaction was confirmed: it adds a line to the log itself, without calling the model. */
+  confirmed?: (line: ConfirmedLineData) => void;
 };
 
-const BASESCAN = "https://basescan.org";
 const HSK_EXPLORER = "https://hsk.blockscout.com";
+
+/** A transaction on Blockscout: Base and HashKey Chain both have one, and it opens in automated browsers too. */
+export function explorerTx(chainId: number, hash: string): string {
+  return `${chainId === HASHKEY_CHAIN_ID ? HSK_EXPLORER : "https://base.blockscout.com"}/tx/${hash}`;
+}
+
+/** A line a card adds to the chat log when its transaction is confirmed. The page writes it; the model is not called. */
+export type ConfirmedLineData = { kind: "swap" | "record"; chainId: number; hash: Hex };
 
 function useNow(): number {
   // Checked once when the card draws; the server checks expiry again on every tool call.
@@ -503,6 +512,7 @@ function RecordSender({ card, ctx }: { card: SettleCard; ctx: CardContext }) {
       }
       if (receipt.status !== "success") throw new Error("The record transaction reverted.");
       setSend({ kind: "done", hash });
+      ctx.confirmed?.({ kind: "record", chainId: HASHKEY_CHAIN_ID, hash });
     } catch (e) {
       setSend((s) => ({ kind: "error", hash: s.hash, message: e instanceof Error && !/reject|denied/i.test(e.message) ? e.message.split("\n")[0] : errorText(e) }));
     }
@@ -518,6 +528,7 @@ function RecordSender({ card, ctx }: { card: SettleCard; ctx: CardContext }) {
     try {
       const receipt = await client.getTransactionReceipt({ hash });
       setSend(receipt.status === "success" ? { kind: "done", hash } : { kind: "error", hash, message: "The record transaction reverted." });
+      if (receipt.status === "success") ctx.confirmed?.({ kind: "record", chainId: HASHKEY_CHAIN_ID, hash });
     } catch {
       setSend({ kind: "unconfirmed", hash, message: "Still not confirmed. Check again in a moment." });
     }
@@ -567,7 +578,7 @@ function RecordSender({ card, ctx }: { card: SettleCard; ctx: CardContext }) {
       {send.hash && (
         <p className="ds-footline" role="status">
           {send.kind === "done" ? "Recorded on HashKey Chain · " : "Sent · "}
-          <a className="ds-mono" href={`${HSK_EXPLORER}/tx/${send.hash}`} target="_blank" rel="noreferrer">
+          <a className="ds-mono" href={explorerTx(HASHKEY_CHAIN_ID, send.hash)} target="_blank" rel="noreferrer">
             {short(send.hash, 10, 6)}
           </a>
         </p>
@@ -675,7 +686,11 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
         },
       });
       const hashes = hashesOf(result.progress);
-      if (result.outcome === "done") setSend({ kind: "done", hashes });
+      if (result.outcome === "done") {
+        setSend({ kind: "done", hashes });
+        const swapStep = result.progress.confirmed.find((c) => c.step === steps.length - 1);
+        if (swapStep) ctx.confirmed?.({ kind: "swap", chainId: 8453, hash: swapStep.hash });
+      }
       else if (result.outcome === "unconfirmed") setSend({ kind: "unconfirmed", hashes, message: UNCONFIRMED });
       else setSend({ kind: "error", hashes, message: "A transaction reverted." });
     } catch (e) {
@@ -700,7 +715,11 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
     );
     setProgress(read.progress);
     const hashes = hashesOf(read.progress);
-    if (read.outcome === "done") setSend({ kind: "done", hashes });
+    if (read.outcome === "done") {
+      setSend({ kind: "done", hashes });
+      const swapStep = read.progress.confirmed.find((c) => c.step === card.steps.length - 1);
+      if (swapStep) ctx.confirmed?.({ kind: "swap", chainId: 8453, hash: swapStep.hash });
+    }
     else if (read.outcome === "resume") setSend({ kind: "idle", hashes, message: "The approval is confirmed. Sign again to send the swap." });
     else if (read.outcome === "reverted") setSend({ kind: "error", hashes, message: "The transaction reverted." });
     else setSend({ kind: "unconfirmed", hashes, message: `Still not confirmed. ${UNCONFIRMED}` });
@@ -745,7 +764,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
           const swapHash = progress.confirmed.find((c) => c.step === card.steps.length - 1)!.hash;
           return {
             received: { amount: card.receives ? `+${trimAmount(card.receives.formatted)}` : "—", token: card.receives?.token ?? "WETH", note: "as simulated" },
-            tx: { hash: swapHash, href: `${BASESCAN}/tx/${swapHash}` },
+            tx: { hash: swapHash, href: explorerTx(8453, swapHash) },
           };
         })()}
         notice={
@@ -755,7 +774,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
               {send.message ? `${send.message} ` : null}
               {send.kind === "done" ? "Swap confirmed. " : null}
               {send.hashes.map((h) => (
-                <a key={h} className="ds-mono" href={`${BASESCAN}/tx/${h}`} target="_blank" rel="noreferrer">
+                <a key={h} className="ds-mono" href={explorerTx(8453, h)} target="_blank" rel="noreferrer">
                   {short(h, 10, 6)}{" "}
                 </a>
               ))}
