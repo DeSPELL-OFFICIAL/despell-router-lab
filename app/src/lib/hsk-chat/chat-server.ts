@@ -12,7 +12,7 @@ import {
 import { z } from "zod";
 import { getAddress, isAddress } from "viem";
 import { wethPending } from "./weth";
-import { answer, MODEL_TOTAL_MS, MODEL_WAIT_MS, SLOW_LINE, streamOf, WETH_LINE } from "./answer";
+import { answer, ANSWER_MS, LATE_LINE, MODEL_TOTAL_MS, MODEL_WAIT_MS, SLOW_LINE, streamOf, WETH_LINE, type Run } from "./answer";
 import { closingText, isClosed, refusal, type Result } from "./closing";
 import { refusalText } from "./refusals";
 import { verdictWords } from "./verdict-words";
@@ -150,6 +150,8 @@ export type ChatDeps = {
   /** How long the model may be silent, and how long it may take in all (answer.ts); tests pass their own. */
   modelWaitMs?: number;
   modelTotalMs?: number;
+  /** When an answer is closed, from when the request came; tests pass their own. */
+  answerMs?: number;
 };
 
 const MAX_STEPS = 4;
@@ -288,6 +290,7 @@ export function allowedMessage(m: HskUIMessage): boolean {
 }
 
 export async function handleChat(body: unknown, deps: ChatDeps): Promise<Response> {
+  const deadline = Date.now() + (deps.answerMs ?? ANSWER_MS);
   const parsed = bodySchema.safeParse(body);
   if (!parsed.success) return jsonError(400, "bad_request", "The chat request is malformed.");
   const { account } = parsed.data;
@@ -298,6 +301,22 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   let flow: FlowState = flowState([]);
   const states = new Map<string, HskState>();
   const tools = buildTools({ flow: () => flow, account: (account as Hex | undefined) ?? null, runTool: deps.runTool, states });
+  // Every call as it runs, so that an answer waits only for one that does, and none is run twice: once the model was
+  // left, a call of its own does not start any more.
+  const runs = new Map<string, Run>();
+  const serverCalls = new Set<string>();
+  let modelLeft = false;
+  for (const t of Object.values(tools)) {
+    const execute = t.execute!;
+    t.execute = ((input: never, options: { toolCallId: string }) => {
+      const id = options.toolCallId;
+      if (modelLeft && !serverCalls.has(id)) return { ok: false, error: "out_of_order", message: "That step is not open yet." } satisfies ToolAnswer;
+      const running = Promise.resolve(execute(input, options as never)) as Promise<ToolAnswer>;
+      const run: Run = { done: false, settled: running.then((o) => ((run.output = o), undefined), () => undefined).then(() => void (run.done = true)) };
+      runs.set(id, run);
+      return running;
+    }) as never;
+  }
   const validated = await safeValidateUIMessages<HskUIMessage>({ messages: dropStrayToolParts(parsed.data.messages), metadataSchema: hskMetadataSchema, tools: tools as never });
   if (!validated.success) return jsonError(400, "bad_messages", "The chat messages are malformed.");
   const messages = validated.data;
@@ -433,7 +452,8 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
         sendSources: false,
         onError: () => "The model did not answer.",
       }),
-      stop: () => {
+      leave: () => {
+        modelLeft = true;
         stop.abort();
         settlePartial();
       },
@@ -441,6 +461,8 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
     waitMs: deps.modelWaitMs ?? MODEL_WAIT_MS,
     totalMs: deps.modelTotalMs ?? MODEL_TOTAL_MS,
     signal: deps.abortSignal,
+    runs,
+    deadline,
     next: (results) => {
       // Stopped by the person, or the page is gone: nothing goes on without them.
       if (deps.abortSignal?.aborted || askWeth || (results.length === 0 && !acted)) return null;
@@ -451,13 +473,19 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       const [name, ...others] = flow.next;
       return name && others.length === 0 && name !== "seller_offers" ? name : null;
     },
-    call: async (name, toolCallId) => (await tools[name]!.execute!({} as never, { toolCallId, messages: [] } as never)) as ToolAnswer,
-    end: ({ results, said, cut }) => {
+    call: async (name, toolCallId) => {
+      serverCalls.add(toolCallId);
+      return (await tools[name]!.execute!({} as never, { toolCallId, messages: [] } as never)) as ToolAnswer;
+    },
+    end: ({ results, said, cut, late }) => {
       flow = flowAfter(results);
       const last = results.at(-1);
       const verdict = latestVerdict(messages, results, flow.commitmentId);
       const offers = latestOffers(messages, results, flow.commitmentId);
       const closing = HAS_VERDICT.has(flow.stage) ? closingText(results, verdict, offers) : null;
+      // A tool did not answer in time. What "check again" takes up again is named by the flow; before that it is sent again.
+      const lateLine = flow.next.length === 0 || flow.next.includes("seller_offers") ? SLOW_LINE : LATE_LINE;
+      if (late) return [closing, lateLine].filter(Boolean).join(" ");
       if (closing) return closing;
       if (said && !cut) return null;
       if (last && !last.output.ok) return refusal(last);

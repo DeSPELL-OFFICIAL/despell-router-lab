@@ -321,7 +321,7 @@ describe("a model that stops in the middle of a call", { timeout: 30_000 }, () =
       const from = Date.now();
       const reply = await turn(messages, model(m).model, run, { answerMs: 500 });
       expect(Date.now() - from).toBeLessThan(2_000);
-      expect(textOf(reply)).toBe(LATE_LINE);
+      expect(textOf(reply).endsWith(LATE_LINE)).toBe(true);
       // What was running is closed, not left as running.
       for (const p of reply.parts) if (p.type.startsWith("tool-")) expect((p as { state: string }).state).toBe("output-error");
       stuck = false;
