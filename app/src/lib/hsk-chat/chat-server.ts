@@ -25,9 +25,11 @@ import { CHAT_TOOLS, type ChatToolName, type Hex, type OffersCard, type RunTool,
 /*
   POST /api/hsk/chat, without the Next.js wrapper so tests can run it.
 
-  The model only talks and picks the next tool. Before every step the server
-  works out where the flow is (flow.ts) and opens only the tool(s) allowed
-  next. The model gives no values except the trade it was asked for
+  The model reads the request and talks. Before every step the server works out
+  where the flow is (flow.ts) and opens only the tool(s) allowed next. After a
+  verdict's signature, and when the person chose to swap after a refund, the
+  server runs those tools itself and no model is asked; after a payment, or
+  where the model is slow or stops, it goes on without it (answer.ts). The model gives no values except the trade it was asked for
   (seller_offers' pair and amount, which the tool checks): the commitment id,
   the wallet address and the verdict signature are filled in here from the
   flow, the connected wallet and the verdict card; which seller is picked is
