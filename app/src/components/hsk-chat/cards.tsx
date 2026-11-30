@@ -90,7 +90,7 @@ function offerStatus(sellerId: string, status: SellerOffer["status"], past: Past
   return sale && !signed.has(sale.commitmentId) ? "refund: waiting for your signature" : "refunded";
 }
 
-const REFUND_REASON: Record<PastSale["refundReason"], string> = { promise_broken: "the promise was broken", not_best: "it was not the best" };
+const REFUND_REASON: Record<PastSale["refundReason"], string> = { promise_broken: "the promise was broken", not_best: "it was not within its claim" };
 
 /** The three sellers' offers side by side and the pick, before paying. Everything that would say what is sold is still sealed. */
 export function OffersView({ card, signed = new Set() }: { card: OffersCard; signed?: ReadonlySet<string> }) {
@@ -376,8 +376,9 @@ export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardC
         </table>
       </div>
       <div className="ds-rows">
-        <Row k={!promise ? "Promise not checked" : promise.kept ? "Promise kept" : "Promise broken"} note={promiseNote(promise)}>
-          {card.promise ? `promised ${trimAmount(card.promise.promised.formatted)}, gave ${card.promise.measured ? trimAmount(card.promise.measured.formatted) : "nothing (reverted)"}` : "—"}
+        <Row k="Promise" note={promiseNote(promise)}>
+          {!promise ? "not checked" : promise.kept ? "kept" : "broken"}
+          {card.promise ? `: promised ${trimAmount(card.promise.promised.formatted)}, gave ${card.promise.measured ? trimAmount(card.promise.measured.formatted) : "nothing (reverted)"}` : ""}
         </Row>
       </div>
       {card.vendorFailures.length > 0 && (
@@ -440,7 +441,7 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
           {card.buyer.formatted} {card.buyer.token}
         </Row>
         <Row k="Promise">{card.why?.promise ?? "—"}</Row>
-        <Row k="Best execution">{card.why?.bestExecution ?? "—"}</Row>
+        <Row k="Route">{card.why?.bestExecution ?? "—"}</Row>
         <Row k="Signer">
           <span className="ds-mono">{short(card.signer)}</span>
         </Row>

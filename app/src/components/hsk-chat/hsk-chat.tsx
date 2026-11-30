@@ -177,17 +177,27 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     const list = listRef.current;
     if (!list) return;
     const end = () => document.documentElement.scrollHeight - window.innerHeight;
+    // Read from the person's own input, never from the scroll position: cards shrink and grow between two scroll
+    // events, and the position alone cannot tell that from a person moving up.
     const onScroll = () => {
-      follow.current = end() - window.scrollY < 120;
+      if (end() - window.scrollY < 8) follow.current = true;
     };
+    const leave = (e: Event) => {
+      const up =
+        e instanceof WheelEvent ? e.deltaY < 0 : e instanceof KeyboardEvent ? ["PageUp", "ArrowUp", "Home"].includes(e.key) : e.type === "touchmove" || e.target === document.documentElement;
+      if (up) follow.current = false;
+    };
+    const inputs = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
     const grown = new ResizeObserver(() => {
       if (follow.current) window.scrollTo({ top: end() });
     });
     grown.observe(list);
     window.addEventListener("scroll", onScroll, { passive: true });
+    for (const t of inputs) window.addEventListener(t, leave, { passive: true });
     return () => {
       grown.disconnect();
       window.removeEventListener("scroll", onScroll);
+      for (const t of inputs) window.removeEventListener(t, leave);
     };
   }, [started]);
   useEffect(() => {

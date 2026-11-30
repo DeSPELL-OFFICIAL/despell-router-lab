@@ -223,12 +223,13 @@ describe("the promised output, counted again", { timeout: 30_000 }, () => {
     const broken = promising(await walk(), 50n);
     const html = renderToStaticMarkup(<ComparisonView card={broken.comparison} ctx={ctx({ commitment: broken.commitment })} />);
     expect(html).toContain("Promise broken");
+    expect(html).toContain("broken: promised");
     expect(html).toContain("50 bps less than promised");
     expect(comparisonPill(broken.comparison, broken.commitment)).toBe("Promise broken");
     // Even when the answer itself says kept.
     expect(comparisonPill({ ...broken.comparison, promise: { ...broken.comparison.promise, kept: true } }, broken.commitment)).toBe("Promise broken");
     const kept = promising(await walk(), 0n);
-    expect(renderToStaticMarkup(<ComparisonView card={kept.comparison} ctx={ctx({ commitment: kept.commitment })} />)).toContain("Promise kept");
+    expect(renderToStaticMarkup(<ComparisonView card={kept.comparison} ctx={ctx({ commitment: kept.commitment })} />)).toContain("kept: promised");
   });
 
   it("tells the model whether the promise was kept, only as a status", async () => {
