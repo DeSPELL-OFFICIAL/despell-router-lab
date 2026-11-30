@@ -11,7 +11,7 @@ import type { SettleCard } from "@/lib/hsk-chat/types";
 import { runStubTool } from "@/lib/hsk-chat/stub-tools";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, Scene, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
-import { CommitmentView, ComparisonView, recordButton, recordNote, SettleView, SwapView, VerdictView, type CardContext } from "./cards";
+import { CommitmentView, ComparisonView, recordButton, recordNote, SettleView, swapPrerequisite, SwapView, VerdictView, type CardContext } from "./cards";
 
 /*
   Card rendering and the sign gate: a card drawn from consistent tool answers
@@ -304,6 +304,9 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
       expect(recordButton({ ...base, sim: "passed", onChain: false })).toMatchObject({ kind: "switch" });
       expect(recordButton({ ...base, sim: "passed", hasAccount: false })).toMatchObject({ kind: "connect" });
       expect(recordButton({ ...base, sim: "failed", checkOk: false })).toMatchObject({ kind: "send", disabled: true });
+      // A record sent but not confirmed in time: never offer to send again, only to read its receipt again.
+      expect(recordButton({ ...base, sim: "passed", unconfirmed: true })).toEqual({ kind: "receipt", label: "Check receipt again", disabled: false });
+      expect(recordButton({ ...base, sim: "failed", unconfirmed: true })).toMatchObject({ kind: "receipt" });
       const { w, card } = await readyRecord();
       const note = recordNote(card);
       expect(note).toContain("HashKey Chain gas");
@@ -321,5 +324,14 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
       const notReady = wrap(<SettleView card={{ ...card, record: { ...card.record, status: "not_deployed", tx: null } }} ctx={ctx({ verdict: w.verdict, account: w.payer.address })} />);
       expect(button(notReady, "send-record")).toBe("");
     });
+  });
+
+  it("keeps the swap from being signed again while a sent step has no receipt", () => {
+    const base = { hasAccount: true, onBase: true, passed: true, unconfirmed: false };
+    expect(swapPrerequisite(base)).toBeNull();
+    expect(swapPrerequisite({ ...base, unconfirmed: true })).toEqual({ kind: "receipt", label: "Check receipt again" });
+    expect(swapPrerequisite({ ...base, unconfirmed: true, onBase: false })).toEqual({ kind: "receipt", label: "Check receipt again" });
+    expect(swapPrerequisite({ ...base, onBase: false })).toEqual({ kind: "switch", label: "Switch to Base" });
+    expect(swapPrerequisite({ ...base, hasAccount: false })).toEqual({ kind: "connect", label: "Connect wallet" });
   });
 });
