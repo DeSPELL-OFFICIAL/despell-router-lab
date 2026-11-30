@@ -244,6 +244,9 @@ export async function withCheckedPayments(events: FlowEvent[], runTool: RunTool,
   return events.filter((e) => !(e.type === "signed" && e.step === "payment") || (confirmed && e === latest));
 }
 
+/** The stages at which the flow itself has a verdict: an answer the page sends back earlier puts no words before the model. */
+const HAS_VERDICT: ReadonlySet<string> = new Set(["awaiting_verdict_signature", "verdict_signed", "settled", "done"]);
+
 /** The verdict card of this commitment, from this answer's own steps or the conversation. */
 function latestVerdict(messages: readonly HskUIMessage[], steps: ReadonlyArray<{ toolResults: ReadonlyArray<{ toolName: string; output: unknown }> }>, commitmentId: string | null): VerdictCard | null {
   const outputs: unknown[] = [];
@@ -387,7 +390,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       return {
         activeTools: flow.next,
         toolChoice: automatic ? ("required" as const) : ("auto" as const),
-        instructions: `${SYSTEM}\n\nWhere the flow is now: ${stageNote(flow)}${sayNote(latestVerdict(messages, steps, flow.commitmentId))}`,
+        instructions: `${SYSTEM}\n\nWhere the flow is now: ${stageNote(flow)}${HAS_VERDICT.has(flow.stage) ? sayNote(latestVerdict(messages, steps, flow.commitmentId)) : ""}`,
       };
     },
     onStepFinish: ({ usage }) => {
@@ -399,7 +402,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
     onError: settlePartial,
   });
 
-  const close = (results: Result[]) => closingText(results, latestVerdict(messages, [], flow.commitmentId), latestOffers(messages, flow.commitmentId));
+  const close = (results: Result[]) => !HAS_VERDICT.has(flow.stage) ? null : closingText(results, latestVerdict(messages, [], flow.commitmentId), latestOffers(messages, flow.commitmentId));
   return createUIMessageStreamResponse({
     stream: toUIMessageStream({
       stream: result.stream,
