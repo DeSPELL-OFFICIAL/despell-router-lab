@@ -54,9 +54,12 @@ export type CardContext = {
 
 const HSK_EXPLORER = "https://hsk.blockscout.com";
 
-/** A transaction on Blockscout: Base and HashKey Chain both have one, and it opens in automated browsers too. */
-export function explorerTx(chainId: number, hash: string): string {
-  return `${chainId === HASHKEY_CHAIN_ID ? HSK_EXPLORER : "https://base.blockscout.com"}/tx/${hash}`;
+const TX_EXPLORERS: Record<number, string> = { 8453: "https://base.blockscout.com", [HASHKEY_CHAIN_ID]: HSK_EXPLORER };
+
+/** A transaction on Blockscout (Base and HashKey Chain); null for a chain this page does not know, never a guessed link. */
+export function explorerTx(chainId: number, hash: string): string | null {
+  const base = TX_EXPLORERS[chainId];
+  return base ? `${base}/tx/${hash}` : null;
 }
 
 /** A line a card adds to the chat log when its transaction is confirmed. The page writes it; the model is not called. */
@@ -578,7 +581,7 @@ function RecordSender({ card, ctx }: { card: SettleCard; ctx: CardContext }) {
       {send.hash && (
         <p className="ds-footline" role="status">
           {send.kind === "done" ? "Recorded on HashKey Chain · " : "Sent · "}
-          <a className="ds-mono" href={explorerTx(HASHKEY_CHAIN_ID, send.hash)} target="_blank" rel="noreferrer">
+          <a className="ds-mono" href={explorerTx(HASHKEY_CHAIN_ID, send.hash) ?? undefined} target="_blank" rel="noreferrer">
             {short(send.hash, 10, 6)}
           </a>
         </p>
@@ -764,7 +767,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
           const swapHash = progress.confirmed.find((c) => c.step === card.steps.length - 1)!.hash;
           return {
             received: { amount: card.receives ? `+${trimAmount(card.receives.formatted)}` : "—", token: card.receives?.token ?? "WETH", note: "as simulated" },
-            tx: { hash: swapHash, href: explorerTx(8453, swapHash) },
+            tx: { hash: swapHash, href: explorerTx(8453, swapHash) ?? "" },
           };
         })()}
         notice={
@@ -774,7 +777,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
               {send.message ? `${send.message} ` : null}
               {send.kind === "done" ? "Swap confirmed. " : null}
               {send.hashes.map((h) => (
-                <a key={h} className="ds-mono" href={explorerTx(8453, h)} target="_blank" rel="noreferrer">
+                <a key={h} className="ds-mono" href={explorerTx(8453, h) ?? undefined} target="_blank" rel="noreferrer">
                   {short(h, 10, 6)}{" "}
                 </a>
               ))}
