@@ -6,8 +6,10 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BestExecutionEscrow} from "../src/BestExecutionEscrow.sol";
 
 /**
- * @notice Deploys BestExecutionEscrow. A person runs it (scripts/run-deploy-*.sh); the key comes from their keystore
- *         or hardware wallet, never from this repository.
+ * @notice Deploys BestExecutionEscrow. A person runs it; the key never comes from this repository. It signs with
+ *         PRIVATE_KEY when the environment has it (reactive/scripts/with-key.mjs hands a key to this process only and
+ *         scrubs it from the output), and otherwise with the wallet named on the command line (scripts/run-deploy-*.sh:
+ *         --account <keystore name>, --ledger).
  *
  *   forge script script/DeployBestExecution.s.sol --sig "run(address,address)" <token> <registrar> --rpc-url <rpc> ...
  *
@@ -24,7 +26,9 @@ contract DeployBestExecution is Script {
         if (block.chainid == 177 && token != HSK_USDT) revert WrongTokenForChain(block.chainid, token);
         if (token.code.length == 0) revert DeployCheckFailed("token has no code on this chain");
 
-        vm.startBroadcast();
+        uint256 key = vm.envOr("PRIVATE_KEY", uint256(0));
+        if (key != 0) vm.startBroadcast(key);
+        else vm.startBroadcast();
         escrow = new BestExecutionEscrow(IERC20(token), registrar);
         vm.stopBroadcast();
 

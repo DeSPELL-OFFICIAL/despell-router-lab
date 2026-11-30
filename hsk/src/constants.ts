@@ -66,7 +66,7 @@ export const DEFAULT_HSK_RPC_URL = "https://mainnet.hsk.xyz";
 /** Explorer links by chain id. */
 export const EXPLORERS: Readonly<Record<number, string>> = {
   8453: "https://basescan.org",
-  177: "https://hashkey.blockscout.com",
+  177: "https://hsk.blockscout.com",
   11155111: "https://sepolia.etherscan.io",
 };
 
