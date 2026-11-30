@@ -166,9 +166,32 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
   }, [messages.length]);
 
   const listRef = useRef<HTMLDivElement>(null);
+  // Follows the conversation to its end as it grows (words, cards, a card's next step), unless the person scrolled up
+  // or opened a card's details. At the end nothing lies under the input.
+  const follow = useRef(true);
+  const started = messages.length > 0;
   useEffect(() => {
-    listRef.current?.lastElementChild?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [messages.length, status]);
+    const list = listRef.current;
+    if (!list) return;
+    const end = () => document.documentElement.scrollHeight - window.innerHeight;
+    const onScroll = () => {
+      follow.current = end() - window.scrollY < 120;
+    };
+    const grown = new ResizeObserver(() => {
+      if (follow.current) window.scrollTo({ top: end() });
+    });
+    grown.observe(list);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      grown.disconnect();
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, [started]);
+  useEffect(() => {
+    if (!busy) return;
+    follow.current = true;
+    window.scrollTo({ top: document.documentElement.scrollHeight });
+  }, [busy]);
 
   const newChat = () => {
     if (busy) return;
@@ -248,7 +271,14 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
           New chat
         </button>
       </div>
-      <div className="hsk-log" ref={listRef} aria-live="polite">
+      <div
+        className="hsk-log"
+        ref={listRef}
+        aria-live="polite"
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("summary, [aria-expanded]")) follow.current = false;
+        }}
+      >
         {messages.map((m, mi) => (
           <Fragment key={m.id}>
           <div className={`hsk-msg is-${m.role}`} data-role={m.role}>
