@@ -2,7 +2,7 @@
 
 A seller router sells a swap route with a signed promise: "at Base block N this route gives you at least
 `promisedOut`, within `toleranceBps` of the best route anyone could have used". The buyer pays the route fee through
-HSP (HashKey Merchant), then checks the promise on its own: it fetches its own quotes, simulates every route
+HSP (HashKey Merchant), then checks the promise on its own: it takes its own quotes when the promise is made, simulates every route
 against the same block N (`eth_simulateV1`), and signs a verdict (buy, partial or refund) that an escrow settles.
 The same signed verdict, with the same-block comparison inside it (the TCA record), is recorded on HashKey Chain (177).
 
@@ -119,12 +119,17 @@ empty. Only the final swap uses the person's own address.
 }
 ```
 
+**The buyer's own quotes** (LI.FI, KyberSwap and OpenOcean) are taken at the same moment as the sellers', before block N
+is read, and sealed in `c`. They are what the sale is measured against after paying; nothing is quoted then. If they
+could not make a comparison (none answered, none gave anything at block N, or fewer than three routes in all for some
+seller), there is no offer, so nobody pays for a sale that cannot be checked.
+
 **Who is picked.** The three offers are the same to a buyer (same tolerance, fee and expiry), so the agent goes by the
 hash of block N: `index = BigInt(blockHash) % of`, counted over the sellers that have an offer and were not refunded, in
 order of name; `of` is how many there are. Anyone can count it again. Nothing the visitor or the model sends changes it.
 
-**What stays hidden, and how it is bound.** Before the fee is paid, the routes, where they come from and the promised
-outputs are in the sealed `c` only. What is shown, `promiseHash`, is the digest of the promise the seller signs, so what
+**What stays hidden, and how it is bound.** Before the fee is paid, the routes, where they come from, the promised
+outputs and the buyer's own quotes are in the sealed `c` only. What is shown, `promiseHash`, is the digest of the promise the seller signs, so what
 is revealed after paying is checked against it: nothing can be changed. The hash cannot be guessed by rebuilding a
 public route, because every seller route carries a random 32-byte tail in its calldata (routers ignore it; on Base each
 source gave exactly the same output with and without). The three sellers are paid to the same router address.
@@ -136,7 +141,8 @@ and the HSP cart line names the `promiseHash`, which binds the two.
 
 Errors: `unsupported_pair`, `invalid_arguments` (with `field: "buyToken"` for a token that is not WETH),
 `amount_out_of_range`, `block_unavailable` (the block or its hash could not be read), `no_vendor_quotes`,
-`simulation_unavailable`, `insufficient_balance`, `rate_limited`. A failure never names a vendor: which one answered would
+`not_enough_candidates` (the buyer could not check a sale), `commitment_too_large`, `simulation_unavailable`,
+`insufficient_balance`, `rate_limited`. A failure never names a vendor: which one answered would
 say what a seller sells.
 
 #### The demo sellers
@@ -159,7 +165,7 @@ signed promise (the relay's promise type has no seller name; it has the seller's
 
 *Window 1*: 20 rounds of 4 USDC a minute apart, 2026-11-30 21:59 to 22:18 KST, Base blocks 64266109 to 64271812; one round
 was lost (the RPC gave no block), so 19. In these rounds the buyer's quotes were the vendors' routes taken at the same
-moment as the sellers', which is kinder to a seller than the demo: there, the buyer asks for quotes after paying.
+moment as the sellers'. The demo asked for them after paying then; it has taken them with the offers since (below).
 
 | Seller (source) | bps under the best route at block N, median [worst..best] | buy / partial / refund (of 19) |
 | --- | --- | --- |
@@ -181,7 +187,9 @@ Limits:
   until the hash suits. The code does not, but nothing outside the server proves it. A visitor can also ask again and get
   another block; what the next pick sells is as hidden as the last.
 - A sealed `c` is hidden from the visitor and the model, not from the operator, who holds `HSK_STATE_SECRET`.
-- The sellers' promises are made at one block by one server, not by independent parties.
+- The sellers' promises are made at one block by one server, not by independent parties. The same server also takes the
+  buyer's quotes, from the same vendors at the same moment. The code that makes a seller's promise is not given them, but
+  nothing outside the server proves that, or that the quotes sealed are the ones the vendors gave.
 
 ### 2. `hsp_pay`
 
@@ -293,7 +301,8 @@ Rows, all measured at block N from the same address:
 - `sold`: the route sold.
 - `seller`: the seller's other measured routes (a seller with one route has none), with the same calldata (carried in `c`). The same calldata at the
   same block gives exactly what it gave the seller, so this part of the comparison is deterministic.
-- `buyer`: the buyer's own quotes from LI.FI, KyberSwap and OpenOcean, fetched now and never taken from the seller.
+- `buyer`: the buyer's own quotes from LI.FI, KyberSwap and OpenOcean, taken with the offers (sealed in `c` since), never
+  from a seller's list. `vendorFailures` lists the vendors that did not answer then.
 
 The seller signed two things, and the buyer answers them separately:
 
@@ -306,9 +315,17 @@ The seller signed two things, and the buyer answers them separately:
 At least three rows must be measured or the tool refuses (`not_enough_candidates`).
 `diffBps = -ceil((bestOut - out) * 10000 / bestOut)`, so any shortfall is at least -1.
 
-The buyer's quotes are built on pool state after block N, so at block N they can beat every route the seller could
-have used then (in production an honest sale came out 3 to 6 bps short of a quote fetched seconds later). The verdict
-therefore uses `judgedDiffBps = min(sellerDiffBps, diffBps + 10)`:
+**When the buyer's quotes are taken.** Only a route that could be used at block N may count against a seller. A quote
+taken later is built on a later market (it may even be a price signed for that minute) and, run at block N, can give what no
+route gave then; and as the best of several counts, that error goes one way, against the seller. A buyer who took quotes
+when checking could also wait until they made a refund. So the quotes are taken with the offers and sealed, every check
+runs the same routes at the same block, and when the buyer pays or checks changes nothing. Every route sealed could be
+measured at block N before paying; one the node cannot measure afterwards is asked for once more, and then there is no
+comparison (`simulation_unavailable`) rather than a smaller one.
+
+A quote and block N are still some seconds apart (vendors answer in a second or so, each from its own view of the chain,
+and N is the head minus two once all have answered), and the best of three is taken. The verdict therefore keeps an
+allowance, `judgedDiffBps = min(sellerDiffBps, diffBps + 10)`:
 - `sellerDiffBps`: the sold route against the best of the seller's own routes, counted in full;
 - `diffBps`: against the best of all rows, with a 10 bps freshness allowance (`FRESH_QUOTE_BAND_BPS`). A seller that
   hid a better route still pays for whatever it hid beyond 10 bps.
@@ -319,14 +336,15 @@ measured; `freshAllowance: true` says the allowance changed the outcome.
 What the two allowances add up to, for a seller that is best among its own routes but did not list a better one the
 buyer found: up to 12 bps better (10 freshness + 2 noise) the sale is still a buy; from 13 bps the seller keeps less
 (partial); a refund needs the hidden route to be more than the promised tolerance plus 10 bps better (more than 20 bps
-when the tolerance is 10). This is the buyer's rule, chosen so an honest sale is not penalized for quotes fetched
-seconds later; it is listed for the team to confirm.
+when the tolerance is 10). This is the buyer's rule, chosen so an honest sale is not penalized for quotes a few seconds
+apart from block N; it is listed for the team to confirm.
 
-The comparison needs at least three measured routes and at least one of the buyer's own quotes that did not revert
-(`not_enough_candidates` otherwise): the seller's routes alone only show the seller agreeing with itself.
+The comparison needs at least three measured routes and at least one of the buyer's own quotes that gave something
+(`not_enough_candidates` otherwise): the seller's routes alone only show the seller agreeing with itself. Both are
+checked before an offer is made, too.
 
-Errors: the state errors, `payment_missing`, `payment_not_confirmed`, `commitment_expired` (block passed: ask for a new commitment), `no_vendor_quotes`,
-`not_enough_candidates`, `block_unavailable`, `simulation_unavailable`, `insufficient_balance`.
+Errors: the state errors, `payment_missing`, `payment_not_confirmed`, `commitment_expired` (block passed: ask for a new commitment),
+`not_enough_candidates`, `block_unavailable`, `simulation_unavailable` (try again: the routes stay the same), `insufficient_balance`.
 
 ### 4. `verdict`
 
@@ -469,7 +487,7 @@ tools refuse; on a local machine each process makes up its own.
 
 | Slot | Carries | Lives |
 | --- | --- | --- |
-| `c` | **sealed** (AES-256-GCM, key derived from the secret, a fresh 96-bit nonce per token, bound to the commitment id): the commitment, the other sellers' promises and routes, the past sales | until the promise expires, plus a day |
+| `c` | **sealed** (AES-256-GCM, key derived from the secret, a fresh 96-bit nonce per token, bound to the commitment id): the commitment, the other sellers' promises and routes, the buyer's own quotes, the past sales | until the promise expires, plus a day |
 | `k` | one comparison (rows, best, sold verdict, TCA) | as `c` |
 | `p` | one payment: flow and escrow order ids, the price cap in the token's decimals, where it pays, the payer once prepared, the simulated step | a day |
 | `v` | one verdict: the EIP-712 message, its digest, and which `k` and payment it was made from | a day |
@@ -480,8 +498,8 @@ What used to rest on server memory, and what holds it now:
   server's mac is refused before anything is called.
 - One verdict per comparison and payment: the verdict is computed from `k` and `p` alone, so asking again (on any
   instance, or several at once) gives the same digest. `settle_and_record` checks the signature against the message
-  inside `v`, so the verdict signed is always the verdict settled. A buyer can ask for a fresh comparison and get
-  another verdict; the buyer can sign any verdict with their own wallet anyway, which is the escrow's trust assumption
+  inside `v`, so the verdict signed is always the verdict settled. A comparison asked for again runs the same routes at
+  the same block. The buyer can sign any verdict with their own wallet anyway, which is the escrow's trust assumption
   (Contracts). Money moves once because the escrow settles an order once and records an (order, buyer) once.
 - The paying wallet is fixed in `p` by the first prepare. Holding `p` is the permission to act on the payment, as the
   pay token was before.
@@ -492,8 +510,9 @@ Known gap: `hsp_pay` called with `c` but without the `p` from an earlier `hsp_pa
 the same flow id again (it is derived from the commitment).
 
 Size: payloads are deflated (calldata is mostly zero bytes). `c` is at most 40 KB: if the routes' calldata
-would make it larger, the routes that gave the least are left out one at a time, never the sold route or the
-seller's best (`commitment_too_large` if even that does not fit). `k` is up to about 6 KB, `p` and `v` 1 to 2 KB. So
+would make it larger, the sellers' routes that gave the least are left out one at a time, never a sold route, a
+seller's best or one of the buyer's, and never so many that a sale could not be compared (`commitment_too_large`, before
+paying, if even that does not fit). With real quotes `c` came to 4.6 KB for 1 to 25 USDC and 8.2 KB for 100 (2026-11-30). `k` is up to about 6 KB, `p` and `v` 1 to 2 KB. So
 one commitment's whole state is at most about 50 KB; the chat and card-action routes should take request bodies of
 at least 128 KB.
 
@@ -506,9 +525,9 @@ at least 128 KB.
 | `HSK_RELAY_URL`, `HSK_RELAY_SHARED_SECRET` | The VM relay and its bearer secret (server only) |
 | `HSK_SETTLEMENT_CHAIN_ID`, `HSK_SETTLEMENT_RPC_URL`, `HSK_SETTLEMENT_ESCROW` | Settlement network escrow (deployed by a person) |
 | `HSK_177_RPC_URL`, `HSK_177_ESCROW` | HashKey Chain escrow used for `record` (deployed by a person) |
-| `HSK_COMMITMENT_TTL_SECONDS` | Promise lifetime, 300 to 3600, default 600 (the relay signs a promise only while at least 60 seconds of it remain) |
+| `HSK_COMMITMENT_TTL_SECONDS` | Promise lifetime, 300 to 3600, default 1200 (the relay signs a promise only while at least 60 seconds of it remain) |
 | `HSK_ROUTER_ADDRESS` | Public router address the simulated mode names as seller (the relay's router key address). Empty: the zero address |
-| `LIFI_API_KEY` | Optional LI.FI API key, sent as `x-lifi-api-key` to raise its keyless rate limit (server only; shared with `cmc/`) |
+| `LIFI_API_KEY` | Optional LI.FI API key, sent as `x-lifi-api-key` to raise its keyless rate limit (server only; shared with `cmc/`). One `seller_offers` asks LI.FI twice: for Alder and for the buyer |
 | `HSK_STATE_SECRET` | Signs the state handed back (32+ random characters, e.g. `openssl rand -hex 32`; comma separated to rotate, the first signs). Server only, moves no money. Required on Vercel |
 
 ## Contracts (`contracts/`)

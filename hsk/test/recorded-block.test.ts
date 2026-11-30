@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { getAddress } from "viem";
-import { buyerCheck, soldJudgement } from "../src/buyer.ts";
+import { askBuyerQuotes, buyerCheck, sealBuyerQuotes, soldJudgement } from "../src/buyer.ts";
 import { SIM_TAKER } from "../src/constants.ts";
 import { readCommitment } from "../src/commitment.ts";
 import { offerCommitment, sellerRound } from "../src/seller.ts";
@@ -25,12 +25,14 @@ async function recordedSale(sellerId: SellerId) {
   const { replay, market } = deps();
   const asked = await sellerRound({ sellAmount: 5_000_000n, routerAddress: ZERO, ttlSeconds: 600 }, market);
   assert.ok(asked.ok);
-  return { replay, market, round: asked.round, commitment: offerCommitment(asked.round.offers.find((o) => o.sellerId === sellerId)!, asked.round) };
+  const sealed = await sealBuyerQuotes(await askBuyerQuotes(5_000_000n, market), 5_000_000n, asked.round.blockNumber, market);
+  assert.ok(sealed.ok);
+  return { replay, market, round: asked.round, quotes: sealed.quotes, commitment: offerCommitment(asked.round.offers.find((o) => o.sellerId === sellerId)!, asked.round) };
 }
 
 async function recordedCommitment() {
   // Cedar: the seller with several routes of its own.
-  return (await recordedSale("cedar")).commitment;
+  return recordedSale("cedar");
 }
 
 /** Not in the recording: only the pick reads it, and these tests name the seller. */
@@ -69,10 +71,10 @@ test("at the recorded block the market decides: Alder (LI.FI) is a refund, Birch
     ["birch", "buy", -12],
     ["cedar", "buy", -2],
   ] as const) {
-    const { replay, market, commitment } = await recordedSale(sellerId);
+    const { replay, market, quotes, commitment } = await recordedSale(sellerId);
     const read = readCommitment(commitment, { routerAddress: ZERO, nowSec: recording.commitment.createdAt });
     assert.ok(read, "the commitment checks out");
-    const checked = await buyerCheck(read.commitment, market);
+    const checked = await buyerCheck(read.commitment, quotes, market);
     assert.equal(replay.unmatched.length, 0, replay.unmatched.join("\n"));
     assert.ok(checked.ok, sellerId);
     const { check } = checked;
@@ -91,16 +93,16 @@ test("at the recorded block the market decides: Alder (LI.FI) is a refund, Birch
 });
 
 test("an expired promise is not compared", async () => {
-  const commitment = await recordedCommitment();
+  const { commitment, quotes } = await recordedCommitment();
   const { replay, market } = deps();
-  const late = await buyerCheck(commitment, { ...market, now: () => (Number(commitment.promise.expiresAt) + 1) * 1000 });
+  const late = await buyerCheck(commitment, quotes, { ...market, now: () => (Number(commitment.promise.expiresAt) + 1) * 1000 });
   assert.deepEqual(late, { ok: false, error: "commitment_expired" });
   assert.equal(replay.calls(), 0, "nothing was fetched");
 });
 
 test("a commitment with changed calldata, a changed promise, or a sold route it did not measure is refused", async () => {
   const context = { routerAddress: ZERO, nowSec: recording.commitment.createdAt };
-  const base = structuredClone(await recordedCommitment()) as Record<string, any>;
+  const base = structuredClone((await recordedCommitment()).commitment) as Record<string, any>;
   assert.ok(readCommitment(base, context), "the unchanged commitment reads");
   const otherData = structuredClone(base);
   otherData.sold.data = `${otherData.sold.data.slice(0, 10)}ff${otherData.sold.data.slice(12)}`;

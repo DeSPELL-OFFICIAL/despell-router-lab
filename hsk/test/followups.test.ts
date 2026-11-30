@@ -8,7 +8,7 @@ import { createHmac } from "node:crypto";
 import assert from "node:assert/strict";
 import { getAddress, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
-import { buyerCheck } from "../src/buyer.ts";
+import { askBuyerQuotes, buyerCheck, sealBuyerQuotes } from "../src/buyer.ts";
 import { readCommitment, type Commitment } from "../src/commitment.ts";
 import { BASE_USDC, BASE_WETH, SIM_TAKER } from "../src/constants.ts";
 import { createSimulatedHspClient } from "../src/hsp.ts";
@@ -233,12 +233,10 @@ test("a promise of an old or a future block is not paid for", async () => {
 
 // ------------------------------------------------------------------ the buyer's own rows, and the amount
 
-test("a buyer whose own quotes all reverted has no comparison", async () => {
+test("a buyer whose own quotes all reverted has no comparison, so there is no offer", async () => {
   const market = marketOf({ measure: async (_l, r) => (r.label.startsWith("buyer_") ? { kind: "reverted", cause: "execution", reason: "no", gasUsed: null } : { kind: "ok", out: OUTS[r.name]! * UNIT, sent: 5_000_000n, gasUsed: 1 }) });
-  const talk = new Talk(toolsOf(market));
-  await talk.offer();
-  await talk.pay();
-  assert.equal((await talk.call("verify_best_execution")).error, "not_enough_candidates");
+  const answer = (await toolsOf(market).run("seller_offers", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 })) as Answer;
+  assert.deepEqual([answer.ok, answer.error], [false, "not_enough_candidates"]);
 });
 
 test("a promise of another amount than the calldata's is a refund, whichever way it is wrong", async () => {
@@ -256,7 +254,15 @@ test("a promise of another amount than the calldata's is a refund, whichever way
       const scaled = r.label === "sold" ? OUTS[r.name]! : (OUTS[r.name]! * ask) / 5_000_000n;
       return { kind: "ok", out: scaled * UNIT, sent: ask, gasUsed: 1 };
     };
-    const checked = await buyerCheck(commitment, { rpc: { url: "https://x" }, ...marketOf({ pick: 2, measure }) });
+    const deps = { rpc: { url: "https://x" }, ...marketOf({ pick: 2, measure }) };
+    const quotesFor = async (amount: bigint) => {
+      const sealed = await sealBuyerQuotes(await askBuyerQuotes(amount, deps), amount, round.round.blockNumber, deps);
+      assert.ok(sealed.ok);
+      return sealed.quotes;
+    };
+    // Quotes for the amount asked for say nothing about a promise of another one: not compared with them.
+    assert.deepEqual(await buyerCheck(commitment, await quotesFor(5_000_000n), deps), { ok: false, error: "commitment_invalid" });
+    const checked = await buyerCheck(commitment, await quotesFor(promised), deps);
     assert.ok(checked.ok, kind);
     assert.equal(verdictDraft(soldJudgement(checked.check), 100_000n).kind, "refund", kind);
     return checked.check;
@@ -271,10 +277,8 @@ test("a promise of another amount than the calldata's is a refund, whichever way
 test("a buyer quote that runs but gives nothing is not a check either", async () => {
   for (const given of [0n]) {
     const market = marketOf({ measure: async (_l, r) => ({ kind: "ok", out: r.label.startsWith("buyer_") ? given : OUTS[r.name]! * UNIT, sent: 5_000_000n, gasUsed: 1 }) });
-    const talk = new Talk(toolsOf(market));
-    await talk.offer();
-    await talk.pay();
-    assert.equal((await talk.call("verify_best_execution")).error, "not_enough_candidates");
+    const answer = (await toolsOf(market).run("seller_offers", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 })) as Answer;
+    assert.deepEqual([answer.ok, answer.error], [false, "not_enough_candidates"]);
   }
   // One quote that gives something is enough; the others may give nothing.
   const mixed = marketOf({ measure: async (_l, r) => ({ kind: "ok", out: r.label === "buyer_kyber" ? OUTS.KyberSwap! * UNIT : r.label.startsWith("buyer_") ? 0n : OUTS[r.name]! * UNIT, sent: 5_000_000n, gasUsed: 1 }) });

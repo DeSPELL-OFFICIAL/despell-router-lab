@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { getAddress, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { buyerCheck, soldJudgement, swapRouteFor } from "../src/buyer.ts";
+import { askBuyerQuotes, buyerCheck, sealBuyerQuotes, soldJudgement, swapRouteFor } from "../src/buyer.ts";
 import type { Commitment } from "../src/commitment.ts";
 import { createSimulatedHspClient } from "../src/hsp.ts";
 import { promiseFromJson, promiseHash } from "../src/promise.ts";
@@ -34,7 +34,9 @@ async function honestSale(change: (promisedOut: bigint) => bigint) {
   const measured = BigInt(cedar.promise.promisedOut);
   const promise = promiseFromJson({ ...cedar.promise, promisedOut: change(measured).toString() })!;
   const commitment: Commitment = { ...cedar, promise: { ...cedar.promise, promisedOut: promise.promisedOut.toString() }, promiseHash: promiseHash(promise) };
-  const result = await buyerCheck(commitment, market);
+  const sealed = await sealBuyerQuotes(await askBuyerQuotes(5_000_000n, market), 5_000_000n, asked.round.blockNumber, market);
+  assert.ok(sealed.ok);
+  const result = await buyerCheck(commitment, sealed.quotes, market);
   assert.ok(result.ok);
   return { measured, check: result.check, draft: verdictDraft(soldJudgement(result.check), 100_000n) };
 }

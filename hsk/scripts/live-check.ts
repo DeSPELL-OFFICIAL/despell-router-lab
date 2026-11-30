@@ -10,7 +10,7 @@
 
 import { writeFileSync } from "node:fs";
 import { getAddress } from "viem";
-import { buyerCheck, soldJudgement } from "../src/buyer.ts";
+import { askBuyerQuotes, buyerCheck, sealBuyerQuotes, soldJudgement } from "../src/buyer.ts";
 import { DEFAULT_BASE_RPC_URL, ROUTE_FEE_RAW } from "../src/constants.ts";
 import { rpcCall, type Fetch, type RpcOptions } from "../src/rpc.ts";
 import { offerCommitment, sellerRound } from "../src/seller.ts";
@@ -76,7 +76,9 @@ const router = getAddress("0x0000000000000000000000000000000000000000");
 const chainId = await rpcCall<string>(rpc, "eth_chainId", []);
 console.log(`RPC chain ${BigInt(chainId)}`);
 
-const asked = await sellerRound({ sellAmount: amount, routerAddress: router, ttlSeconds: 600 }, { rpc, vendorOptions });
+// The buyer's own quotes are taken at the same moment; block N comes after both.
+const quoting = askBuyerQuotes(amount, { rpc, vendorOptions });
+const asked = await sellerRound({ sellAmount: amount, routerAddress: router, ttlSeconds: 600, after: quoting }, { rpc, vendorOptions });
 if (!asked.ok) {
   console.log(`no round: ${asked.error}`, asked.vendorFailures ?? "");
   process.exit(1);
@@ -85,13 +87,18 @@ const { round } = asked;
 if (asked.vendorFailures.length) console.log("    vendor failures", asked.vendorFailures);
 for (const o of round.offers) console.log(`[${o.sellerId}] ${SELLER_SOURCES[o.sellerId]} block ${round.blockNumber} promisedOut ${o.promise.promisedOut} tolerance ${o.promise.toleranceBps} sells ${o.sold.name}`);
 if (round.absent.length) console.log("no offer from", round.absent);
+const sealed = await sealBuyerQuotes(await quoting, amount, round.blockNumber, { rpc, vendorOptions });
+if (!sealed.ok) {
+  console.log(`no check possible, so no offer: ${sealed.error}`);
+  process.exit(1);
+}
 console.log("the agent picks", pickSeller(round.offers.map((o) => o.sellerId), round.blockHash));
 
 for (const sellerId of sellers.length > 0 ? sellers : SELLER_IDS) {
   const offer = round.offers.find((o) => o.sellerId === sellerId);
   if (!offer) continue;
   const commitment = offerCommitment(offer, round);
-  const checked = await buyerCheck(commitment, { rpc, vendorOptions });
+  const checked = await buyerCheck(commitment, sealed.quotes, { rpc, vendorOptions });
   if (!checked.ok) {
     console.log(`[${sellerId}] buyer refused: ${checked.error}`);
     continue;

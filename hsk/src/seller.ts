@@ -101,9 +101,12 @@ export function offerCommitment(offer: SellerOffer, round: { readonly createdAt:
 /** The vendors the sellers quote (Uniswap v3 needs none): what the sellers' sources name. */
 const SELLER_VENDORS: readonly (typeof QUOTE_VENDORS)[number][] = QUOTE_VENDORS.filter((v) => Object.values(SELLER_SOURCES).includes(v));
 
-/** A round of offers. `without`: sellers not asked again (their earlier sale ended in a refund). */
+/**
+  A round of offers. `without`: sellers not asked again (their earlier sale ended in a refund). `after`: block N is
+  taken once this is done as well (the buyer's own quotes, taken at the same moment; the sellers never see them).
+*/
 export async function sellerRound(
-  input: { readonly sellAmount: bigint; readonly routerAddress: Address; readonly ttlSeconds: number; readonly without?: readonly SellerId[] },
+  input: { readonly sellAmount: bigint; readonly routerAddress: Address; readonly ttlSeconds: number; readonly without?: readonly SellerId[]; readonly after?: Promise<unknown> },
   deps: MarketDeps,
 ): Promise<SellerResult> {
   const now = deps.now ?? Date.now;
@@ -124,6 +127,7 @@ export async function sellerRound(
     return quoted.candidates.filter((c) => c.vendor === (source as Vendor)).map((route) => ({ sellerId, route }));
   });
 
+  await input.after;
   const block = await (deps.block ?? (() => promiseBlock(deps.rpc)))();
   if (block === null) return { ok: false, error: "block_unavailable", vendorFailures: quoted.failures };
   const blockHash = await (deps.blockHash ?? ((b) => readBlockHash(deps.rpc, b)))(block);

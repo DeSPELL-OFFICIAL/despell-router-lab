@@ -78,7 +78,7 @@ const POOLS = ["Uniswap v3 0.05% pool", "Uniswap v3 0.3% pool", "Uniswap v3 1% p
 
 /**
   An offline market. `outs` is what each route gives at block N (by name, in 1e-5 WETH... any unit); the buyer's own
-  quotes give `edgeBps` more than the same vendor's route, as quotes fetched seconds later do. `sold` (if set) changes
+  quotes give `edgeBps` more than the same vendor's route, as quotes built seconds apart can. `sold` (if set) changes
   what the sold route gives when the buyer runs it again.
 */
 function offline(outs: Record<string, bigint>, options: { edgeBps?: bigint; sold?: (out: bigint) => bigint | null; quoteFails?: readonly string[] } = {}): Market {
@@ -477,7 +477,7 @@ test("the judged shortfall: freshness allowance, noise band, partial and refund,
   }
 });
 
-test("fresh quotes fetched after block N count against the seller only beyond the allowance", async () => {
+test("the buyer's own quotes count against the seller only beyond the allowance", async () => {
   // Every route gives the same at block N; the buyer's own quotes are 5 bps (inside the allowance) or 15 bps better.
   for (const [edgeBps, kind] of [
     [5n, "buy"],
@@ -502,9 +502,8 @@ test("the sale's comparison is the buyer's: it needs at least one of the buyer's
 
   const alone = offline(OUTS);
   const unmeasurable: Market = { ...alone, measure: async (leg, r, b) => (r.label.startsWith("buyer_") ? { kind: "unavailable", blockUnavailable: false, reason: "node busy" } : alone.measure!(leg, r, b)) };
-  const without = new Session([instance({ market: unmeasurable })]);
-  await buy(without);
-  assert.equal(errorOf(await without.call("verify_best_execution")), "not_enough_candidates");
+  // Known before paying: there is no offer.
+  assert.equal(errorOf(await instance({ market: unmeasurable }).run("seller_offers", OFFER)), "not_enough_candidates");
 });
 
 test("a commitment with long calldata stays under the state limit, keeping what is sold", async () => {

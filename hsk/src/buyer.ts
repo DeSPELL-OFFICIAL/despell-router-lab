@@ -5,11 +5,12 @@
     seller  every other route the seller measured, the same calldata again: at the
             same block from the same address it gives exactly what it gave the
             seller, so the sold route is judged against the seller's own choices;
-    buyer   the buyer's own quotes from the three vendors, fetched now. The buyer
-            does not trust the seller's list; but these quotes are built on pool
-            state after block N, so at block N they can beat every route that
-            existed then. They count against the seller only beyond a freshness
-            allowance (FRESH_QUOTE_BAND_BPS).
+    buyer   the buyer's own quotes from the three vendors. The buyer does not trust
+            the seller's list. They are taken when the offers are made, sealed with
+            them, and only measured here: what counts against the seller is fixed
+            before the fee is paid, so it does not matter when the buyer checks. A
+            vendor's quote and block N are still some seconds apart, so these count
+            only beyond a freshness allowance (FRESH_QUOTE_BAND_BPS).
 
   The judged shortfall is min(shortfall against seller routes, shortfall against
   all routes + allowance); then the 1-2 bps noise band. The TCA record keeps what
@@ -24,19 +25,20 @@
   Fails closed:
   - the promise has expired: no comparison (the seller only promised until then);
   - the sold route cannot be measured, or the node no longer has block N: no comparison;
-  - fewer than three routes measured in total, or none of the buyer's own: no comparison.
-  A buyer route the node could not simulate for another reason is left out and
-  listed with the vendor failures (leaving one out can only help the seller).
+  - any route the node cannot measure now: no comparison (all of them were measured before the fee was paid, so a
+    smaller comparison would be another answer). Each is asked for once more first;
+  - fewer than three routes in total, or none of the buyer's own that gave anything: no comparison. Both are checked
+    before the fee is paid too (tools.ts), so a sale that cannot be checked is not offered.
 */
 
-import { BASE_USDC, BASE_WETH, FRESH_QUOTE_BAND_BPS, NOISE_BAND_BPS, SIM_TAKER } from "./constants.ts";
+import { BASE_CHAIN_ID, BASE_USDC, BASE_WETH, FRESH_QUOTE_BAND_BPS, NOISE_BAND_BPS, SIM_TAKER } from "./constants.ts";
 import { compareRoutes, shortfallBps, verdictFor, type RouteVerdict } from "./compare.ts";
-import type { Commitment } from "./commitment.ts";
+import type { BuyerQuotes, Commitment } from "./commitment.ts";
 import { MIN_MEASURED_ROUTES, type MarketDeps } from "./seller.ts";
 import { measureRoute, readBalance, type Measurement, type RouteLeg } from "./simulate.ts";
 import { routeHash, tcaStructHash, tcaToJson, type TcaRecord, type TcaRecordJson } from "./tca.ts";
 import { applyNoiseBand } from "./verdict.ts";
-import { quoteVendors, type QuoteLeg, type RouteCandidate, type Vendor, type VendorFailure } from "./vendors.ts";
+import { quoteVendors, type QuoteLeg, type QuoteResult, type RouteCandidate, type Vendor, type VendorFailure } from "./vendors.ts";
 import type { Hex } from "viem";
 
 export const SOLD_LABEL = "sold";
@@ -46,7 +48,7 @@ export type RouteSource = "sold" | "seller" | "buyer";
 export type CheckRow = {
   readonly label: string;
   readonly sold: boolean;
-  /** sold: the route sold; seller: a route the seller measured, run again; buyer: the buyer's own fresh quote. */
+  /** sold: the route sold; seller: a route the seller measured, run again; buyer: the buyer's own quote, taken with the offers. */
   readonly source: RouteSource;
   readonly vendor: Vendor;
   readonly name: string;
@@ -126,7 +128,59 @@ export type BuyerFailure =
 
 export type BuyerResult = { readonly ok: true; readonly check: BuyerCheck } | { readonly ok: false; readonly error: BuyerFailure };
 
-export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Promise<BuyerResult> {
+/** Measures routes at block N, asking once more for those the node could not answer. */
+async function measureAll(routes: readonly RouteCandidate[], sellAmount: bigint, block: bigint, deps: MarketDeps): Promise<Measurement[]> {
+  const leg: RouteLeg = { from: SIM_TAKER, sellToken: BASE_USDC.address, buyToken: BASE_WETH.address, sellAmount };
+  const measure = deps.measure ?? ((l: RouteLeg, r: RouteCandidate, b: bigint | "latest") => measureRoute(deps.rpc, l, r, b));
+  const first = await Promise.all(routes.map((route) => measure(leg, route, block)));
+  return Promise.all(first.map((m, i) => (m.kind === "unavailable" && !m.blockUnavailable ? measure(leg, routes[i]!, block) : m)));
+}
+
+/** The buyer's quotes, asked for when the sellers are. Never throws: a failure is no quotes. */
+export async function askBuyerQuotes(sellAmount: bigint, deps: MarketDeps): Promise<QuoteResult> {
+  const leg: QuoteLeg = { chainId: BASE_CHAIN_ID, sellToken: BASE_USDC.address, buyToken: BASE_WETH.address, sellAmount, taker: SIM_TAKER };
+  try {
+    return await (deps.quote ?? ((l, prefix) => quoteVendors(l, prefix, deps.vendorOptions)))(leg, "buyer");
+  } catch {
+    return { candidates: [], failures: [] };
+  }
+}
+
+export type BuyerQuotesResult = { readonly ok: true; readonly quotes: BuyerQuotes } | { readonly ok: false; readonly error: "no_vendor_quotes" | "not_enough_candidates" | "block_unavailable" };
+
+/**
+  The quotes to seal with the offers: those the node can measure at block N (the check after paying needs every one of
+  them). None that gives anything is no check, so there is nothing to sell.
+*/
+export async function sealBuyerQuotes(quoted: QuoteResult, sellAmount: bigint, block: bigint, deps: MarketDeps): Promise<BuyerQuotesResult> {
+  if (quoted.candidates.length === 0) return { ok: false, error: "no_vendor_quotes" };
+  const measurements = await measureAll(quoted.candidates, sellAmount, block, deps);
+  if (measurements.some((m) => m.kind === "unavailable" && m.blockUnavailable)) return { ok: false, error: "block_unavailable" };
+  if (!measurements.some((m) => m.kind === "ok" && m.out > 0n)) return { ok: false, error: "not_enough_candidates" };
+  const failures: VendorFailure[] = [...quoted.failures];
+  const routes = quoted.candidates.flatMap((route, index) => {
+    const m = measurements[index]!;
+    if (m.kind === "unavailable") {
+      failures.push({ vendor: route.vendor, reason: `simulation: ${m.reason.slice(0, 60)}` });
+      return [];
+    }
+    return [
+      {
+        label: route.label,
+        vendor: route.vendor,
+        name: route.name,
+        to: route.to,
+        data: route.data,
+        value: route.value.toString(),
+        ...(route.spender ? { spender: route.spender } : {}),
+        routeHash: routeHash({ to: route.to, data: route.data, value: route.value }),
+      },
+    ];
+  });
+  return { ok: true, quotes: { sellAmount: sellAmount.toString(), routes, failures } };
+}
+
+export async function buyerCheck(commitment: Commitment, quotes: BuyerQuotes, deps: MarketDeps): Promise<BuyerResult> {
   const now = deps.now ?? Date.now;
   const expiresAt = Number(commitment.promise.expiresAt);
   if (Math.floor(now() / 1000) > expiresAt) return { ok: false, error: "commitment_expired" };
@@ -138,10 +192,9 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
     return { ok: false, error: "commitment_invalid" };
   }
 
-  const leg: QuoteLeg = { chainId: Number(commitment.promise.chainId), sellToken: BASE_USDC.address, buyToken: BASE_WETH.address, sellAmount, taker: SIM_TAKER };
-  const quoted = await (deps.quote ?? ((l, prefix) => quoteVendors(l, prefix, deps.vendorOptions)))(leg, "buyer");
-  if (quoted.candidates.length === 0) return { ok: false, error: "no_vendor_quotes" };
-  if (Math.floor(now() / 1000) > expiresAt) return { ok: false, error: "commitment_expired" };
+  // And the buyer's quotes must be for the amount the promise names, or they say nothing about it.
+  if (quotes.sellAmount !== commitment.promise.sellAmount) return { ok: false, error: "commitment_invalid" };
+  if (quotes.routes.length === 0) return { ok: false, error: "no_vendor_quotes" };
 
   const balance = await (deps.balance ?? ((b) => readBalance(deps.rpc, BASE_USDC.address, SIM_TAKER, b)))(block);
   if (!balance.ok) return { ok: false, error: balance.blockUnavailable ? "block_unavailable" : "simulation_unavailable" };
@@ -161,22 +214,16 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
   const sellerRoutes: RouteCandidate[] = commitment.candidates
     .filter((c) => c.routeHash !== commitment.sold.routeHash)
     .map((c) => ({ label: c.label, vendor: c.vendor, name: c.name, to: c.to, data: c.data, value: BigInt(c.value), ...(c.spender ? { spender: c.spender } : {}), quotedOut: null }));
-  const routes = [soldRoute, ...sellerRoutes, ...quoted.candidates];
+  const buyerRoutes: RouteCandidate[] = quotes.routes.map((r) => ({ ...r, value: BigInt(r.value), quotedOut: null }));
+  const routes = [soldRoute, ...sellerRoutes, ...buyerRoutes];
   const sourceOf = (index: number): RouteSource => (index === 0 ? "sold" : index <= sellerRoutes.length ? "seller" : "buyer");
-  const simLeg: RouteLeg = { from: SIM_TAKER, sellToken: BASE_USDC.address, buyToken: BASE_WETH.address, sellAmount };
-  const measurements: Measurement[] = await Promise.all(routes.map((route) => (deps.measure ?? ((l, r, b) => measureRoute(deps.rpc, l, r, b)))(simLeg, route, block)));
+  const measurements = await measureAll(routes, sellAmount, block, deps);
   if (measurements.some((m) => m.kind === "unavailable" && m.blockUnavailable)) return { ok: false, error: "block_unavailable" };
-  if (measurements[0]!.kind === "unavailable") return { ok: false, error: "simulation_unavailable" };
-
-  const failures: VendorFailure[] = [...quoted.failures];
   const kept = routes.flatMap((route, index) => {
     const m = measurements[index]!;
-    if (m.kind === "unavailable") {
-      failures.push({ vendor: route.vendor, reason: `simulation: ${m.reason.slice(0, 60)}` });
-      return [];
-    }
-    return [{ route, m, source: sourceOf(index) }];
+    return m.kind === "unavailable" ? [] : [{ route, m, source: sourceOf(index) }];
   });
+  if (kept.length < routes.length) return { ok: false, error: "simulation_unavailable" };
   if (kept.length < MIN_MEASURED_ROUTES) return { ok: false, error: "not_enough_candidates" };
   // The buyer's independent check needs at least one of its own routes: the seller's routes alone only show the
   // seller agreeing with itself.
@@ -252,7 +299,7 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
       },
       tca: tca ? tcaToJson(tca) : null,
       tcaHash: tca ? tcaStructHash(tca) : null,
-      vendorFailures: failures,
+      vendorFailures: quotes.failures,
       checkedAt: Math.floor(now() / 1000),
     },
   };

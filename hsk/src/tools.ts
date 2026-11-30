@@ -13,8 +13,8 @@
 */
 
 import { encodeFunctionData, getAddress, isAddress, isAddressEqual, isHex, recoverTypedDataAddress, size, type Address, type Hex } from "viem";
-import { buyerCheck, isPromiseCheck, soldJudgement, type BuyerCheck, type BuyerFailure } from "./buyer.ts";
-import { isCommitmentId, readCommitment, type Commitment } from "./commitment.ts";
+import { askBuyerQuotes, buyerCheck, isPromiseCheck, sealBuyerQuotes, soldJudgement, type BuyerCheck, type BuyerFailure } from "./buyer.ts";
+import { isCommitmentId, readBuyerQuotes, readCommitment, type BuyerQuotes, type Commitment } from "./commitment.ts";
 import { MAX_COMMITMENT_TOKEN_CHARS, stateBagOf, type StateBag, type StateSigner, type StateSlot } from "./state.ts";
 import {
   BASE_CHAIN_ID,
@@ -35,7 +35,7 @@ import { flowKnownFromJson, isFlowId, paymentReady, type FlowKnown, type HspClie
 import { promiseFromJson, promiseHash, promiseToJson, promiseTypedDataJson, type RouterPromise, type RouterPromiseJson } from "./promise.ts";
 import { rpcCall, type RpcOptions } from "./rpc.ts";
 import { promiseBlock } from "./simulate.ts";
-import { offerCommitment, sellerRound, type MarketDeps, type SellerFailure, type SellerOffer } from "./seller.ts";
+import { MIN_MEASURED_ROUTES, offerCommitment, sellerRound, type MarketDeps, type SellerFailure, type SellerOffer } from "./seller.ts";
 import type { CommittedRoute } from "./commitment.ts";
 import { pickSeller, SELLER_NAMES, SELLER_SOURCES, SELLER_TOLERANCE_BPS, SELLERS_BADGE, SELLERS_NOTE, SELLERS_OPERATOR, type Choice, type SellerId } from "./sellers.ts";
 import { buildSwapCard } from "./swap.ts";
@@ -103,6 +103,8 @@ type RoundState = {
   readonly shown: readonly ShownOffer[];
   readonly absent: readonly SellerId[];
   readonly open: readonly OpenOffer[];
+  /** The buyer's own quotes, taken with the offers: what every sale of this round is measured against. */
+  readonly buyer: BuyerQuotes;
   readonly choice: Choice;
   readonly past: readonly PastSale[];
   readonly renewed: boolean;
@@ -168,6 +170,9 @@ const MESSAGES: Record<string, string> = {
   no_more_sellers: "Every seller's sale in this conversation ended in a refund. Start again to ask them anew.",
 };
 
+/** Before paying: the sale could not be checked after paying, so it is not offered. */
+const UNCHECKABLE = "The buyer could not measure enough routes of its own at that block to check a sale, so there is no offer and nothing to pay. Try again in a minute.";
+
 function refuse(error: string, extra: Record<string, unknown> = {}): ToolAnswer {
   return { ok: false, error, message: MESSAGES[error] ?? "The request was refused.", ...extra };
 }
@@ -196,7 +201,7 @@ export const HSK_TOOLS = [
     function: {
       name: "seller_offers",
       description:
-        "Ask three sellers (demo sellers run by DeSpell) for an offer to swap USDC to WETH on Base at block N. Before the fee is paid an offer shows only the seller's name, the tolerance, the fee, the expiry and the hash of its promise: the route, where it comes from and the amount stay sealed. The offers are the same to a buyer, so the hash of block N picks one; nobody chooses. Returns the offers side by side, the pick with the reason, and the pick's commitmentId for the next tools.",
+        "Ask three sellers (demo sellers run by DeSpell) for an offer to swap USDC to WETH on Base at block N. Before the fee is paid an offer shows only the seller's name, the tolerance, the fee, the expiry and the hash of its promise: the route, where it comes from and the amount stay sealed. The buyer's own quotes for the later check are taken at the same moment and sealed too. The offers are the same to a buyer, so the hash of block N picks one; nobody chooses. Returns the offers side by side, the pick with the reason, and the pick's commitmentId for the next tools.",
       parameters: {
         type: "object",
         properties: {
@@ -228,7 +233,7 @@ export const HSK_TOOLS = [
     function: {
       name: "verify_best_execution",
       description:
-        "Only after the fee is paid: open the seller's promise and its route, fetch the buyer's own quotes from public swap APIs, and simulate them all at the promised block N. Returns the same-block comparison table.",
+        "Only after the fee is paid: open the seller's promise and its route, and the buyer's own quotes that were taken from public swap APIs with the offers, and simulate them all at the promised block N. Checking later does not change the answer. Returns the same-block comparison table.",
       parameters: {
         type: "object",
         properties: { commitmentId: { type: "string" } },
@@ -388,24 +393,26 @@ export function createHskTools(config: HskToolsConfig) {
 
   /**
     Signs and seals the commitment and its round, at most MAX_COMMITMENT_TOKEN_CHARS. Too large (long vendor calldata),
-    it leaves out measured routes that are not sold, worst first: this commitment's, then the other sellers'. The sold
-    ones stay. Null if even that does not fit.
+    it leaves out the sellers' measured routes that are not sold, worst first: this commitment's, then the other
+    sellers'. The sold ones stay, and so do the buyer's quotes (one left out would change the verdict), and enough
+    routes for a comparison. Null if even that does not fit.
   */
   function signCommitment(commitment: Commitment, round: RoundState): string | null {
     const ttl = Math.max(60, Number(commitment.promise.expiresAt) + LONG_TTL_SEC - nowSec());
     let candidates = [...commitment.candidates];
     let open = round.open.map((o) => ({ ...o, candidates: [...o.candidates] }));
+    const enough = (own: number) => own + round.buyer.routes.length >= MIN_MEASURED_ROUTES;
     for (;;) {
       const body = { cid: commitment.id, commitment: { ...commitment, candidates }, round: { ...round, open } } satisfies CommitmentState;
       const token = signer!.sign("c", body, ttl, commitment.id);
       if (token.length <= MAX_COMMITMENT_TOKEN_CHARS) return token;
-      const drop = candidates.findLastIndex((c) => c.routeHash !== commitment.sold.routeHash);
+      const drop = enough(candidates.length - 1) ? candidates.findLastIndex((c) => c.routeHash !== commitment.sold.routeHash) : -1;
       if (drop >= 0) {
         candidates = candidates.filter((_, i) => i !== drop);
         continue;
       }
       // The sold route of an offer is its best: the first of its list.
-      const other = open.findLastIndex((o) => o.candidates.length > 1);
+      const other = open.findLastIndex((o) => o.candidates.length > 1 && enough(o.candidates.length - 1));
       if (other < 0) return null;
       open = open.map((o, i) => (i === other ? { ...o, candidates: o.candidates.slice(0, -1) } : o));
     }
@@ -436,10 +443,14 @@ export function createHskTools(config: HskToolsConfig) {
     const c = signer.read<CommitmentState>("c", bag.c, a.commitmentId);
     if (!c.ok) return refuse(c.error, { slot: "c" });
     const parsed = readCommitment(c.value.commitment, { routerAddress: c.value.commitment?.promise?.seller ?? "0x", nowSec: nowSec() });
-    // A commitment from before there were rounds has none: it is refused, and the person asks the sellers anew.
-    const round = c.value.round as RoundState | undefined;
-    if (round && (!Array.isArray(round.shown) || !Array.isArray(round.absent))) return refuse("state_invalid", { slot: "c" });
-    if (!parsed || !round || !Array.isArray(round.open) || !Array.isArray(round.past) || c.value.cid !== a.commitmentId || parsed.commitment.id !== a.commitmentId) return refuse("state_invalid", { slot: "c" });
+    // A commitment from before there were rounds, or before the buyer's quotes were sealed with them, is refused: the
+    // person asks the sellers anew.
+    const sealedRound = c.value.round as RoundState | undefined;
+    const buyer = readBuyerQuotes(sealedRound?.buyer);
+    if (!sealedRound || !buyer || !Array.isArray(sealedRound.shown) || !Array.isArray(sealedRound.absent)) return refuse("state_invalid", { slot: "c" });
+    const round: RoundState = { ...sealedRound, buyer };
+    // Quotes for another amount could not check the promise: refused here, so before paying too.
+    if (!parsed || buyer.sellAmount !== parsed.commitment.promise.sellAmount || !Array.isArray(round.open) || !Array.isArray(round.past) || c.value.cid !== a.commitmentId || parsed.commitment.id !== a.commitmentId) return refuse("state_invalid", { slot: "c" });
     const cid = parsed.commitment.id;
     const promiseHash = parsed.commitment.promiseHash;
     const sameCommitment = (x: { cid?: unknown; promiseHash?: unknown }) => x.cid === cid && typeof x.promiseHash === "string" && x.promiseHash.toLowerCase() === promiseHash;
@@ -531,9 +542,9 @@ export function createHskTools(config: HskToolsConfig) {
     };
   }
 
-  /** A fresh comparison for the commitment, and its signed token. */
+  /** The comparison for the commitment, measured now, and its signed token. The routes in it were fixed with the offers. */
   async function runCheck(loaded: Loaded): Promise<{ check: BuyerCheck; token: string; digest: string } | ToolAnswer> {
-    const result = await buyerCheck(loaded.commitment, market);
+    const result = await buyerCheck(loaded.commitment, loaded.round.buyer, market);
     if (!result.ok) return refuse(result.error satisfies BuyerFailure);
     const token = signCheck(loaded, result.check);
     const read = signer!.read<CheckState>("k", token);
@@ -602,20 +613,27 @@ export function createHskTools(config: HskToolsConfig) {
     };
   }
 
-  /** Asks the sellers not in `past` at a fresh block, and answers with the pick. */
+  /**
+    Asks the sellers not in `past`, and the buyer's own vendors at the same moment, at a fresh block; answers with the
+    pick. A round the buyer could not check after paying is not offered.
+  */
   async function askSellers(sellAmount: bigint, past: readonly PastSale[], renewed: boolean): Promise<ToolAnswer> {
     const router = await config.hsp.routerAddress();
     if (!router.ok) return hspRefuse(router);
-    const asked = await sellerRound({ sellAmount, routerAddress: router.value, ttlSeconds: config.ttlSeconds, without: past.map((p) => p.sellerId) }, market);
+    const quoting = askBuyerQuotes(sellAmount, market);
+    const asked = await sellerRound({ sellAmount, routerAddress: router.value, ttlSeconds: config.ttlSeconds, without: past.map((p) => p.sellerId), after: quoting }, market);
     // Which vendor did or did not answer is not in the refusal: it would name a seller's source.
     if (!asked.ok) return refuse(asked.error satisfies SellerFailure);
     const { round } = asked;
+    const own = await sealBuyerQuotes(await quoting, sellAmount, round.blockNumber, market);
+    if (!own.ok) return refuse(own.error, own.error === "not_enough_candidates" ? { message: UNCHECKABLE } : {});
+    if (round.offers.some((o) => o.candidates.length + own.quotes.routes.length < MIN_MEASURED_ROUTES)) return refuse("not_enough_candidates", { message: UNCHECKABLE });
     const choice = pickSeller(round.offers.map((o) => o.sellerId), round.blockHash);
     if (!choice) return refuse("no_more_sellers");
     const pick = round.offers.find((o) => o.sellerId === choice.sellerId)!;
     const shown = round.offers.map((o): ShownOffer => ({ sellerId: o.sellerId, promiseHash: promiseHash(o.promise), toleranceBps: o.promise.toleranceBps }));
     const open = round.offers.filter((o) => o !== pick).map((o): OpenOffer => ({ sellerId: o.sellerId, id: o.id, promise: promiseToJson(o.promise), candidates: o.candidates }));
-    return offersAnswer(offerCommitment(pick, round), { blockHash: round.blockHash, shown, absent: round.absent, open, choice, past, renewed });
+    return offersAnswer(offerCommitment(pick, round), { blockHash: round.blockHash, shown, absent: round.absent, open, buyer: own.quotes, choice, past, renewed });
   }
 
   async function sellerOffers(a: Record<string, unknown>): Promise<ToolAnswer> {
@@ -675,7 +693,7 @@ export function createHskTools(config: HskToolsConfig) {
     const following = offerCommitment(offer, { createdAt: commitment.createdAt });
     // Checked like any commitment that comes back from a caller.
     if (!readCommitment(following, { routerAddress: promise.seller, nowSec: nowSec() })) return refuse("state_invalid", { slot: "c" });
-    return offersAnswer(following, { blockHash: round.blockHash, shown: round.shown, absent: round.absent, open: round.open.filter((o) => o !== next), choice, past, renewed: false });
+    return offersAnswer(following, { blockHash: round.blockHash, shown: round.shown, absent: round.absent, open: round.open.filter((o) => o !== next), buyer: round.buyer, choice, past, renewed: false });
   }
 
   /**
@@ -803,9 +821,9 @@ export function createHskTools(config: HskToolsConfig) {
     if (!check.promise.kept) return `${promiseReason(check)} Full refund.`;
     const block = check.blockNumber;
     const judged = Math.abs(check.sold.judgedDiffBps ?? 0);
-    // When a fresh buyer quote decided the shortfall, say how it was counted.
+    // When one of the buyer's own quotes decided the shortfall, say how it was counted.
     const fresh = check.sold.freshAllowance
-      ? ` (a quote fetched after block ${block} gave ${Math.abs(check.sold.diffBps ?? 0)} bps more; ${FRESH_QUOTE_BAND_BPS} bps of that are allowed for freshness)`
+      ? ` (one of the buyer's own quotes, taken with the offers, gave ${Math.abs(check.sold.diffBps ?? 0)} bps more at block ${block}; ${FRESH_QUOTE_BAND_BPS} bps of that are allowed, as quotes and the block are seconds apart)`
       : "";
     if (draft.kind === "buy") {
       if (check.sold.noiseBand) return `The sold route was ${judged} bps short of the best at block ${block}${fresh}, within the 2 bps noise band: counted as best.`;

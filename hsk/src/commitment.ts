@@ -12,7 +12,7 @@ import { BASE_CHAIN_ID, BASE_USDC, BASE_WETH, MAX_SELL_RAW, MAX_TTL_SECONDS, MIN
 import { promiseFromJson, promiseHash, promiseToJson, type RouterPromise, type RouterPromiseJson } from "./promise.ts";
 import { routeHash } from "./tca.ts";
 import { isSellerId, type SellerId } from "./sellers.ts";
-import type { Vendor } from "./vendors.ts";
+import { QUOTE_VENDORS, type Vendor, type VendorFailure } from "./vendors.ts";
 
 export type SoldRoute = {
   readonly label: string;
@@ -30,6 +30,19 @@ export type SoldRoute = {
 export type CommittedRoute = SoldRoute & {
   /** What the seller measured it to give at block N (decimal base units). */
   readonly out: string;
+};
+
+/**
+  The buyer's own quotes for a round: taken when the offers are made, sealed with them, and measured at block N once the
+  fee is paid. What counts against a seller is fixed before anything is paid, so waiting to check changes nothing.
+*/
+export type BuyerQuotes = {
+  /** The amount they were quoted for (decimal base units): a promise of another amount is not checked with them. */
+  readonly sellAmount: string;
+  /** Every one of them could be measured at block N when the offers were made. */
+  readonly routes: readonly SoldRoute[];
+  /** Vendors that did not answer the buyer, or whose route could not be measured. */
+  readonly failures: readonly VendorFailure[];
 };
 
 export type Commitment = {
@@ -63,6 +76,49 @@ function isVendor(value: unknown): value is Vendor {
   return value === "LI.FI" || value === "KyberSwap" || value === "OpenOcean" || value === "Uniswap v3";
 }
 
+/** Checks a route that came back from a caller; its hash must be its calldata's. */
+function readRoute(value: unknown): SoldRoute | null {
+  const r = value as Record<string, unknown> | null;
+  if (!r || typeof r !== "object" || typeof r.label !== "string" || !isVendor(r.vendor) || typeof r.name !== "string") return null;
+  if (typeof r.to !== "string" || !/^0x[0-9a-fA-F]{40}$/u.test(r.to)) return null;
+  if (typeof r.data !== "string" || !/^0x(?:[0-9a-fA-F]{2})+$/u.test(r.data) || r.data.length > 2 + 2 * 12 * 1024) return null;
+  if (typeof r.value !== "string" || !/^\d{1,78}$/u.test(r.value)) return null;
+  if (r.spender !== undefined && (typeof r.spender !== "string" || !/^0x[0-9a-fA-F]{40}$/u.test(r.spender))) return null;
+  const hash = routeHash({ to: getAddress(r.to), data: r.data as Hex, value: BigInt(r.value) });
+  if (typeof r.routeHash !== "string" || r.routeHash.toLowerCase() !== hash) return null;
+  return {
+    label: r.label.slice(0, 40),
+    vendor: r.vendor,
+    name: r.name.slice(0, 60),
+    to: getAddress(r.to),
+    data: r.data.toLowerCase() as Hex,
+    value: r.value,
+    ...(typeof r.spender === "string" ? { spender: getAddress(r.spender) } : {}),
+    routeHash: hash,
+  };
+}
+
+/** Checks the buyer's quotes that came back from a caller, or null. */
+export function readBuyerQuotes(value: unknown): BuyerQuotes | null {
+  const q = value as { sellAmount?: unknown; routes?: unknown; failures?: unknown } | null;
+  if (!q || typeof q !== "object" || !Array.isArray(q.routes) || !Array.isArray(q.failures)) return null;
+  if (typeof q.sellAmount !== "string" || !/^\d{1,78}$/u.test(q.sellAmount)) return null;
+  if (q.routes.length === 0 || q.routes.length > QUOTE_VENDORS.length || q.failures.length > 2 * QUOTE_VENDORS.length) return null;
+  const routes: SoldRoute[] = [];
+  for (const raw of q.routes as unknown[]) {
+    const route = readRoute(raw);
+    if (!route) return null;
+    routes.push(route);
+  }
+  const failures: VendorFailure[] = [];
+  for (const raw of q.failures as unknown[]) {
+    const f = raw as Record<string, unknown> | null;
+    if (!f || !isVendor(f.vendor) || typeof f.reason !== "string") return null;
+    failures.push({ vendor: f.vendor, reason: f.reason.slice(0, 80) });
+  }
+  return { sellAmount: q.sellAmount, routes, failures };
+}
+
 export type CommitmentContext = {
   /** The router address promises must name as seller (the relay's, or the simulated one). */
   readonly routerAddress: Address;
@@ -94,41 +150,19 @@ export function readCommitment(value: unknown, context: CommitmentContext): { co
   if (c.feeRaw !== ROUTE_FEE_RAW.toString()) return null;
   if (typeof c.simTaker !== "string" || !/^0x[0-9a-fA-F]{40}$/u.test(c.simTaker) || !isAddressEqual(c.simTaker as Address, SIM_TAKER)) return null;
 
-  const sold = c.sold as Record<string, unknown> | null;
-  if (!sold || typeof sold !== "object") return null;
-  if (typeof sold.label !== "string" || !isVendor(sold.vendor) || typeof sold.name !== "string") return null;
-  if (typeof sold.to !== "string" || !/^0x[0-9a-fA-F]{40}$/u.test(sold.to)) return null;
-  if (typeof sold.data !== "string" || !/^0x(?:[0-9a-fA-F]{2})+$/u.test(sold.data) || sold.data.length > 2 + 2 * 12 * 1024) return null;
-  if (typeof sold.value !== "string" || !/^\d{1,78}$/u.test(sold.value)) return null;
-  if (sold.spender !== undefined && (typeof sold.spender !== "string" || !/^0x[0-9a-fA-F]{40}$/u.test(sold.spender))) return null;
-  const computed = routeHash({ to: getAddress(sold.to), data: sold.data as Hex, value: BigInt(sold.value) });
-  if (typeof sold.routeHash !== "string" || sold.routeHash.toLowerCase() !== computed || promise.routeHash !== computed) return null;
+  const sold = readRoute(c.sold);
+  if (!sold || promise.routeHash !== sold.routeHash) return null;
   if (typeof c.promiseHash !== "string" || c.promiseHash.toLowerCase() !== promiseHash(promise)) return null;
   if (!Array.isArray(c.candidates) || c.candidates.length === 0 || c.candidates.length > 8) return null;
   const candidates: CommittedRoute[] = [];
   for (const raw of c.candidates as unknown[]) {
-    const r = raw as Record<string, unknown> | null;
-    if (!r || typeof r.label !== "string" || !isVendor(r.vendor) || typeof r.name !== "string") return null;
-    if (typeof r.to !== "string" || !/^0x[0-9a-fA-F]{40}$/u.test(r.to)) return null;
-    if (typeof r.data !== "string" || !/^0x(?:[0-9a-fA-F]{2})+$/u.test(r.data) || r.data.length > 2 + 2 * 12 * 1024) return null;
-    if (typeof r.value !== "string" || !/^\d{1,78}$/u.test(r.value) || typeof r.out !== "string" || !/^\d{1,78}$/u.test(r.out)) return null;
-    if (r.spender !== undefined && (typeof r.spender !== "string" || !/^0x[0-9a-fA-F]{40}$/u.test(r.spender))) return null;
-    const hash = routeHash({ to: getAddress(r.to), data: r.data as Hex, value: BigInt(r.value) });
-    if (typeof r.routeHash !== "string" || r.routeHash.toLowerCase() !== hash) return null;
-    candidates.push({
-      label: r.label.slice(0, 40),
-      vendor: r.vendor,
-      name: r.name.slice(0, 60),
-      to: getAddress(r.to),
-      data: r.data.toLowerCase() as Hex,
-      value: r.value,
-      ...(typeof r.spender === "string" ? { spender: getAddress(r.spender) } : {}),
-      routeHash: hash,
-      out: r.out,
-    });
+    const route = readRoute(raw);
+    const out = (raw as Record<string, unknown> | null)?.out;
+    if (!route || typeof out !== "string" || !/^\d{1,78}$/u.test(out)) return null;
+    candidates.push({ ...route, out });
   }
   // The sold route must be one of the routes the seller measured.
-  if (!candidates.some((r) => r.routeHash === computed)) return null;
+  if (!candidates.some((r) => r.routeHash === sold.routeHash)) return null;
 
   const commitment: Commitment = {
     id: c.id,
@@ -136,16 +170,7 @@ export function readCommitment(value: unknown, context: CommitmentContext): { co
     createdAt: c.createdAt as number,
     promise: promiseToJson(promise),
     promiseHash: promiseHash(promise),
-    sold: {
-      label: sold.label,
-      vendor: sold.vendor,
-      name: sold.name.slice(0, 60),
-      to: getAddress(sold.to),
-      data: sold.data.toLowerCase() as Hex,
-      value: sold.value,
-      ...(typeof sold.spender === "string" ? { spender: getAddress(sold.spender) } : {}),
-      routeHash: computed,
-    },
+    sold,
     candidates,
     feeRaw: ROUTE_FEE_RAW.toString(),
     simTaker: SIM_TAKER,

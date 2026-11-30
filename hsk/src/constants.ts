@@ -46,16 +46,17 @@ export const MAX_BLOCK_AGE = 900;
 export const PARTIAL_SHARE_K = 200;
 
 /**
-  The buyer counts a shortfall of 1 or 2 bps as best. The seller and the buyer
-  fetch vendor quotes seconds apart, and the same vendor's fresh calldata is often
-  a bit better; that alone should not turn an honest sale into a partial one.
+  The buyer counts a shortfall of 1 or 2 bps as best. The sellers and the buyer
+  each ask the vendors on their own, and two answers of one vendor can differ by a
+  bit; that alone should not turn an honest sale into a partial one.
 */
 export const NOISE_BAND_BPS = 2;
 
 /**
-  The buyer's own quotes are fetched after block N, on newer pool state, so at block N they can beat every route the
-  seller could have used then. Such a quote counts against the seller only by what it gains beyond this allowance.
-  The seller's own measured routes are re-run exactly and count in full.
+  The buyer's own quotes are taken with the offers, not after paying, so waiting gains nothing. But a vendor's quote is
+  built on its own view of the chain, some seconds before or after block N, and the best of several is taken: at block N
+  it can beat a route that was the best when it was asked for. Such a quote counts against the seller only by what it
+  gains beyond this allowance. The seller's own measured routes are re-run exactly and count in full.
 */
 export const FRESH_QUOTE_BAND_BPS = 10;
 
