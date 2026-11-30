@@ -175,6 +175,18 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     expect(button(html, "sign")).toContain("disabled");
   });
 
+  it("says what a signature does, not that anything was settled or recorded", async () => {
+    for (const outcome of ["good", "partial", "bad"] as const) {
+      const w = await walk(outcome);
+      const base = { commitment: w.commitment, comparison: w.comparison, payment: w.payment, account: w.payer.address };
+      for (const reported of [false, true]) {
+        const html = wrap(<VerdictView card={w.verdict} ctx={ctx({ ...base, reported })} />);
+        expect(html).toContain("your signature decides the fee");
+        expect(html).not.toMatch(/settles|settled|recorded/i);
+      }
+    }
+  });
+
   it("offers to sign the verdict again after the tools refused the signature", async () => {
     const w = await walk("good");
     const base = { commitment: w.commitment, comparison: w.comparison, payment: w.payment, account: w.payer.address };

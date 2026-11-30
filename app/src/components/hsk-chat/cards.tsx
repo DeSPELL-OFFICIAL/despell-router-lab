@@ -88,7 +88,7 @@ function offerStatus(sellerId: string, status: SellerOffer["status"], past: Past
   if (status === "open") return "open";
   if (status === "no_offer") return "no offer this time";
   const sale = past.find((p) => p.sellerId === sellerId);
-  return sale && !signed.has(sale.commitmentId) ? "refund: waiting for your signature" : "refunded";
+  return sale && !signed.has(sale.commitmentId) ? "refund: waiting for your signature" : "refund signed";
 }
 
 const REFUND_REASON: Record<PastSale["refundReason"], string> = { promise_broken: "the promise was broken", not_best: "it was not within its claim" };
@@ -459,7 +459,7 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
 
   const title = card.verdict === "buy" ? "Verdict: buy" : card.verdict === "partial" ? "Verdict: partial" : "Verdict: refund";
   return (
-    <CardShell title={title} scope="· your signature settles the fee" kind="verdict" meta={signed ? <Pill accent>Signed</Pill> : <Pill>Signature 2/2</Pill>}>
+    <CardShell title={title} scope="· your signature decides the fee" kind="verdict" meta={signed ? <Pill accent>Signed</Pill> : <Pill>Signature 2/2</Pill>}>
       <div className="ds-rows">
         <Row k="Seller gets" note={`${card.sellerShareBps / 100}% of the fee`}>
           {card.seller.formatted} {card.seller.token}
