@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { explorerTx } from "./cards";
-import { ConfirmedLine } from "./hsk-chat";
+import { ConfirmedLine, placeConfirmation } from "./hsk-chat";
 
 /*
   Explorer links open in an automated browser (Blockscout for Base and HashKey Chain), and a confirmed swap or record
@@ -23,5 +23,19 @@ describe("confirmed lines", () => {
     const record = renderToStaticMarkup(<ConfirmedLine line={{ kind: "record", chainId: 177, hash: HASH }} />);
     expect(record).toContain("Verdict recorded on HashKey Chain");
     expect(record).toContain(`href="https://hsk.blockscout.com/tx/${HASH}"`);
+  });
+
+  it("makes no link for a chain it does not know, instead of guessing one", () => {
+    expect(explorerTx(1, HASH)).toBeNull();
+    const html = renderToStaticMarkup(<ConfirmedLine line={{ kind: "swap", chainId: 1, hash: HASH }} />);
+    expect(html).toContain("Swap confirmed");
+    expect(html).not.toContain("href");
+  });
+
+  it("puts a confirmed line after the message that is last when it confirms, once per transaction", () => {
+    const one = placeConfirmation([], { kind: "swap", chainId: 8453, hash: HASH }, 4);
+    expect(one).toEqual([{ kind: "swap", chainId: 8453, hash: HASH, after: 4 }]);
+    // The same transaction confirmed again (a late receipt, a re-render) adds nothing and does not move the line.
+    expect(placeConfirmation(one, { kind: "swap", chainId: 8453, hash: HASH }, 9)).toBe(one);
   });
 });

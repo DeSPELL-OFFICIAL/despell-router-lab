@@ -23,14 +23,26 @@ import { CommitmentView, ComparisonView, explorerTx, PaymentView, SettleView, Sw
 export function ConfirmedLine({ line }: { line: ConfirmedLineData }) {
   const what = line.kind === "swap" ? "Swap confirmed on Base" : "Verdict recorded on HashKey Chain";
   const href = explorerTx(line.chainId, line.hash);
+  const label = `${line.hash.slice(0, 10)}…${line.hash.slice(-6)}`;
   return (
     <p className="hsk-tool-line hsk-confirmed" role="status" data-confirmed={line.kind}>
       ✓ {what} ·{" "}
-      <a className="ds-mono" href={href} target="_blank" rel="noreferrer">
-        {`${line.hash.slice(0, 10)}…${line.hash.slice(-6)}`}
-      </a>
+      {href ? (
+        <a className="ds-mono" href={href} target="_blank" rel="noreferrer">
+          {label}
+        </a>
+      ) : (
+        <span className="ds-mono">{label}</span>
+      )}
     </p>
   );
+}
+
+export type Confirmation = ConfirmedLineData & { after: number };
+
+/** Adds a confirmed line after the last message (`count` messages so far), once per transaction. */
+export function placeConfirmation(list: Confirmation[], line: ConfirmedLineData, count: number): Confirmation[] {
+  return list.some((c) => c.hash === line.hash) ? list : [...list, { ...line, after: count }];
 }
 
 export const SCENE_CHIPS: ReadonlyArray<{ scene: Scene; label: string; hint: string }> = [
@@ -143,7 +155,12 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
   }, [busy, queued, flow.commitmentId, reported]);
 
   // Confirmed transactions, each shown after the message that was last when it confirmed. Local to the page.
-  const [confirmations, setConfirmations] = useState<Array<ConfirmedLineData & { after: number }>>([]);
+  const [confirmations, setConfirmations] = useState<Confirmation[]>([]);
+  // The card that confirms may hold an older render's callback; the line goes after the latest message count.
+  const messageCount = useRef(0);
+  useEffect(() => {
+    messageCount.current = messages.length;
+  }, [messages.length]);
 
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -174,7 +191,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     verdict: commitmentId ? known.verdicts.get(commitmentId) : undefined,
     payment: commitmentId ? known.payments.get(commitmentId) : undefined,
     state: commitmentId ? states.get(commitmentId) : undefined,
-    confirmed: (line) => setConfirmations((cs) => (cs.some((c) => c.hash === line.hash) ? cs : [...cs, { ...line, after: messages.length }])),
+    confirmed: (line) => setConfirmations((cs) => placeConfirmation(cs, line, messageCount.current)),
     reported: Boolean(step && commitmentId && reported.has(`${step}:${commitmentId}`)),
     rejectedSig: commitmentId && commitmentId === flow.commitmentId ? flow.rejectedSig : null,
     chatBusy: busy,
