@@ -9,6 +9,13 @@ deploy_escrow() {
   shift 5
   local wallet=("$@")
 
+  # DeployBestExecution.s.sol signs with PRIVATE_KEY whenever it is set, which would quietly override --account or
+  # --ledger. These scripts are for a keystore or hardware wallet; a PRIVATE_KEY run goes through with-key.mjs.
+  if [ -n "${PRIVATE_KEY:-}" ]; then
+    echo "PRIVATE_KEY is set in this shell: unset it, or run DeployBestExecution.s.sol through reactive/scripts/with-key.mjs"
+    return 1
+  fi
+
   for tool in forge cast; do
     command -v "$tool" > /dev/null || { echo "missing $tool (install Foundry)"; return 1; }
   done
