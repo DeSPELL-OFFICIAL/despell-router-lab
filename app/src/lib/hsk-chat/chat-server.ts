@@ -13,11 +13,12 @@ import { z } from "zod";
 import { getAddress, isAddress } from "viem";
 import { wethPending } from "./weth";
 import { refusalText } from "./refusals";
+import { verdictWords } from "./verdict-words";
 import { flowState, stageNote, type FlowEvent, type FlowState } from "./flow";
 import { mergeState, statesFromMessages, type HskState } from "./state";
 import { commitmentOf, dropStrayToolParts, eventsFromMessages, hskMetadataSchema, toolEvent, type HskUIMessage } from "./messages";
 import type { ChatLimits } from "./guard";
-import { CHAT_TOOLS, type ChatToolName, type Hex, type RunTool, type ToolAnswer } from "./types";
+import { CHAT_TOOLS, type ChatToolName, type Hex, type RunTool, type ToolAnswer, type VerdictCard } from "./types";
 
 /*
   POST /api/hsk/chat, without the Next.js wrapper so tests can run it.
@@ -59,7 +60,9 @@ export const SYSTEM = [
   "Cards may carry badges such as stub or simulated; mention them at most once.",
   "Call the promise signed only if promiseSignature is verified. Say the sold route was the best or gave the most only if soldGaveTheMost",
   "is true; if soldRoute is best without it, say it passed within the allowed difference. Say the promise was kept or broken only as",
-  "promiseKept says; a broken promise is a refund even when the route was the best. Until there is a verdict, never say or hint which",
+  "promiseKept says. Whether the promise was kept and how the route ranked are two questions: never give one as the reason for the other.",
+  "If soldRoute is within_tolerance, it was short of the best but inside the promised tolerance. When you speak of a verdict, use its say",
+  "word for word, its numbers included, and add no reason; a broken promise is a refund even when the route was the best. Until there is a verdict, never say or hint which",
   "way it will go or that a seller is good or bad: the market decides it.",
   "Say only what the tool results state: simulated means nothing moved, not_deployed means no contract yet, ready means the",
   "person still has to send it. Never claim something settled, was recorded or swapped unless a result says so:",
@@ -97,6 +100,8 @@ export function modelView(answer: ToolAnswer, tool = ""): Record<string, unknown
   if (card.kind === "verdict") {
     view.verdict = clip(card.verdict, 20);
     if (typeof card.promiseKept === "boolean") view.promiseKept = card.promiseKept;
+    const say = verdictWords(card as unknown as VerdictCard);
+    if (say) view.say = say;
   }
   if (card.kind === "seller_offers") {
     view.promiseSignature = clip((card.router as { status?: unknown } | undefined)?.status, 20);
@@ -238,6 +243,20 @@ export async function withCheckedPayments(events: FlowEvent[], runTool: RunTool,
   return events.filter((e) => !(e.type === "signed" && e.step === "payment") || (confirmed && e === latest));
 }
 
+/** The verdict card of this commitment, from this answer's own steps or the conversation. */
+function latestVerdict(messages: readonly HskUIMessage[], steps: ReadonlyArray<{ toolResults: ReadonlyArray<{ toolName: string; output: unknown }> }>, commitmentId: string | null): VerdictCard | null {
+  const outputs: unknown[] = [];
+  for (const m of messages) if (m.role === "assistant") for (const p of m.parts) if (p.type === "tool-verdict") outputs.push((p as { output?: unknown }).output);
+  for (const s of steps) for (const r of s.toolResults) if (r.toolName === "verdict") outputs.push(r.output);
+  const found = outputs.findLast((o) => (o as { ok?: unknown; commitmentId?: unknown } | undefined)?.ok === true && commitmentId !== null && (o as { commitmentId?: unknown }).commitmentId === commitmentId);
+  return found ? (found as { card: VerdictCard }).card : null;
+}
+
+function sayNote(card: VerdictCard | null): string {
+  const say = card ? verdictWords(card) : null;
+  return say ? `\nWhen you speak of the verdict, the fee or the promise, use exactly these words and add no reason: "${say}"` : "";
+}
+
 /** user: text only. assistant: text, step boundaries and this chat's own tool parts. No other role. */
 export function allowedMessage(m: HskUIMessage): boolean {
   if (m.role === "user") return m.parts.every((p) => p.type === "text");
@@ -346,7 +365,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       return {
         activeTools: flow.next,
         toolChoice: automatic ? ("required" as const) : ("auto" as const),
-        instructions: `${SYSTEM}\n\nWhere the flow is now: ${stageNote(flow)}`,
+        instructions: `${SYSTEM}\n\nWhere the flow is now: ${stageNote(flow)}${sayNote(latestVerdict(messages, steps, flow.commitmentId))}`,
       };
     },
     onStepFinish: ({ usage }) => {

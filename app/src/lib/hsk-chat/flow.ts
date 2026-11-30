@@ -38,6 +38,8 @@ export type FlowState = {
   rejectedSig: Hex | null;
   /** The tools the model may call next. */
   next: ChatToolName[];
+  /** Paid, but no verdict can be made of it, and asking again gives the same: the way on is a new request. */
+  noVerdict: boolean;
   /** After a signed refund: the person has not said yet whether to swap on the best route found or try another seller. */
   choose: boolean;
 };
@@ -88,6 +90,7 @@ export function flowState(events: readonly FlowEvent[]): FlowState {
   let verdictSig: Hex | null = null;
   let rejectedSig: Hex | null = null;
   let restartable = false;
+  let noVerdict = false;
   // The current sale's verdict was a refund: after it is signed and settled, the person chooses the way on.
   let refunded = false;
   let choice: RefundChoice | null = null;
@@ -96,8 +99,7 @@ export function flowState(events: readonly FlowEvent[]): FlowState {
     if (e.type === "tool") {
       if (!e.ok) {
         if (e.error && RESTART_ERRORS.has(e.error)) restartable = true;
-        // Paid, opened, and no verdict can be made of it: asking again gives the same, so a new purchase is open.
-        if ((e.name === "verify_best_execution" || e.name === "verdict") && (e.error === "not_enough_candidates" || e.error === "no_best_route")) restartable = true;
+        if ((e.name === "verify_best_execution" || e.name === "verdict") && (e.error === "not_enough_candidates" || e.error === "no_best_route")) noVerdict = true;
         // The way chosen did not open: the person is asked again.
         if (e.name === "next_seller" || e.name === "swap_card") choice = null;
         // The verdict signature was refused: back to the verdict card, which can be signed again.
@@ -116,6 +118,7 @@ export function flowState(events: readonly FlowEvent[]): FlowState {
         verdictSig = null;
         rejectedSig = null;
         restartable = false;
+        noVerdict = false;
         stage = "committed";
         continue;
       }
@@ -146,12 +149,14 @@ export function flowState(events: readonly FlowEvent[]): FlowState {
   let next = [...NEXT[stage]];
   const choose = stage === "settled" && refunded && choice === null;
   if (stage === "settled" && refunded) next = choice === "swap" ? ["swap_card"] : choice === "next" ? ["next_seller"] : [];
+  if (noVerdict) next = ["seller_offers"];
   if (restartable && !next.includes("seller_offers")) next.push("seller_offers");
-  return { stage, commitmentId, verdictSig, rejectedSig, next, choose };
+  return { stage, commitmentId, verdictSig, rejectedSig, next, noVerdict, choose };
 }
 
 /** One line the model reads each step, so it knows what the person sees and what is allowed. */
 export function stageNote(s: FlowState): string {
+  if (s.noVerdict) return "There is no verdict for the sale that was paid, and checking it again gives the same. Say what the refusal's message says and that buying takes a new request. Call seller_offers only when the person asks to buy again.";
   switch (s.stage) {
     case "start":
       return "No offers yet. When the person asks to buy, call seller_offers.";
@@ -177,6 +182,6 @@ export function stageNote(s: FlowState): string {
         ? "The person chose to try another seller. Call next_seller."
         : "Settlement and the HashKey Chain record are on screen. Call swap_card for the swap card.";
     case "done":
-      return "The flow is complete. Sum up in two sentences. If the swap card says its check failed, say its button stays off. Start a new purchase only when the person asks for one.";
+      return "The flow is complete. Sum up in two sentences, the verdict in its own words if they are given. If the swap card says its check failed, say its button stays off. Start a new purchase only when the person asks for one.";
   }
 }
