@@ -18,6 +18,8 @@ const MAX_BODY_CHARS = 64 * 1024;
 // Measuring tools share one counter with the /hsk chat and its cards (lib/hsk/measuring-limit.ts).
 const takeOther = createRateLimit(120, 60_000);
 const takePerAddress = createChatGate();
+const takeRequest = createChatGate();
+const REQUESTS_PER_ADDRESS = { perAddressPerMinute: 120, globalPerMinute: 100_000 };
 const MEASURING_PER_ADDRESS = { perAddressPerMinute: 6, globalPerMinute: 1_000 };
 
 function refuse(status: number, error: string, message: string) {
@@ -27,6 +29,11 @@ function refuse(status: number, error: string, message: string) {
 export async function POST(request: Request, { params }: { params: Promise<{ tool: string }> }) {
   const { tool } = await params;
   if (!CHAT_TOOLS.has(tool) && !CARD_ACTIONS.has(tool)) return refuse(404, "unknown_tool", "There is no such tool.");
+  // Before the body is read: every request counts against this caller's request limit, and a declared size over the
+  // limit is refused unread.
+  if (!takeRequest(callerAddress(request.headers), REQUESTS_PER_ADDRESS)) return refuse(429, "rate_limited", "Too many calls right now. Try again in a minute.");
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_BODY_CHARS * 4) return refuse(413, "too_large", "The request body is too large.");
   const text = await request.text();
   if (text.length > MAX_BODY_CHARS) return refuse(413, "too_large", "The request body is too large.");
   let args: unknown = {};
