@@ -432,7 +432,8 @@ contract BestExecutionEscrowTest is EscrowTestBase {
     }
 
     function testFuzz_NoOneButTheBuyerSigns(uint256 key) public {
-        key = bound(key, 1, 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140);
+        // The secp256k1 group order minus one: the largest valid private key, a public curve constant.
+        key = bound(key, 1, 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140); // secret-scan: allow
         vm.assume(key != buyerKey);
         _payAndRegister(ORDER, buyer, FEE);
         BestExecutionEscrow.Verdict memory v = _verdict(ORDER, buyer, BestExecutionEscrow.VerdictKind.Buy, 10_000);
