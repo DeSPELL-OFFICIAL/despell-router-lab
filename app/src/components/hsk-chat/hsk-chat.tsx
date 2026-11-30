@@ -8,6 +8,7 @@ import { ChatLanding, PromptList, type LandingPrompt } from "@/components/landin
 import { useWalletPicker } from "@/components/wallet/providers";
 import { flowState } from "@/lib/hsk-chat/flow";
 import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "@/lib/hsk-chat/messages";
+import { refusalText } from "@/lib/hsk-chat/refusals";
 import { statesFromMessages, type HskState } from "@/lib/hsk-chat/state";
 import type { AnyCard, ComparisonCard, Hex, OffersCard, PaymentCard, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
 import { ComparisonView, explorerTx, OffersView, PaymentView, SettleView, SwapView, VerdictView, type CardContext, type ConfirmedLineData } from "./cards";
@@ -334,7 +335,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
               if (!out.ok) {
                 return (
                   <p key={part.toolCallId} className="hsk-tool-line hsk-error" data-error={out.error}>
-                    {out.message}
+                    {refusalText(name, out)}
                   </p>
                 );
               }
