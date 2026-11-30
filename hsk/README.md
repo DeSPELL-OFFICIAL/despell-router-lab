@@ -340,8 +340,9 @@ the buyer's routes at 150 s were not from the same vendors as at 20 s. In the se
 measured too, at once and again at 150 s: 0 of 15 sales differed.
 
 Either way, sealed quotes do not change the answer. So the quotes are taken with the offers and sealed, every check runs
-the same routes at the same block, and when the buyer pays or checks changes nothing. Every route sealed could be measured at block N before paying; one the node cannot measure afterwards is asked for once more,
-and then there is no comparison (`simulation_unavailable`) rather than a smaller one.
+the same routes at the same block, and when the buyer pays or checks changes nothing. Every route sealed could be measured
+at block N before paying; one the node cannot measure afterwards is asked for once more, and then there is no comparison
+(`simulation_unavailable`) rather than a smaller one.
 
 A quote and block N are still some seconds apart (vendors answer in a second or so, each from its own view of the chain,
 and N is the head minus two once all have answered), and the best of three is taken. The verdict therefore keeps an
