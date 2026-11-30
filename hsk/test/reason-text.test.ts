@@ -155,18 +155,19 @@ test("when all of the shortfall counts it is said once", async () => {
   assert.equal(card.reason, `${card.why.bestExecution} The 2 bps that count are within the 2 bps noise band, so nothing is taken off the fee.`);
 });
 
-test("a broken promise: what was promised, what the sold row gave and by how much less; the rank stays its own sentence", async () => {
+test("a broken promise: what was promised, what the sold row gave and by how much less; the rank is only said, not weighed", async () => {
   const twoPools = { ...OUTS, "LI.FI": 29_900n, KyberSwap: 29_900n, [POOLS[0]]: BEST, [POOLS[1]]: BEST };
   const short = (bps: bigint) => (out: bigint) => out - (out * bps) / 10_000n;
   const cases: Array<[Parameters<typeof paidSale>, number, number, number, string]> = [
-    // The buyer's own quote is 10 bps ahead, all of it allowed: not the best, and not why there is a refund.
-    [[ALDER, OUTS, short(10n)], 10, 10, 0, "The sold route was 10 bps short of the best found at block 100, inside what is allowed."],
-    [[ALDER, OUTS, short(25n)], 25, 25, 15, "The sold route was 25 bps short of the best found at block 100; 15 bps of that count after the allowance, more than the promised 10 bps."],
-    // A route of the seller's own is ahead: nothing is allowed.
-    [[CEDAR, twoPools, short(8n)], 8, 8, 8, "The sold route was 8 bps short of the best found at block 100, inside the promised 10 bps."],
-    [[CEDAR, twoPools, short(25n)], 25, 25, 25, "The sold route was 25 bps short of the best found at block 100, more than the promised 10 bps."],
-    // The buyer's quote is 25 bps ahead and the seller's own route 18: 18 count.
-    [[CEDAR, { ...twoPools, KyberSwap: 30_021n }, short(18n)], 18, 25, 18, "The sold route was 25 bps short of the best found at block 100; 18 bps of that count after the allowance, more than the promised 10 bps."],
+    // The buyer's own quote is ahead: all of it inside the allowance, the promised tolerance, and beyond both.
+    [[ALDER, OUTS, short(10n)], 10, 10, 0, "The sold route was 10 bps short of the best found at block 100."],
+    [[ALDER, OUTS, short(19n)], 19, 19, 9, "The sold route was 19 bps short of the best found at block 100."],
+    [[ALDER, OUTS, short(25n)], 25, 25, 15, "The sold route was 25 bps short of the best found at block 100."],
+    // A route of the seller's own is ahead, inside the promised tolerance and beyond it.
+    [[CEDAR, twoPools, short(8n)], 8, 8, 8, "The sold route was 8 bps short of the best found at block 100."],
+    [[CEDAR, twoPools, short(25n)], 25, 25, 25, "The sold route was 25 bps short of the best found at block 100."],
+    // The buyer's quote is 25 bps ahead and the seller's own route 18.
+    [[CEDAR, { ...twoPools, KyberSwap: 30_021n }, short(18n)], 18, 25, 18, "The sold route was 25 bps short of the best found at block 100."],
     // Less than promised, and still the most there is.
     [[CEDAR, { ...OUTS, "LI.FI": 29_900n, KyberSwap: 29_900n, [POOLS[0]]: BEST }, short(10n)], 10, 0, 0, "The sold route gave the best output found at block 100."],
   ];
@@ -175,6 +176,7 @@ test("a broken promise: what was promised, what the sold row gave and by how muc
     const { promise, sold } = card.comparison;
     assert.deepEqual([promise.shortBps, soldRow(card).diffBps, sold.judgedDiffBps], [0 - shortBps, 0 - diff, 0 - judged], rank);
     assert.equal(card.why.bestExecution, rank);
+    assert.doesNotMatch(`${card.why.bestExecution} ${card.reason}`, /inside|allow|of that count|more than the promised/u, "a refund is not said to be within anything");
     assert.deepEqual([card.verdict, card.promiseKept], ["refund", false]);
     assert.equal(card.why.promise, `The seller promised at least ${promise.promised.formatted} WETH at block 100; the sold route gave ${soldRow(card).out.formatted} WETH, ${shortBps} bps less: the promise was broken.`);
     assert.equal(card.reason, `${card.why.promise} Full refund.`);
@@ -190,7 +192,7 @@ test("a sold route that reverted, or gave nothing, is said to have done that", a
 
   const nothing = await verdictOf(ALDER, OUTS, () => 0n);
   assert.deepEqual([nothing.verdict, soldRow(nothing).diffBps, nothing.comparison.sold.judgedDiffBps], ["refund", -10_000, null]);
-  assert.equal(nothing.why.bestExecution, "The sold route was 10000 bps short of the best found at block 100, more than the promised 10 bps.");
+  assert.equal(nothing.why.bestExecution, "The sold route was 10000 bps short of the best found at block 100.");
   assert.match(nothing.why.promise, /the sold route gave 0 WETH, 10000 bps less: the promise was broken\.$/u);
 });
 
