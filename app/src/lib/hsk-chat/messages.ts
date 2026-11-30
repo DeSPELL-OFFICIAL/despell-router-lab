@@ -9,7 +9,8 @@ import { CHAT_TOOLS, type ChatToolName, type Hex } from "./types";
   model writes), and both sides read the flow from the same events.
 */
 
-const HEX_SIG = /^0x[0-9a-fA-F]{130}$/;
+/** 65 bytes from an account; contract wallets (ERC-1271) may return longer ones. The tools check either kind. */
+const HEX_SIG = /^0x(?:[0-9a-fA-F]{2}){65,4096}$/;
 
 export const hskMetadataSchema = z
   .object({

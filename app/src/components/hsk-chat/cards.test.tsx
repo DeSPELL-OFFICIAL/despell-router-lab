@@ -73,7 +73,7 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
   for (const scene of ["good", "partial", "bad"] as const) {
     it(`turns Sign verdict on only for the payer and a consistent verdict (${scene})`, async () => {
       const w = await walk(scene);
-      const base = { commitment: w.commitment, comparison: w.comparison };
+      const base = { commitment: w.commitment, comparison: w.comparison, payment: w.payment };
       const ok = wrap(<VerdictView card={w.verdict} ctx={ctx({ ...base, account: w.payer.address })} />);
       expect(checkState(ok)).toBe("ok");
       expect(button(ok, "sign")).not.toContain("disabled");
@@ -138,5 +138,17 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
       const forged = { ...w.commitment, promise, promiseHash: hashTypedData(toViemTypedData(promise)) };
       expect(checkCommitment(forged, now).ok).toBe(false);
     }
+  });
+
+  it("turns Sign verdict off when the verdict names another escrow order or escrow than the payment", async () => {
+    const w = await walk("good");
+    const base = { commitment: w.commitment, comparison: w.comparison, account: w.payer.address };
+    const other = (m: Record<string, unknown>): VerdictCard => ({ ...w.verdict, typedData: { ...w.verdict.typedData, message: { ...w.verdict.typedData.message, ...m } } });
+    for (const v of [other({ orderId: `0x${"cd".repeat(32)}` }), other({ escrow: w.payer.address })]) {
+      const html = wrap(<VerdictView card={{ ...v, digest: hashTypedData(toViemTypedData(v.typedData)) }} ctx={ctx({ ...base, payment: w.payment })} />);
+      expect(button(html, "sign")).toContain("disabled");
+    }
+    // Without the payment card the verdict cannot be tied to an order at all.
+    expect(button(wrap(<VerdictView card={w.verdict} ctx={ctx(base)} />), "sign")).toContain("disabled");
   });
 });

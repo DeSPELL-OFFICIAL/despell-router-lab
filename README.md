@@ -31,6 +31,14 @@ The shared card, live on two test networks: 10 USDC to ETH on Base Sepolia (Unis
 - A transaction the wallet sent but whose receipt could not be read keeps the card locked until its receipt is read again; a transaction replaced or cancelled in the wallet stops the card.
 - Test USDC: on Base Sepolia from Circle's faucet. On GIWA Sepolia the USDC is a mock token anyone can mint, and the card offers that mint from your wallet. The mint is outside the signing card: it sends `mint(your address, 10 USDC)` to the mock token with value 0 and costs gas only.
 
+## The HSK chat (`/hsk`)
+
+A chat with a buying agent for the best-execution route market (`hsk/`). The model only talks and picks the next step: the server opens one tool at a time, every number on a card comes from the tools, and the two signatures (the HSP payment and the verdict) go from the wallet to the card and from the card to the server, never through the model.
+
+- Same model settings as the DeSpell app (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`). Without them the chat says "LLM not configured" and stays closed.
+- Public demo limits: requests per minute per address and per server, message and conversation size, and a daily model budget (`HSK_CHAT_*` in `.env.example`, small by default).
+- Limit: these counters live in each server process. On Vercel every instance has its own, so the real ceiling is a small multiple of the settings; the spending limit that holds across instances is the one set on the model provider's key.
+
 ## Run it
 
 Node 24 and pnpm 10.

@@ -131,9 +131,15 @@ export function expectedShare(kind: VerdictKind, diff: number | null): number {
 
 const KIND_CODE: Record<VerdictKind, number> = { buy: 0, partial: 1, refund: 2 };
 
-export function checkVerdict(card: VerdictCard, commitment: CommitmentCard | undefined, comparison: ComparisonCard | undefined): Check {
+export function checkVerdict(card: VerdictCard, commitment: CommitmentCard | undefined, comparison: ComparisonCard | undefined, payment: PaymentCard | undefined): Check {
   const p: string[] = [];
   if (!commitment) return done(["No promise for this verdict."]);
+  if (!payment) return done(["No payment for this verdict."]);
+  // The verdict settles the escrow order this payment opened, on the escrow it paid into.
+  const vm = card.typedData.message;
+  if (String(vm.orderId).toLowerCase() !== payment.orderId.toLowerCase()) p.push("The verdict names another escrow order.");
+  if (!sameAddress(vm.escrow, payment.payTo)) p.push("The verdict names another escrow.");
+  if (String(vm.settlementChainId) !== String(payment.settlement.chainId)) p.push("The verdict names another settlement network.");
   const cmp = comparison ?? card.comparison;
   const cmpCheck = checkComparison(cmp, commitment);
   p.push(...cmpCheck.problems);

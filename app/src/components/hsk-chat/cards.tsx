@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { recoverTypedDataAddress } from "viem";
+import { formatUnits, recoverTypedDataAddress, size } from "viem";
 import { useConnection, usePublicClient, useSendTransaction, useSignTypedData, useSwitchChain } from "wagmi";
 import { SignCard } from "@/components/sign-card/sign-card";
 import {
@@ -31,6 +31,8 @@ export type CardContext = {
   commitment?: CommitmentCard;
   comparison?: ComparisonCard;
   verdict?: VerdictCard;
+  /** The payment card of this commitment: the verdict must name its escrow order. */
+  payment?: PaymentCard;
   /** Already reported to the chat (payment paid, verdict signed). */
   reported: boolean;
   /** The chat is answering: hold buttons that would report. */
@@ -226,7 +228,8 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
       )}
       {phase.kind === "confirm" && (
         <p className="ds-footline">
-          Check once more: {Number(phase.confirmed.amountRaw) / 1e6} USDC from {short(phase.confirmed.payer)} to {short(phase.confirmed.payTo)}.
+          Check once more: {formatUnits(BigInt(phase.confirmed.amountRaw), card.settlement.decimals)} {phase.prep.amount.token} from {short(phase.confirmed.payer)} to{" "}
+          {short(phase.confirmed.payTo)}.
         </p>
       )}
       {phase.kind === "error" && (
@@ -291,7 +294,7 @@ export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardC
 export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext }) {
   const sign = useSignTypedData();
   const [state, setState] = useState<{ kind: "idle" | "signing" | "signed" | "error"; message?: string; signature?: Hex }>(ctx.reported ? { kind: "signed" } : { kind: "idle" });
-  const check = checkVerdict(card, ctx.commitment, ctx.comparison);
+  const check = checkVerdict(card, ctx.commitment, ctx.comparison, ctx.payment);
   const wrongWallet = Boolean(ctx.account) && ctx.account!.toLowerCase() !== card.signer.toLowerCase();
   const signed = state.kind === "signed" || ctx.reported;
 
@@ -301,9 +304,12 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
     try {
       const doc = toViemTypedData(card.typedData);
       const signature = await sign.mutateAsync({ account: ctx.account, ...doc });
-      // The card checks its own signature before reporting it; the server checks it again.
-      const by = await recoverTypedDataAddress({ ...doc, signature });
-      if (by.toLowerCase() !== card.signer.toLowerCase()) throw new Error("The signature is not from the payer.");
+      // An account's 65-byte signature is checked here before it is reported; a contract wallet's (ERC-1271) longer one
+      // can only be checked on chain, which the tools do. The server checks either kind again.
+      if (size(signature) === 65) {
+        const by = await recoverTypedDataAddress({ ...doc, signature });
+        if (by.toLowerCase() !== card.signer.toLowerCase()) throw new Error("The signature is not from the payer.");
+      }
       setState({ kind: "signed", signature });
       ctx.report({ signature });
     } catch (e) {

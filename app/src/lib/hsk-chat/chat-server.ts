@@ -13,7 +13,7 @@ import { z } from "zod";
 import { flowState, stageNote, type FlowEvent, type FlowState } from "./flow";
 import { commitmentOf, eventsFromMessages, hskMetadataSchema, toolEvent, type HskUIMessage } from "./messages";
 import type { ChatLimits } from "./guard";
-import { SCENES, type ChatToolName, type Hex, type RunTool, type Scene, type ToolAnswer } from "./types";
+import { CHAT_TOOLS, SCENES, type ChatToolName, type Hex, type RunTool, type Scene, type ToolAnswer } from "./types";
 
 /*
   POST /api/hsk/chat, without the Next.js wrapper so tests can run it.
@@ -190,6 +190,15 @@ export async function withCheckedPayments(events: FlowEvent[], runTool: RunTool)
   return events.filter((e) => !(e.type === "signed" && e.step === "payment") || (confirmed && e === latest));
 }
 
+/** user: text only. assistant: text, step boundaries and this chat's own tool parts. No other role. */
+export function allowedMessage(m: HskUIMessage): boolean {
+  if (m.role === "user") return m.parts.every((p) => p.type === "text");
+  if (m.role === "assistant") {
+    return m.parts.every((p) => p.type === "text" || p.type === "step-start" || (p.type.startsWith("tool-") && (CHAT_TOOLS as readonly string[]).includes(p.type.slice(5))));
+  }
+  return false;
+}
+
 export async function handleChat(body: unknown, deps: ChatDeps): Promise<Response> {
   const parsed = bodySchema.safeParse(body);
   if (!parsed.success) return jsonError(400, "bad_request", "The chat request is malformed.");
@@ -204,11 +213,14 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   const validated = await safeValidateUIMessages<HskUIMessage>({ messages: parsed.data.messages, metadataSchema: hskMetadataSchema, tools: tools as never });
   if (!validated.success) return jsonError(400, "bad_messages", "The chat messages are malformed.");
   const messages = validated.data;
+  // The page only ever sends typed text and what this server streamed back. Anything else (a file part the SDK would
+  // download for the model, a system message, sources, data parts) is refused before any budget is reserved.
+  if (!messages.every(allowedMessage)) return jsonError(400, "bad_messages", "The chat messages are malformed.");
 
   // Every message counts, not only the last: the page sends the whole conversation back each time.
   let total = 0;
   for (const m of messages) {
-    const chars = m.parts.reduce((n, p) => n + (p.type === "text" || p.type === "reasoning" ? p.text.length : 0), 0);
+    const chars = m.parts.reduce((n, p) => n + (p.type === "text" ? p.text.length : 0), 0);
     if (m.role === "user" && chars > deps.limits.maxInputChars) return jsonError(413, "message_too_long", `Keep a message under ${deps.limits.maxInputChars} characters.`);
     total += chars;
   }
@@ -282,6 +294,9 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       stream: result.stream,
       tools,
       originalMessages: messages,
+      // The page keeps only text and tool parts; reasoning would come back and be refused.
+      sendReasoning: false,
+      sendSources: false,
       onError: () => "The model did not answer. Try again in a moment.",
     }),
   });

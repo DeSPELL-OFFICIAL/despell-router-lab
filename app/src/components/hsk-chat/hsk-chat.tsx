@@ -7,7 +7,7 @@ import { useConnection } from "wagmi";
 import { useWalletPicker } from "@/components/wallet/providers";
 import { flowState, type Stage } from "@/lib/hsk-chat/flow";
 import { eventsFromMessages, type HskUIMessage } from "@/lib/hsk-chat/messages";
-import type { AnyCard, CommitmentCard, ComparisonCard, Hex, Scene, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
+import type { AnyCard, CommitmentCard, ComparisonCard, Hex, PaymentCard, Scene, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
 import { CommitmentView, ComparisonView, PaymentView, SettleView, SwapView, VerdictView, type CardContext } from "./cards";
 
 /*
@@ -43,6 +43,7 @@ function cardsByCommitment(messages: readonly HskUIMessage[]) {
   const commitments = new Map<string, CommitmentCard>();
   const comparisons = new Map<string, ComparisonCard>();
   const verdicts = new Map<string, VerdictCard>();
+  const payments = new Map<string, PaymentCard>();
   for (const m of messages) {
     if (m.role !== "assistant") continue;
     for (const p of m.parts) {
@@ -54,9 +55,11 @@ function cardsByCommitment(messages: readonly HskUIMessage[]) {
       if (card.kind === "seller_commitment") commitments.set(id, { ...card, commitmentId: id });
       if (card.kind === "same_block_comparison") comparisons.set(id, card);
       if (card.kind === "verdict") verdicts.set(id, card);
+      // The first answer opened the payment; a later hsp_pay for the same promise names the same order.
+      if (card.kind === "hsp_payment" && !payments.has(id)) payments.set(id, card);
     }
   }
-  return { commitments, comparisons, verdicts };
+  return { commitments, comparisons, verdicts, payments };
 }
 
 const TOOL_RUNNING: Record<string, string> = {
@@ -144,6 +147,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     commitment: commitmentId ? known.commitments.get(commitmentId) : undefined,
     comparison: commitmentId ? known.comparisons.get(commitmentId) : undefined,
     verdict: commitmentId ? known.verdicts.get(commitmentId) : undefined,
+    payment: commitmentId ? known.payments.get(commitmentId) : undefined,
     reported: Boolean(step && commitmentId && reported.has(`${step}:${commitmentId}`)),
     chatBusy: busy,
     openWallet: () => setOpen(true),
