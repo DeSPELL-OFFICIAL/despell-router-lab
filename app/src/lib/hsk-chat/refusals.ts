@@ -16,7 +16,10 @@ export function refusalText(tool: string, answer: ToolAnswer): string {
     if (tool === "next_seller") return "There are not enough quotes right now to check another seller's offer honestly, so there is no offer. Nothing more was paid.";
   }
   if (answer.error === "simulation_unavailable" && (tool === "verify_best_execution" || tool === "verdict")) {
-    return "The routes could not be simulated just now, so nothing is decided. Ask to check again: the same routes are measured at the same block.";
+    return (
+      "The routes could not be simulated just now, so nothing is decided. Ask to check again: the same routes are measured at the same block, and the answer does not change. " +
+      "If they cannot be measured before the promise expires, there is no verdict: a fee in the escrow waits for its one-day window, after which anyone can have it returned to you. A simulated fee never moved."
+    );
   }
   return answer.message;
 }
