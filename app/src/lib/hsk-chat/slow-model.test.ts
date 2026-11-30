@@ -207,6 +207,29 @@ describe("a slow or busy model", { timeout: 30_000 }, () => {
     expect((await handleChat({ messages: [user("hi")] }, { model: m.model, runTool: run, limits: chatLimits({}), reserve: () => null })).status).toBe(503);
   });
 
+  it("goes on with nothing after the person stopped the answer or left the page", async () => {
+    const { calls, run } = tools();
+    const { messages } = await paid(run);
+    calls.length = 0;
+    const left = new AbortController();
+    const res = handleChat({ messages, account: ACCOUNT }, { model: model("hang").model, runTool: run, limits: chatLimits({}), modelWaitMs: 5_000, modelTotalMs: 5_000, abortSignal: left.signal });
+    setTimeout(() => left.abort(), 30);
+    await (await res).text();
+    expect(calls).toEqual([]);
+    // Between two tools of the server's own, too.
+    const s = await signed(tools().run);
+    const stop = new AbortController();
+    const seen: string[] = [];
+    const stopping: RunTool = async (name, args) => {
+      seen.push(name);
+      const a = await runStubTool(name, args, undefined, { outcome: "good" });
+      if (name === "settle_and_record") stop.abort();
+      return a;
+    };
+    await (await handleChat({ messages: s.messages, account: ACCOUNT }, { model: ok(), runTool: stopping, limits: chatLimits({}), abortSignal: stop.signal })).text();
+    expect(seen.filter((x) => x === "settle_and_record" || x === "swap_card")).toEqual(["settle_and_record"]);
+  });
+
   it("settles what a model used exactly once, however it ended", async () => {
     for (const b of ["ok", ...SLOW] as Behaviour[]) {
       const { run } = tools();
