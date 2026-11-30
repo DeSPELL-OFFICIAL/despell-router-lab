@@ -242,6 +242,20 @@ function refusedBeforeExecution(error: unknown): boolean {
 /** Stages from the start of a submit on: no new prepare, finalize or submit; only queries. */
 const SUBMIT_STAGES: ReadonlySet<FlowStage> = new Set<FlowStage>(["submitting", "submitted", "submit-uncertain"]);
 
+/**
+  Is a submitted payment still worth asking HSP about? Until a stop state, yes. At payment-safe or payment-finalized,
+  until the register can be pinned: HSP may report the stop state before it fills `tx_signature` and
+  `to_pay_address`, or before attribution turns true, and nothing else would ever look again. payment-failed, or a
+  register already pinned (or refused), ends the asking.
+*/
+export function wantsQuery(flow: FlowRecord): boolean {
+  if (!SUBMIT_STAGES.has(flow.stage)) return false;
+  const payment = flow.payment;
+  if (!payment || !isStopPhase(payment.phase)) return true;
+  if (payment.phase === "failed" || flow.register !== null) return false;
+  return !payment.txHash || !payment.payTo || payment.attributionVerified !== true;
+}
+
 export function createRelayService(deps: RelayServiceDeps) {
   const clock = deps.clock ?? Date.now;
   const log = deps.log ?? (() => {});
@@ -349,7 +363,7 @@ export function createRelayService(deps: RelayServiceDeps) {
         : null,
       pending_confirmation: pending,
       pending_label: pending ? PENDING_LABEL : null,
-      polling_stopped: SUBMIT_STAGES.has(flow.stage) && !(flow.payment && isStopPhase(flow.payment.phase)) && autoQueryIntervalMs(flow.submittedAt, now) === null,
+      polling_stopped: wantsQuery(flow) && autoQueryIntervalMs(flow.submittedAt, now) === null,
       register: flow.register
         ? {
             state: flow.register.state,
@@ -422,17 +436,11 @@ export function createRelayService(deps: RelayServiceDeps) {
       : { payment_request_id: flow.paymentRequestId, expected_merchant_name: flow.merchantName };
   }
 
-  /**
-    One `query_payment` (inside the flow lock). Not called before a submit, in a stop state, or within 15 seconds of
-    the last query. A manual refresh looks again at a payment-safe or payment-finalized payment whose attribution is
-    not true yet; the register still waits for attribution true.
-  */
-  async function queryOnce(flowId: string, { manual = false } = {}): Promise<ServiceResult> {
+  /** One `query_payment` (inside the flow lock), when the payment still needs one and not within 15 seconds of the last. */
+  async function queryOnce(flowId: string): Promise<ServiceResult> {
     const flow = deps.store.get(flowId);
     if (!flow) return fail(404, "flow_not_found", "no such flow on this relay");
-    const stopped = flow.payment !== null && isStopPhase(flow.payment.phase);
-    const recheck = manual && flow.payment !== null && (flow.payment.phase === "safe" || flow.payment.phase === "finalized") && flow.payment.attributionVerified !== true;
-    if (!SUBMIT_STAGES.has(flow.stage) || (stopped && !recheck)) return ok(200, { flow: summary(flow) });
+    if (!wantsQuery(flow)) return ok(200, { flow: summary(flow) });
     if (flow.payment && clock() - flow.payment.lastQueryAt < QUERY_INTERVAL_MS) return ok(200, { flow: summary(flow) });
     return queryAndStore(flow);
   }
@@ -483,8 +491,8 @@ export function createRelayService(deps: RelayServiceDeps) {
     query. An HTTP caller (`background`) is answered without waiting for the register, which may wait minutes for its
     receipt: the app asks again every few seconds and would time out first.
   */
-  async function refresh(flowId: string, { manual = false, background = false } = {}): Promise<ServiceResult> {
-    const result = await withFlowLock(flowId, () => queryOnce(flowId, { manual }));
+  async function refresh(flowId: string, { background = false } = {}): Promise<ServiceResult> {
+    const result = await withFlowLock(flowId, () => queryOnce(flowId));
     if (result.status !== 200) return result;
     const latest = deps.store.get(flowId);
     if (!latest) return result;
@@ -809,7 +817,7 @@ export function createRelayService(deps: RelayServiceDeps) {
     async getFlow(flowId: string, { refresh: doRefresh = false } = {}): Promise<ServiceResult> {
       const flow = deps.store.get(flowId);
       if (!flow) return fail(404, "flow_not_found", "no such flow on this relay");
-      if (doRefresh) return refresh(flowId, { manual: true, background: true });
+      if (doRefresh) return refresh(flowId, { background: true });
       return ok(200, { flow: summary(flow) });
     },
 
@@ -840,8 +848,7 @@ export function createRelayService(deps: RelayServiceDeps) {
         const due = deps.store
           .list()
           .filter((flow) => {
-            if (!SUBMIT_STAGES.has(flow.stage)) return false;
-            if (flow.payment && isStopPhase(flow.payment.phase)) return false;
+            if (!wantsQuery(flow)) return false;
             const interval = autoQueryIntervalMs(flow.submittedAt, now);
             if (interval === null) return false;
             return !flow.payment || now - flow.payment.lastQueryAt >= interval;

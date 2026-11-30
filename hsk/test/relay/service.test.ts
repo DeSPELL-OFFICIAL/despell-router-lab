@@ -187,16 +187,15 @@ test("register: only with attribution true; a refresh looks again; a payment ref
     assert.equal((await call(h.url, "POST", `/v1/orders/${flowId}/submit`, { confirmed })).status, 202);
     await poll(h);
     let flow = h.store.get(flowId)!;
-    assert.equal(flow.payment?.status, "payment-safe");
+    assert.ok(["payment-safe", "payment-finalized"].includes(flow.payment?.status ?? ""), "a stop state");
     assert.equal(flow.payment?.attributionVerified, false);
     assert.equal(flow.register, null);
     assert.equal(h.chain.sent.length, 0);
     assert.equal((await call(h.url, "POST", `/v1/orders/${flowId}/register`)).body.error, "payment_not_safe");
 
-    // Attribution comes through: the stop state stays, a manual refresh queries again and registers.
+    // Attribution comes through: the app's refresh (or the timer) queries again and registers.
     h.fake.setAttribution(true);
-    await poll(h, 2);
-    assert.equal(h.chain.sent.length, 0, "the timer does not query a stopped payment");
+    h.advance(16_000);
     const refreshed = await call(h.url, "GET", `/v1/orders/${flowId}?refresh=1`);
     assert.equal(refreshed.body.flow.payment.attribution_verified, true);
     await h.service.pollDue(); // waits for the register the refresh started
