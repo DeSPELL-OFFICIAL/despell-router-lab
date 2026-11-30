@@ -38,6 +38,8 @@ export type ProofRow = {
 
 export type ProofFile = {
   record: { chainId: number; address: Address };
+  /** Our demo wallet: an approval or swap line from any other does not match. */
+  wallet: Address;
   settlement: { chainId: number; address: Address; token: { address: Address; symbol: string; decimals: number } } | null;
   rows: ProofRow[];
 };
@@ -51,7 +53,7 @@ function address(value: unknown, what: string): Address {
 
 /** Checks every field, so a bad line fails the build instead of showing a wrong page. */
 export function parseProof(raw: unknown): ProofFile {
-  const p = raw as { schema?: unknown; record?: Record<string, unknown>; settlement?: Record<string, unknown> | null; rows?: unknown } | null;
+  const p = raw as { schema?: unknown; record?: Record<string, unknown>; wallet?: unknown; settlement?: Record<string, unknown> | null; rows?: unknown } | null;
   if (!p || p.schema !== SCHEMA) throw new Error(`hsk proof: expected schema ${SCHEMA}`);
   if (!p.record || p.record.chainId !== HSK_CHAIN_ID) throw new Error("hsk proof: bad record contract");
   const record = { chainId: HSK_CHAIN_ID, address: address(p.record.address, "record contract") };
@@ -81,7 +83,7 @@ export function parseProof(raw: unknown): ProofFile {
     if (row.kind === "settle" && !VERDICTS.includes(row.verdict as VerdictName)) throw new Error(`hsk proof: settle without a verdict: ${at}`);
     if (row.kind === "hsp_payment" && !row.flowId) throw new Error(`hsk proof: payment without a flow id: ${at}`);
   }
-  return { record, settlement, rows: p.rows as ProofRow[] };
+  return { record, wallet: address(p.wallet, "wallet"), settlement, rows: p.rows as ProofRow[] };
 }
 
 const SETTLEMENT_KINDS: ReadonlySet<RowKind> = new Set(["escrow", "hsp_payment", "register", "settle"]);
@@ -113,6 +115,8 @@ const SETTLE_LABEL: Record<VerdictName, string> = {
 };
 
 export function rowLabel(row: ProofRow): string {
+  // The chain shows tokens reaching the escrow, from anyone. That HSP sent them is our statement, made on the line.
+  if (row.kind === "hsp_payment") return "Escrow deposit";
   return row.kind === "settle" && row.verdict ? SETTLE_LABEL[row.verdict] : LABEL[row.kind];
 }
 
@@ -181,7 +185,7 @@ export type Receipt = {
   logs: { address: Address; topics: Hex[]; data: Hex }[];
 };
 
-export type Judged = { state: "success"; what: string } | { state: "failed" | "mismatch"; what: string };
+export type Judged = { state: "success"; what: string } | { state: "failed" | "mismatch" | "not_read"; what: string };
 
 export const EVENTS = parseAbi([
   "event Transfer(address indexed from, address indexed to, uint256 value)",
@@ -249,14 +253,16 @@ export function judge(file: ProofFile, row: ProofRow, receipt: Receipt): Judged 
   const no = (what: string): Judged => ({ state: "mismatch", what });
   const yes = (what: string): Judged => ({ state: "success", what });
   if (receipt.transactionHash.toLowerCase() !== row.tx) return no("The node answered with another transaction.");
-  if (receipt.status !== "0x1") return { state: "failed", what: "The transaction reverted." };
+  if (receipt.status === "0x0") return { state: "failed", what: "The transaction reverted." };
+  if (receipt.status !== "0x1") return { state: "not_read", what: "The receipt does not say whether it succeeded." };
+  if ((row.kind === "approve" || row.kind === "swap") && !isAddressEqual(receipt.from, file.wallet)) return no("It was not sent from our demo wallet.");
 
   switch (row.kind) {
     case "deploy":
     case "escrow": {
       const want = row.kind === "deploy" ? file.record.address : file.settlement?.address;
       if (!want || !receipt.contractAddress || !isAddressEqual(receipt.contractAddress, want)) return no("It did not create the contract named on this page.");
-      return yes(`BestExecutionEscrow at ${shortHash(want)}`);
+      return yes(`Created ${shortHash(want)}`);
     }
     case "approve": {
       if (!receipt.to || !isAddressEqual(receipt.to, BASE_USDC.address)) return no("It is not a call to Base USDC.");
@@ -282,8 +288,8 @@ export function judge(file: ProofFile, row: ProofRow, receipt: Receipt): Judged 
       if (t.chainId !== BigInt(BASE_CHAIN_ID)) return no("Its comparison was not made on Base.");
       // The settlement reference is the sender's word: the buyer's signature does not cover it (the contract says so).
       const ref = /^0x0{64}$/u.test(r.settlementTx) ? "no settlement transaction" : `names settlement ${shortHash(r.settlementTx)}`;
-      const paid = `${ref}, network “${r.settlementNetwork}”`;
-      return yes(`${cap(verdict)} · seller keeps ${percent(r.sellerShareBps)} · ${t.diffBps} bps against the best route at Base block ${t.blockNumber} · ${paid}`);
+      const paid = `${ref}, network “${cut(r.settlementNetwork, 60)}”`;
+      return yes(`${cap(verdict)} · seller keeps ${percent(r.sellerShareBps)} · ${t.diffBps} bps against the best route at Base block ${t.blockNumber}, as recorded by the buyer · ${paid}`);
     }
     case "hsp_payment": {
       const s = file.settlement;
@@ -306,6 +312,10 @@ export function judge(file: ProofFile, row: ProofRow, receipt: Receipt): Judged 
       return yes(`Seller ${units(e.sellerAmount, s.token.decimals)}, buyer ${units(e.buyerAmount, s.token.decimals)} ${s.token.symbol}`);
     }
   }
+}
+
+function cut(s: string, max: number): string {
+  return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
 function cap(s: string): string {

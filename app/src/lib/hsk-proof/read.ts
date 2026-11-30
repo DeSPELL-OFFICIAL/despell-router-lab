@@ -15,7 +15,8 @@ export type RowReport = { state: RowState; what: string | null; block: number | 
 export type ContractReport = {
   /** Null: not read. */
   hasCode: boolean | null;
-  sourceVerified: boolean | null;
+  /** Blockscout's answer; the name only when the source is verified. Null: not read. */
+  source: { verified: boolean; name: string | null } | null;
   /** Recorded events from any buyer (`more`: the explorer has further pages). Null: not read. */
   records: { count: number; more: boolean } | null;
 };
@@ -93,6 +94,7 @@ export async function readProof(deps: { env?: Env; fetch?: Fetch; now?: () => Da
         return { ...NOT_READ, state: tx ? "pending" : "not_found" };
       }
       const judged = judge(file, row, receipt);
+      if (judged.state === "not_read") return { ...NOT_READ, what: judged.what };
       const block = await call<{ timestamp?: string } | null>(row.chainId, "eth_getBlockByNumber", [receipt.blockNumber, false]).catch(() => null);
       const at = block?.timestamp ? new Date(Number(block.timestamp) * 1000).toISOString() : null;
       return { state: judged.state, what: judged.what, block: Number(receipt.blockNumber), at, from: getAddress(receipt.from) };
@@ -103,15 +105,15 @@ export async function readProof(deps: { env?: Env; fetch?: Fetch; now?: () => Da
 
   async function readContract(): Promise<ContractReport> {
     const { address } = file.record;
-    const [hasCode, sourceVerified, records] = await Promise.all([
+    const [hasCode, source, records] = await Promise.all([
       onChain(HSK_CHAIN_ID)
         .then((ok) => (ok ? call<string>(HSK_CHAIN_ID, "eth_getCode", [address, "latest"]) : null))
         .then((code) => (typeof code === "string" ? code.length > 2 : null))
         .catch(() => null),
-      readVerified(address, fetchImpl, deadline),
+      readSource(address, fetchImpl, deadline),
       readRecords(address, fetchImpl, deadline),
     ]);
-    return { hasCode, sourceVerified, records };
+    return { hasCode, source, records };
   }
 
   const [reports, contract] = await Promise.all([Promise.all(file.rows.map(readRow)), readContract()]);
@@ -133,9 +135,10 @@ async function blockscout(path: string, fetchImpl: Fetch, signal: AbortSignal): 
 const same = (value: unknown, address: Address) => typeof value === "string" && value.toLowerCase() === address.toLowerCase();
 
 /** Blockscout's own answer on whether the contract's source is verified. Null when it did not answer. */
-async function readVerified(address: Address, fetchImpl: Fetch, signal: AbortSignal): Promise<boolean | null> {
+async function readSource(address: Address, fetchImpl: Fetch, signal: AbortSignal): Promise<ContractReport["source"]> {
   const body = await blockscout(address, fetchImpl, signal);
-  return body && same(body.hash, address) && typeof body.is_verified === "boolean" ? body.is_verified : null;
+  if (!body || !same(body.hash, address) || typeof body.is_verified !== "boolean") return null;
+  return { verified: body.is_verified, name: body.is_verified && typeof body.name === "string" ? body.name : null };
 }
 
 /** Recorded events as Blockscout indexed them: the public 177 RPC only serves a few thousand blocks of logs at a time. */
