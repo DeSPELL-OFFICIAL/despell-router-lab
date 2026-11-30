@@ -97,8 +97,10 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
   const reported = useMemo(() => {
     const set = new Set<string>();
     for (const m of messages) if (m.role === "user" && m.metadata?.hsk) set.add(`${m.metadata.hsk.step}:${m.metadata.hsk.commitmentId}`);
+    // A verdict signature the tools refused is not reported any more: the card can be signed again.
+    if (flow.stage === "awaiting_verdict_signature" && flow.rejectedSig && flow.commitmentId) set.delete(`verdict:${flow.commitmentId}`);
     return set;
-  }, [messages]);
+  }, [messages, flow]);
 
   // Card reports wait until the chat is idle, and only the current commitment's reports are sent:
   // a card from a conversation that was reset, or an old promise, cannot start a model turn.
@@ -150,6 +152,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     verdict: commitmentId ? known.verdicts.get(commitmentId) : undefined,
     payment: commitmentId ? known.payments.get(commitmentId) : undefined,
     reported: Boolean(step && commitmentId && reported.has(`${step}:${commitmentId}`)),
+    rejectedSig: commitmentId && commitmentId === flow.commitmentId ? flow.rejectedSig : null,
     chatBusy: busy,
     openWallet: () => setOpen(true),
     report: (proof) => {

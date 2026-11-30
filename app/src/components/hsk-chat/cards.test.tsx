@@ -163,4 +163,13 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     const html = wrap(<SwapView card={live} ctx={ctx({ commitment: w.commitment, account: stranger })} />);
     expect(button(html, "sign")).toContain("disabled");
   });
+
+  it("offers to sign the verdict again after the tools refused the signature", async () => {
+    const w = await walk("good");
+    const base = { commitment: w.commitment, comparison: w.comparison, payment: w.payment, account: w.payer.address };
+    const html = wrap(<VerdictView card={w.verdict} ctx={ctx({ ...base, reported: false, rejectedSig: `0x${"11".repeat(65)}` })} />);
+    expect(html).toContain("That signature was not accepted");
+    expect(button(html, "sign")).not.toContain("disabled");
+    expect(wrap(<VerdictView card={w.verdict} ctx={ctx({ ...base, reported: true })} />)).toContain("You signed this verdict");
+  });
 });

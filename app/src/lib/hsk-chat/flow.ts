@@ -31,6 +31,8 @@ export type FlowState = {
   commitmentId: string | null;
   /** The person's verdict signature for this commitment, from the verdict card. Never from the model. */
   verdictSig: Hex | null;
+  /** The last verdict signature the tools refused (bad_signature): the card offers to sign again. */
+  rejectedSig: Hex | null;
   /** The tools the model may call next. */
   next: ChatToolName[];
 };
@@ -54,18 +56,26 @@ export function flowState(events: readonly FlowEvent[]): FlowState {
   let stage: Stage = "start";
   let commitmentId: string | null = null;
   let verdictSig: Hex | null = null;
+  let rejectedSig: Hex | null = null;
   let restartable = false;
 
   for (const e of events) {
     if (e.type === "tool") {
       if (!e.ok) {
         if (e.error && RESTART_ERRORS.has(e.error)) restartable = true;
+        // The verdict signature was refused: back to the verdict card, which can be signed again.
+        if (e.name === "settle_and_record" && e.error === "bad_signature" && stage === "verdict_signed" && (!e.commitmentId || e.commitmentId === commitmentId)) {
+          stage = "awaiting_verdict_signature";
+          rejectedSig = verdictSig;
+          verdictSig = null;
+        }
         continue;
       }
       if (e.name === "seller_commitment") {
         if (!e.commitmentId) continue;
         commitmentId = e.commitmentId;
         verdictSig = null;
+        rejectedSig = null;
         restartable = false;
         stage = "committed";
         continue;
@@ -89,7 +99,7 @@ export function flowState(events: readonly FlowEvent[]): FlowState {
 
   const next = [...NEXT[stage]];
   if (restartable && !next.includes("seller_commitment")) next.push("seller_commitment");
-  return { stage, commitmentId, verdictSig, next };
+  return { stage, commitmentId, verdictSig, rejectedSig, next };
 }
 
 /** One line the model reads each step, so it knows what the person sees and what is allowed. */
@@ -106,7 +116,9 @@ export function stageNote(s: FlowState): string {
     case "compared":
       return "The same-block comparison is on screen. Call verdict.";
     case "awaiting_verdict_signature":
-      return "The verdict card is open. Do not call any tool. Ask the person to sign the verdict on the card.";
+      return s.rejectedSig
+        ? "The verdict signature was not accepted (not from the payer's wallet). Do not call any tool. Ask the person to sign the verdict again on the card, from the wallet that paid."
+        : "The verdict card is open. Do not call any tool. Ask the person to sign the verdict on the card.";
     case "verdict_signed":
       return "The person signed the verdict. Call settle_and_record.";
     case "settled":

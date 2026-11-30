@@ -33,8 +33,10 @@ export type CardContext = {
   verdict?: VerdictCard;
   /** The payment card of this commitment: the verdict must name its escrow order. */
   payment?: PaymentCard;
-  /** Already reported to the chat (payment paid, verdict signed). */
+  /** Already reported to the chat (payment paid, verdict signed) and not refused since. */
   reported: boolean;
+  /** The verdict signature the tools refused (bad_signature), if any: the verdict card offers to sign again. */
+  rejectedSig?: Hex | null;
   /** The chat is answering: hold buttons that would report. */
   chatBusy: boolean;
   openWallet: () => void;
@@ -296,7 +298,9 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
   const [state, setState] = useState<{ kind: "idle" | "signing" | "signed" | "error"; message?: string; signature?: Hex }>(ctx.reported ? { kind: "signed" } : { kind: "idle" });
   const check = checkVerdict(card, ctx.commitment, ctx.comparison, ctx.payment);
   const wrongWallet = Boolean(ctx.account) && ctx.account!.toLowerCase() !== card.signer.toLowerCase();
-  const signed = state.kind === "signed" || ctx.reported;
+  // A signature the tools refused does not count: the card offers to sign again.
+  const signed = ctx.reported || (state.kind === "signed" && Boolean(state.signature) && state.signature !== ctx.rejectedSig);
+  const rejected = Boolean(ctx.rejectedSig) && !signed;
 
   const onSign = async () => {
     if (!ctx.account || wrongWallet || !check.ok) return;
@@ -359,6 +363,11 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
             </button>
           )}
         </div>
+      )}
+      {rejected && state.kind !== "signing" && (
+        <p className="ds-footline hsk-error" role="alert">
+          That signature was not accepted. Sign again from the wallet that paid ({short(card.signer)}).
+        </p>
       )}
       {wrongWallet && !signed && <p className="ds-footline hsk-error">Switch to the wallet that paid ({short(card.signer)}).</p>}
       {state.kind === "error" && (
