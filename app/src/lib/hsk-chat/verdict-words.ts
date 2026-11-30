@@ -27,7 +27,8 @@ function rankWords(card: VerdictCard): string | null {
     return sold.diffBps === 0 ? "The route was the best of those checked." : `The route was ${-sold.diffBps} bps short of the best of those checked.`;
   }
   const judged = sold.judgedDiffBps;
-  if (!isBps(sold.diffBps) || !isBps(judged)) return null;
+  // The allowances only ever take from a shortfall.
+  if (!isBps(sold.diffBps) || !isBps(judged) || judged < sold.diffBps) return null;
   const rank = judged >= -NOISE_BAND_BPS ? "buy" : judged >= -tolerance ? "partial" : "refund";
   if (rank !== card.verdict) return null;
   if (sold.diffBps === 0) return "The route was the best of those checked.";
