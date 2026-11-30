@@ -334,7 +334,8 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
     expect(checkComparison(c, commitment).ok).toBe(true);
     const sellerOnly = { ...c, rows: c.rows.map((r) => (r.source === "buyer" ? { ...r, source: "seller" as const } : r)) };
     const reverted = { ...c, rows: c.rows.map((r) => (r.source === "buyer" ? { ...r, out: null, diffBps: null, verdict: "reverted" as const } : r)) };
-    for (const lied of [sellerOnly, reverted]) {
+    const nothing = { ...c, rows: c.rows.map((r) => (r.source === "buyer" ? { ...r, out: weth(0n), diffBps: -10_000, verdict: "worse" as const } : r)) };
+    for (const lied of [sellerOnly, reverted, nothing]) {
       expect(checkComparison(lied, commitment).problems).toContain("The sold route's rank cannot be counted from the rows.");
       expect(expectedVerdict(lied, commitment)).toBe("refund");
     }
