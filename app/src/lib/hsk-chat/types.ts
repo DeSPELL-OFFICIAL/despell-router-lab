@@ -153,7 +153,8 @@ export type ComparisonCard = CardBase & {
   route?: { to: Hex; routeHash: Hex };
   toleranceBps: number;
   rows: ComparisonRow[];
-  best: { label: string; routeHash: Hex; out: TokenAmount };
+  /** null (with tca) where no route gave anything. */
+  best: { label: string; routeHash: Hex; out: TokenAmount } | null;
   promise: PromiseResult;
   sold: {
     verdict: RowVerdict;
@@ -167,9 +168,12 @@ export type ComparisonCard = CardBase & {
     freshAllowance?: boolean;
     noiseBand: boolean;
   };
-  tca: { message: TcaMessage; structHash: Hex };
+  tca: { message: TcaMessage; structHash: Hex } | null;
   vendorFailures: Array<{ vendor: string; reason: Untrusted }>;
 };
+
+/** What was opened and measured for a paid sale whose promise was kept but that has too little to compare: no verdict. */
+export type Uncompared = Pick<ComparisonCard, "promiseDoc" | "promiseHash" | "seller" | "route" | "blockNumber" | "rows" | "promise">;
 
 export type VerdictKind = "buy" | "partial" | "refund";
 
@@ -231,6 +235,6 @@ export type AnyCard = OffersCard | PaymentCard | ComparisonCard | VerdictCard | 
 export type ToolAnswer<C = AnyCard> =
   /** state: signed tokens for the slots this call changed (state.ts); never shown to the model. */
   | ({ ok: true; card: C; commitmentId?: string; state?: Record<string, string> } & Record<string, unknown>)
-  | { ok: false; error: string; message: string };
+  | { ok: false; error: string; message: string; uncompared?: Uncompared };
 
 export type RunTool = (name: string, args: Record<string, unknown>) => Promise<ToolAnswer>;

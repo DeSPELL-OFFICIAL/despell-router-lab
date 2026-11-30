@@ -12,6 +12,7 @@ import {
   checkRecord,
   checkSettle,
   checkSwap,
+  checkUncompared,
   checkVerdict,
   HASHKEY_CHAIN_ID,
   promiseResult,
@@ -20,7 +21,7 @@ import {
 import { mergeState, type HskState } from "@/lib/hsk-chat/state";
 import { EMPTY_PROGRESS, isComplete, readPendingReceipt, sendSwapSteps, type SwapProgress } from "@/lib/hsk-chat/swap-steps";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
-import type { ComparisonCard, Hex, OffersCard, PastSale, PaymentCard, SellerOffer, SettleCard, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
+import type { ComparisonCard, Hex, OffersCard, PastSale, PaymentCard, SellerOffer, SettleCard, SwapCardValues, TypedData, Uncompared, VerdictCard } from "@/lib/hsk-chat/types";
 import { Badges, CardShell, CheckBox, Pill, Row, short, trimAmount } from "./card-parts";
 
 /*
@@ -319,7 +320,7 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
 const VERDICT_TEXT: Record<string, string> = { best: "Best", within_tolerance: "Within tolerance", worse: "Worse", reverted: "Reverted" };
 
 /** Counted from the rows (checks.ts); the answer's own word only when its promise card is not at hand. Null when there is none. */
-function countedPromise(card: ComparisonCard, commitment: OffersCard | undefined) {
+function countedPromise(card: Uncompared, commitment: OffersCard | undefined) {
   return commitment ? promiseResult(card, commitment) : (card.promise ?? null);
 }
 
@@ -337,6 +338,64 @@ function promiseNote(promise: ReturnType<typeof countedPromise>): string | undef
   return `${-promise.shortBps} bps less than promised${promise.noiseBand ? ", inside 2 bps noise" : ""}`;
 }
 
+/** The seller and source, every row measured, and the promise: what a paid sale shows once opened. */
+function Opened({ card, promise }: { card: Uncompared; promise: ReturnType<typeof countedPromise> }) {
+  return (
+    <>
+        {card.seller && (
+          <div className="ds-rows">
+            <Row k="Seller" note="opened after payment">
+              {card.seller.name}, routes through {card.seller.source}
+            </Row>
+          </div>
+        )}
+        <div className="lab-table-wrap">
+          <table className="lab-table hsk-table">
+            <thead>
+              <tr>
+                <th scope="col">Route</th>
+                <th scope="col">WETH out</th>
+                <th scope="col">vs best</th>
+              </tr>
+            </thead>
+            <tbody>
+              {card.rows.map((r) => (
+                <tr key={r.label} data-sold={r.sold || undefined} data-verdict={r.verdict}>
+                  <td>
+                    {r.sold ? <b>Sold · </b> : r.source === "seller" ? <span className="ds-dim">Seller · </span> : r.source === "buyer" ? <span className="ds-dim">Yours · </span> : null}
+                    {r.name}
+                    {r.revert ? <span className="ds-dim"> · reverted: {r.revert.untrusted_text}</span> : null}
+                  </td>
+                  <td className="ds-tnum" title={r.out?.formatted}>{r.out ? trimAmount(r.out.formatted) : "—"}</td>
+                  <td className="ds-tnum">{r.diffBps === null ? "—" : r.diffBps === 0 ? "best" : `${r.diffBps} bps`}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="ds-rows">
+          <Row k="Promise" note={promiseNote(promise)}>
+            {!promise ? "not checked" : promise.kept ? "kept" : "broken"}
+            {card.promise ? `: promised ${trimAmount(card.promise.promised.formatted)}, gave ${card.promise.measured ? trimAmount(card.promise.measured.formatted) : "nothing (reverted)"}` : ""}
+          </Row>
+        </div>
+    </>
+  );
+}
+
+/** A paid sale whose promise was kept but that has too little to compare: no verdict, nothing to sign. */
+export function UncomparedView({ card, message, commitment }: { card: Uncompared; message: string; commitment: OffersCard | undefined }) {
+  const check = checkUncompared(card, commitment);
+  return (
+    <CardShell title="Same-block check" scope={`· block ${card.blockNumber}`} kind="uncompared" meta={<Pill>Cannot be compared</Pill>}>
+      <Opened card={card} promise={countedPromise(card, commitment)} />
+      <p className="hsk-basis">{message}</p>
+      {commitment && <Badges badges={commitment.badges} />}
+      <CheckBox check={check} okTitle="Too little to compare" items="· promise · rows" detail={[["Promise hash", card.promiseHash]]} />
+    </CardShell>
+  );
+}
+
 export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardContext }) {
   const check = checkComparison(card, ctx.commitment);
   const promise = countedPromise(card, ctx.commitment);
@@ -344,43 +403,7 @@ export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardC
   return (
     <CardShell title="Same-block check" scope={`· ${card.chain.name} · block ${card.blockNumber}`} kind="same_block_comparison" meta={<Pill accent={tone === "ok"}>{comparisonPill(card, ctx.commitment)}</Pill>}>
       <p className="hsk-basis">{card.basis}. Tolerance {card.toleranceBps} bps.</p>
-      {card.seller && (
-        <div className="ds-rows">
-          <Row k="Seller" note="opened after payment">
-            {card.seller.name}, routes through {card.seller.source}
-          </Row>
-        </div>
-      )}
-      <div className="lab-table-wrap">
-        <table className="lab-table hsk-table">
-          <thead>
-            <tr>
-              <th scope="col">Route</th>
-              <th scope="col">WETH out</th>
-              <th scope="col">vs best</th>
-            </tr>
-          </thead>
-          <tbody>
-            {card.rows.map((r) => (
-              <tr key={r.label} data-sold={r.sold || undefined} data-verdict={r.verdict}>
-                <td>
-                  {r.sold ? <b>Sold · </b> : r.source === "seller" ? <span className="ds-dim">Seller · </span> : r.source === "buyer" ? <span className="ds-dim">Yours · </span> : null}
-                  {r.name}
-                  {r.revert ? <span className="ds-dim"> · reverted: {r.revert.untrusted_text}</span> : null}
-                </td>
-                <td className="ds-tnum" title={r.out?.formatted}>{r.out ? trimAmount(r.out.formatted) : "—"}</td>
-                <td className="ds-tnum">{r.diffBps === null ? "—" : r.diffBps === 0 ? "best" : `${r.diffBps} bps`}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="ds-rows">
-        <Row k="Promise" note={promiseNote(promise)}>
-          {!promise ? "not checked" : promise.kept ? "kept" : "broken"}
-          {card.promise ? `: promised ${trimAmount(card.promise.promised.formatted)}, gave ${card.promise.measured ? trimAmount(card.promise.measured.formatted) : "nothing (reverted)"}` : ""}
-        </Row>
-      </div>
+      <Opened card={card} promise={promise} />
       {card.vendorFailures.length > 0 && (
         <p className="hsk-basis">Not measured: {card.vendorFailures.map((f) => `${f.vendor} (${f.reason.untrusted_text})`).join(", ")}</p>
       )}
@@ -388,14 +411,18 @@ export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardC
       <CheckBox
         check={check}
         okTitle="Same block as the promise"
-        items={`· sold route ${card.sold.diffBps === 0 ? "is the best" : `${card.sold.diffBps} bps`}${
+        items={`· sold route ${card.sold.diffBps === null ? "reverted" : card.sold.diffBps === 0 ? "is the best" : `${card.sold.diffBps} bps`}${
           card.sold.freshAllowance && card.sold.judgedDiffBps != null ? `, judged ${card.sold.judgedDiffBps} bps (own-quote allowance)` : ""
         }${card.sold.noiseBand ? " (inside 2 bps noise)" : ""}`}
         detail={[
           ["Promise hash", card.promiseHash],
-          ["TCA struct hash", card.tca.structHash],
-          ["Sold route hash", card.tca.message.routeHash],
-          ["Best route hash", card.tca.message.bestRouteHash],
+          ...(card.tca
+            ? ([
+                ["TCA struct hash", card.tca.structHash],
+                ["Sold route hash", card.tca.message.routeHash],
+                ["Best route hash", card.tca.message.bestRouteHash],
+              ] as const)
+            : []),
         ]}
       />
     </CardShell>

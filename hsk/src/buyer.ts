@@ -27,8 +27,10 @@
   - the sold route cannot be measured, or the node no longer has block N: no comparison;
   - any route the node cannot measure now: no comparison (all of them were measured before the fee was paid, so a
     smaller comparison would be another answer). Each is asked for once more first;
-  - fewer than three routes in total, or none of the buyer's own that gave anything: no comparison. Both are checked
-    before the fee is paid too (tools.ts), so a sale that cannot be checked is not offered.
+  - a promise that was kept, with fewer than three routes that gave something, or none of the buyer's own: no comparison.
+    Both are checked before the fee is paid too (tools.ts), so a sale that cannot be checked is not offered. A route
+    that reverted or gave nothing is never counted. A broken promise needs no comparison: it is a refund however many
+    routes there are, as long as one gave something (the record names the best).
 */
 
 import { BASE_CHAIN_ID, BASE_USDC, BASE_WETH, FRESH_QUOTE_BAND_BPS, NOISE_BAND_BPS, SIM_TAKER } from "./constants.ts";
@@ -126,7 +128,10 @@ export type BuyerFailure =
   | "insufficient_balance"
   | "commitment_invalid";
 
-export type BuyerResult = { readonly ok: true; readonly check: BuyerCheck } | { readonly ok: false; readonly error: BuyerFailure };
+/** What was measured when there was too little to compare: the page counts the same rows. */
+export type Uncompared = { readonly blockNumber: string; readonly rows: readonly CheckRow[]; readonly promise: PromiseCheck };
+
+export type BuyerResult = { readonly ok: true; readonly check: BuyerCheck } | { readonly ok: false; readonly error: BuyerFailure; readonly uncompared?: Uncompared };
 
 /** Measures routes at block N, asking once more for those the node could not answer. */
 async function measureAll(routes: readonly RouteCandidate[], sellAmount: bigint, block: bigint, deps: MarketDeps): Promise<Measurement[]> {
@@ -149,19 +154,19 @@ export async function askBuyerQuotes(sellAmount: bigint, deps: MarketDeps): Prom
 export type BuyerQuotesResult = { readonly ok: true; readonly quotes: BuyerQuotes } | { readonly ok: false; readonly error: "no_vendor_quotes" | "not_enough_candidates" | "block_unavailable" };
 
 /**
-  The quotes to seal with the offers: those the node can measure at block N (the check after paying needs every one of
-  them). None that gives anything is no check, so there is nothing to sell.
+  The quotes to seal with the offers: those that give something at block N (the check after paying needs every one of
+  them). The others are named as failures. With none left there is no check, so there is nothing to sell.
 */
 export async function sealBuyerQuotes(quoted: QuoteResult, sellAmount: bigint, block: bigint, deps: MarketDeps): Promise<BuyerQuotesResult> {
   if (quoted.candidates.length === 0) return { ok: false, error: "no_vendor_quotes" };
   const measurements = await measureAll(quoted.candidates, sellAmount, block, deps);
   if (measurements.some((m) => m.kind === "unavailable" && m.blockUnavailable)) return { ok: false, error: "block_unavailable" };
-  if (!measurements.some((m) => m.kind === "ok" && m.out > 0n)) return { ok: false, error: "not_enough_candidates" };
   const failures: VendorFailure[] = [...quoted.failures];
   const routes = quoted.candidates.flatMap((route, index) => {
     const m = measurements[index]!;
-    if (m.kind === "unavailable") {
-      failures.push({ vendor: route.vendor, reason: `simulation: ${m.reason.slice(0, 60)}` });
+    if (m.kind !== "ok" || m.out === 0n) {
+      const reason = m.kind === "unavailable" ? `simulation: ${m.reason}` : m.kind === "reverted" ? `reverted at block N: ${m.reason}` : "gave nothing at block N";
+      failures.push({ vendor: route.vendor, reason: reason.slice(0, 80) });
       return [];
     }
     return [
@@ -177,6 +182,7 @@ export async function sealBuyerQuotes(quoted: QuoteResult, sellAmount: bigint, b
       },
     ];
   });
+  if (routes.length === 0) return { ok: false, error: "not_enough_candidates" };
   return { ok: true, quotes: { sellAmount: sellAmount.toString(), routes, failures } };
 }
 
@@ -224,10 +230,13 @@ export async function buyerCheck(commitment: Commitment, quotes: BuyerQuotes, de
     return m.kind === "unavailable" ? [] : [{ route, m, source: sourceOf(index) }];
   });
   if (kept.length < routes.length) return { ok: false, error: "simulation_unavailable" };
-  if (kept.length < MIN_MEASURED_ROUTES) return { ok: false, error: "not_enough_candidates" };
-  // The buyer's independent check needs at least one of its own routes: the seller's routes alone only show the
-  // seller agreeing with itself.
-  if (!kept.some((k) => k.source === "buyer" && k.m.kind === "ok" && k.m.out > 0n)) return { ok: false, error: "not_enough_candidates" };
+  const soldMeasured = kept[0]!.m;
+  const promise = checkPromise(BigInt(commitment.promise.promisedOut), soldMeasured.kind === "ok" ? { kind: "ok", out: soldMeasured.out } : { kind: "reverted" });
+  // A broken promise is a refund, however the route ranks, so it needs nothing to rank it against. A promise that was
+  // kept does: enough routes that gave something, and one of the buyer's own (the seller's routes alone only show the
+  // seller agreeing with itself).
+  const gave = kept.filter((k) => k.m.kind === "ok" && k.m.out > 0n);
+  const comparable = !promise.kept || (gave.length >= MIN_MEASURED_ROUTES && gave.some((k) => k.source === "buyer"));
 
   const toleranceBps = commitment.promise.toleranceBps;
   const comparison = compareRoutes(
@@ -250,6 +259,8 @@ export async function buyerCheck(commitment: Commitment, quotes: BuyerQuotes, de
     revert: m.kind === "reverted" ? m.reason : null,
   }));
 
+  if (!comparable) return { ok: false, error: "not_enough_candidates", uncompared: { blockNumber: block.toString(), rows, promise } };
+
   const soldJudgement = comparison.judgements[0]!;
   // The sold route against the seller's own routes only: exact, the same calldata at the same block.
   const sellerOnly = kept.map((k, index) => ({ k, index })).filter(({ k }) => k.source !== "buyer");
@@ -266,13 +277,12 @@ export async function buyerCheck(commitment: Commitment, quotes: BuyerQuotes, de
   const band = applyNoiseBand({ verdict: judgedVerdict, diffBps: judgedDiffBps });
   let tca: TcaRecord | null = null;
   if (comparison.bestIndex !== null) {
-    const soldMeasure = kept[0]!.m;
     tca = {
       chainId: BigInt(commitment.promise.chainId),
       blockNumber: block,
       routeHash: hashes[0]!,
       bestRouteHash: hashes[comparison.bestIndex]!,
-      routeOut: soldMeasure.kind === "ok" ? soldMeasure.out : 0n,
+      routeOut: soldMeasured.kind === "ok" ? soldMeasured.out : 0n,
       bestOut: comparison.bestOut,
       // A reverted sold route received nothing: -10000 against the best.
       diffBps: soldJudgement.diffBps ?? -10_000,
@@ -287,7 +297,7 @@ export async function buyerCheck(commitment: Commitment, quotes: BuyerQuotes, de
       toleranceBps,
       rows,
       best: bestRow ? { label: bestRow.label, vendor: bestRow.vendor, name: bestRow.name, routeHash: bestRow.routeHash, out: comparison.bestOut.toString() } : null,
-      promise: checkPromise(BigInt(commitment.promise.promisedOut), kept[0]!.m.kind === "ok" ? { kind: "ok", out: kept[0]!.m.out } : { kind: "reverted" }),
+      promise,
       sold: {
         verdict: band.verdict,
         rawVerdict: soldJudgement.verdict,
@@ -324,7 +334,7 @@ export function swapRouteFor(check: BuyerCheck, verdict: "buy" | "partial" | "re
     const sold = check.rows.find((row) => row.sold);
     return sold && sold.out !== null ? { which: "bought", row: sold } : null;
   }
-  const own = check.rows.filter((row) => !row.sold && row.out !== null);
+  const own = check.rows.filter((row) => !row.sold && row.out !== null && BigInt(row.out) > 0n);
   if (own.length === 0) return null;
   const best = own.reduce((a, b) => (BigInt(b.out!) > BigInt(a.out!) ? b : a));
   return { which: "best_found", row: best };

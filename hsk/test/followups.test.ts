@@ -280,8 +280,8 @@ test("a buyer quote that runs but gives nothing is not a check either", async ()
     const answer = (await toolsOf(market).run("seller_offers", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 })) as Answer;
     assert.deepEqual([answer.ok, answer.error], [false, "not_enough_candidates"]);
   }
-  // One quote that gives something is enough; the others may give nothing.
-  const mixed = marketOf({ measure: async (_l, r) => ({ kind: "ok", out: r.label === "buyer_kyber" ? OUTS.KyberSwap! * UNIT : r.label.startsWith("buyer_") ? 0n : OUTS[r.name]! * UNIT, sent: 5_000_000n, gasUsed: 1 }) });
+  // Two quotes that give something are enough (with the seller's own route, three); the other may give nothing.
+  const mixed = marketOf({ measure: async (_l, r) => ({ kind: "ok", out: r.label === "buyer_lifi" ? 0n : OUTS[r.name]! * UNIT, sent: 5_000_000n, gasUsed: 1 }) });
   const talk = new Talk(toolsOf(mixed));
   await talk.offer();
   await talk.pay();

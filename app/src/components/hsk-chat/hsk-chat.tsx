@@ -11,7 +11,7 @@ import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "@/lib
 import { refusalText } from "@/lib/hsk-chat/refusals";
 import { statesFromMessages, type HskState } from "@/lib/hsk-chat/state";
 import type { AnyCard, ComparisonCard, Hex, OffersCard, PaymentCard, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
-import { ComparisonView, explorerTx, OffersView, PaymentView, SettleView, SwapView, VerdictView, type CardContext, type ConfirmedLineData } from "./cards";
+import { ComparisonView, explorerTx, OffersView, PaymentView, SettleView, SwapView, UncomparedView, VerdictView, type CardContext, type ConfirmedLineData } from "./cards";
 
 /*
   The /hsk chat. It opens as a plain chat: one line, the input, a few things to
@@ -332,6 +332,12 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
                 );
               }
               const out = part.output;
+              if (!out.ok && out.uncompared) {
+                const u = out.uncompared;
+                // The answer names no commitment: it is the one whose promise hash it opens.
+                const commitment = [...known.commitments.values()].find((c) => c.promiseHash === u.promiseHash);
+                return <UncomparedView key={part.toolCallId} card={u} message={refusalText(name, out)} commitment={commitment} />;
+              }
               if (!out.ok) {
                 return (
                   <p key={part.toolCallId} className="hsk-tool-line hsk-error" data-error={out.error}>

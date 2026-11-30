@@ -121,8 +121,8 @@ empty. Only the final swap uses the person's own address.
 
 **The buyer's own quotes** (LI.FI, KyberSwap and OpenOcean) are taken at the same moment as the sellers', before block N
 is read, and sealed in `c`. They are what the sale is measured against after paying; nothing is quoted then. If they
-could not make a comparison (none answered, none gave anything at block N, or fewer than three routes in all for some
-seller), there is no offer, so nobody pays for a sale that cannot be checked.
+could not make a comparison (none answered, none gave anything at block N, or fewer than three routes that gave something
+in all for some seller), there is no offer, so nobody pays for a sale that cannot be checked.
 
 **Who is picked.** The three offers are the same to a buyer (same tolerance, fee and expiry), so the agent goes by the
 hash of block N: `index = BigInt(blockHash) % of`, counted over the sellers that have an offer and were not refunded, in
@@ -302,7 +302,8 @@ Rows, all measured at block N from the same address:
 - `seller`: the seller's other measured routes (a seller with one route has none), with the same calldata (carried in `c`). The same calldata at the
   same block gives exactly what it gave the seller, so this part of the comparison is deterministic.
 - `buyer`: the buyer's own quotes from LI.FI, KyberSwap and OpenOcean, taken with the offers (sealed in `c` since), never
-  from a seller's list. `vendorFailures` lists the vendors that did not answer then.
+  from a seller's list. A quote that reverted or gave nothing at block N is no row: `vendorFailures` lists it, with the
+  vendors that did not answer.
 
 The seller signed two things, and the buyer answers them separately:
 
@@ -312,7 +313,7 @@ The seller signed two things, and the buyer answers them separately:
   **A broken promise is a full refund, however the route ranks.**
 - **Was it the best?** (`sold`) The sold route against every route measured at block N, below.
 
-At least three rows must be measured or the tool refuses (`not_enough_candidates`).
+Only routes that gave something count: one that reverted or gave nothing is nothing to compare with.
 `diffBps = -ceil((bestOut - out) * 10000 / bestOut)`, so any shortfall is at least -1.
 
 **When the buyer's quotes are taken.** Only a route that could be used at block N may count against a seller. A quote
@@ -360,9 +361,17 @@ buyer found: up to 12 bps better (10 freshness + 2 noise) the sale is still a bu
 when the tolerance is 10). This is the buyer's rule, chosen so an honest sale is not penalized for quotes a few seconds
 apart from block N; it is listed for the team to confirm.
 
-The comparison needs at least three measured routes and at least one of the buyer's own quotes that gave something
-(`not_enough_candidates` otherwise): the seller's routes alone only show the seller agreeing with itself. Both are
-checked before an offer is made, too.
+When the promise was kept, the comparison needs at least three routes that gave something, one of them the buyer's own
+(`not_enough_candidates` otherwise): the seller's routes alone only show the seller agreeing with itself. Both are checked
+before an offer is made, too, and the same routes at the same block give the same again, so after paying only a node that
+answers otherwise can get there. Then there is no verdict, and anyone can return the fee to the buyer after the escrow's
+deadline; the refusal carries `uncompared` (`promiseDoc`, `promiseHash`, `seller`, `route`, `blockNumber`, `rows` and
+`promise`, as in the card), so the page can count it again. A broken promise needs no comparison: it is a refund however many routes there are (one must have given
+something, as the record names the best; `no_best_route` from `verdict` otherwise).
+
+Neither rule helps a side that wants it to. The buyer cannot take a route out: its quotes are sealed with the offers and
+the server measures them. A seller cannot escape a refund because other routes failed. What a buyer who does not like the
+answer can do is what it always could: sign nothing, and be paid back after the deadline.
 
 Errors: the state errors, `payment_missing`, `payment_not_confirmed`, `commitment_expired` (block passed: ask for a new commitment),
 `not_enough_candidates`, `block_unavailable`, `simulation_unavailable` (try again: the routes stay the same), `insufficient_balance`.

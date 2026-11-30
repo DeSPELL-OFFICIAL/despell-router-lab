@@ -39,9 +39,9 @@ export type CommittedRoute = SoldRoute & {
 export type BuyerQuotes = {
   /** The amount they were quoted for (decimal base units): a promise of another amount is not checked with them. */
   readonly sellAmount: string;
-  /** Every one of them could be measured at block N when the offers were made. */
+  /** Every one of them gave something at block N when the offers were made. */
   readonly routes: readonly SoldRoute[];
-  /** Vendors that did not answer the buyer, or whose route could not be measured. */
+  /** Vendors that did not answer the buyer, or whose route could not be measured, reverted or gave nothing. */
   readonly failures: readonly VendorFailure[];
 };
 

@@ -89,7 +89,7 @@ export function modelView(answer: ToolAnswer, tool = ""): Record<string, unknown
   if (!answer.ok) {
     // Our own words are short already; a tool's are capped.
     const text = refusalText(tool, answer);
-    return { ok: false, error: clip(answer.error, 40), message: clip(text, text === answer.message ? 240 : 420) };
+    return { ok: false, error: clip(answer.error, 40), message: clip(text, text === answer.message ? 240 : 480) };
   }
   const card = answer.card as unknown as Record<string, unknown>;
   const view: Record<string, unknown> = { ok: true, card: clip(card.kind, 40), shownToPerson: true };

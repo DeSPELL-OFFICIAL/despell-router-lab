@@ -96,6 +96,8 @@ export function flowState(events: readonly FlowEvent[]): FlowState {
     if (e.type === "tool") {
       if (!e.ok) {
         if (e.error && RESTART_ERRORS.has(e.error)) restartable = true;
+        // Paid, opened, and no verdict can be made of it: asking again gives the same, so a new purchase is open.
+        if ((e.name === "verify_best_execution" || e.name === "verdict") && (e.error === "not_enough_candidates" || e.error === "no_best_route")) restartable = true;
         // The way chosen did not open: the person is asked again.
         if (e.name === "next_seller" || e.name === "swap_card") choice = null;
         // The verdict signature was refused: back to the verdict card, which can be signed again.

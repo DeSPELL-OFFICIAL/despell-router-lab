@@ -491,7 +491,7 @@ function verdict(args: Record<string, unknown>, now: number): ToolAnswer {
       escrow: STUB_ESCROW,
       kind: KIND_CODE[kind],
       sellerShareBps: share,
-      tca: cmp.tca.message,
+      tca: cmp.tca!.message,
     },
   };
   const reason =
@@ -554,7 +554,7 @@ function swapCard(args: Record<string, unknown>, now: number): ToolAnswer {
   if (!account) return err("account_invalid", "Connect a wallet to get the swap card.");
   c.comparison ??= comparisonFor(c);
   const bought = c.verdict?.verdict === "buy";
-  const row = bought ? c.comparison.rows[0] : c.comparison.rows.find((r) => r.label === c.comparison!.best.label)!;
+  const row = bought ? c.comparison.rows[0] : c.comparison.rows.find((r) => r.label === c.comparison!.best!.label)!;
   const to = KNOWN_ROUTERS[row.vendor][0];
   const card: SwapCardValues = {
     kind: "swap_card",
