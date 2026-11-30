@@ -2,14 +2,14 @@
 
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useConnection } from "wagmi";
 import { useWalletPicker } from "@/components/wallet/providers";
 import { flowState, type Stage } from "@/lib/hsk-chat/flow";
 import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "@/lib/hsk-chat/messages";
 import { statesFromMessages, type HskState } from "@/lib/hsk-chat/state";
 import type { AnyCard, CommitmentCard, ComparisonCard, Hex, PaymentCard, Scene, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
-import { CommitmentView, ComparisonView, PaymentView, SettleView, SwapView, VerdictView, type CardContext } from "./cards";
+import { CommitmentView, ComparisonView, explorerTx, PaymentView, SettleView, SwapView, VerdictView, type CardContext, type ConfirmedLineData } from "./cards";
 
 /*
   The /hsk chat. The person types (or picks a seller with a chip), the model
@@ -18,6 +18,20 @@ import { CommitmentView, ComparisonView, PaymentView, SettleView, SwapView, Verd
   message metadata. The scene chip and the connected wallet travel in the
   request body, beside the messages, so the model never picks them.
 */
+
+/** A confirmed transaction, as one line in the chat log. Written by the page; never sent to the model. */
+export function ConfirmedLine({ line }: { line: ConfirmedLineData }) {
+  const what = line.kind === "swap" ? "Swap confirmed on Base" : "Verdict recorded on HashKey Chain";
+  const href = explorerTx(line.chainId, line.hash);
+  return (
+    <p className="hsk-tool-line hsk-confirmed" role="status" data-confirmed={line.kind}>
+      ✓ {what} ·{" "}
+      <a className="ds-mono" href={href} target="_blank" rel="noreferrer">
+        {`${line.hash.slice(0, 10)}…${line.hash.slice(-6)}`}
+      </a>
+    </p>
+  );
+}
 
 export const SCENE_CHIPS: ReadonlyArray<{ scene: Scene; label: string; hint: string }> = [
   { scene: "good", label: "Honest router", hint: "sells the best route it measured" },
@@ -128,6 +142,9 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, queued, flow.commitmentId, reported]);
 
+  // Confirmed transactions, each shown after the message that was last when it confirmed. Local to the page.
+  const [confirmations, setConfirmations] = useState<Array<ConfirmedLineData & { after: number }>>([]);
+
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     listRef.current?.lastElementChild?.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -137,6 +154,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     if (busy) return;
     setScene(next);
     outbox.current = [];
+    setConfirmations([]);
     setMessages([]);
     void sendMessage({ text: STARTER }, next);
   };
@@ -156,6 +174,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     verdict: commitmentId ? known.verdicts.get(commitmentId) : undefined,
     payment: commitmentId ? known.payments.get(commitmentId) : undefined,
     state: commitmentId ? states.get(commitmentId) : undefined,
+    confirmed: (line) => setConfirmations((cs) => (cs.some((c) => c.hash === line.hash) ? cs : [...cs, { ...line, after: messages.length }])),
     reported: Boolean(step && commitmentId && reported.has(`${step}:${commitmentId}`)),
     rejectedSig: commitmentId && commitmentId === flow.commitmentId ? flow.rejectedSig : null,
     chatBusy: busy,
@@ -196,8 +215,9 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
               : `Pick a seller router above, or type a request. For example: "${STARTER}"`}
           </p>
         )}
-        {messages.map((m) => (
-          <div key={m.id} className={`hsk-msg is-${m.role}`} data-role={m.role}>
+        {messages.map((m, mi) => (
+          <Fragment key={m.id}>
+          <div className={`hsk-msg is-${m.role}`} data-role={m.role}>
             {m.parts.map((p, i) => {
               if (p.type === "text") {
                 return p.text ? (
@@ -252,6 +272,10 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
               }
             })}
           </div>
+            {confirmations.filter((c) => c.after === mi + 1).map((c) => (
+              <ConfirmedLine key={c.hash} line={c} />
+            ))}
+          </Fragment>
         ))}
         {status === "submitted" && <p className="hsk-tool-line" role="status">Thinking…</p>}
         {error && (
