@@ -317,13 +317,32 @@ At least three rows must be measured or the tool refuses (`not_enough_candidates
 
 **When the buyer's quotes are taken.** Only a route that could be used at block N may count against a seller. A quote
 taken later is built on a later market (it may even be a price signed for that minute) and, run at block N, can give more
-or less than what could be used then. When the demo took the buyer's quotes at the check, the answer depended on when it
-was asked: in 10 rounds (4 USDC, blocks 64278752 to 64285676) 7 of 30 verdicts were different 150 s after the offers than
-20 s after, 5 better for the seller and 2 worse. We had expected later quotes to favour the buyer; these rounds did not
-show that. Either way a buyer could have waited for the answer it liked. So the quotes are taken with the offers and
-sealed, every check runs the same routes at the same block, and when the buyer pays or checks changes nothing. Every
-route sealed could be measured at block N before paying; one the node cannot measure afterwards is asked for once more,
-and then there is no comparison (`simulation_unavailable`) rather than a smaller one.
+or less than what could be used then.
+
+What that did was measured with the quotes taken at the check, as the demo did then (4 USDC; each round checked at the
+same block 20 s and 150 s after the offers). "Later quotes favour the buyer" had three criteria, written down
+before the first set's results were opened; any one met counts. The second set was judged by the same three.
+
+| | First set | Second set |
+| --- | --- | --- |
+| When (KST) | 2026-11-30 22:42 to 23:07 | 2026-11-30 23:57 to 2026-12-01 00:10 |
+| Rounds, Base blocks | 10, 64278752 to 64285676 | 5 of 10 planned, 64301446 to 64304538 |
+| Verdicts at 150 s against 20 s, for the seller: worse / better / same | 2 / 5 / 23 | 4 / 1 / 10 |
+| 1. at least two more worse than better | not met | met |
+| 2. the best buyer quote's lead over the best seller route grew by a median of at least 3 bps | -2.665, not met | 3.21, met |
+| 3. a round where that lead grew by at least 10 bps and the best was a buyer quote | 0 rounds, not met | 1 round (64304538), met |
+
+The second set ended after 5 rounds because the machine's one-minute load (49.94) had passed the limit of 40 set before it
+started, not because of its results. There were rounds in which later quotes favoured the buyer: at block 64304538 Birch's
+sale was a buy at 20 s and a refund at 150 s, and Cedar's a buy and then a partial. Both sets together (15 rounds; not a
+count decided on beforehand): 6 worse, 6 better, a median of -0.99 bps, 1 round of 10 bps or more. In one round of each set
+the buyer's routes at 150 s were not from the same vendors as at 20 s. In the second set quotes sealed with the offers were
+measured too, at once and again at 150 s: 0 of 15 sales differed.
+
+Either way, sealed quotes do not change the answer. So the quotes are taken with the offers and sealed, every check runs
+the same routes at the same block, and when the buyer pays or checks changes nothing. Every route sealed could be measured
+at block N before paying; one the node cannot measure afterwards is asked for once more, and then there is no comparison
+(`simulation_unavailable`) rather than a smaller one.
 
 A quote and block N are still some seconds apart (vendors answer in a second or so, each from its own view of the chain,
 and N is the head minus two once all have answered), and the best of three is taken. The verdict therefore keeps an
