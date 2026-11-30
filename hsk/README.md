@@ -474,3 +474,10 @@ hsk/contracts/scripts/run-deploy-settlement.sh --registrar <relay registrar> --a
 
 Then set `HSK_177_ESCROW`, `HSK_SETTLEMENT_ESCROW` (and the relay's escrow setting) to the printed addresses. The
 settlement escrow waits for HSP QA to allow the relay: its network and token come from HSP's `get_chain_config`.
+
+## Proof page
+
+`/hsk/proof` lists every transaction of this entry with its explorer link and the status read from its chain; what does
+not exist yet says "none yet". A line is added by appending a kind, a chain and a hash to
+`app/src/lib/hsk-proof/proof.json`; amounts, verdicts and differences come from the receipt, and a receipt that does
+not show what its line claims reads "does not match".

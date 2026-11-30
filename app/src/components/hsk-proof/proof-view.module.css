@@ -1,0 +1,42 @@
+/* /hsk/proof: one line per transaction. Colours only from tokens.css. */
+
+.page { max-width: 960px; gap: 36px; }
+.head { display: grid; gap: 14px; min-width: 0; }
+.section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.h2 { margin: 0; font-size: 17px; font-weight: 600; color: var(--ds-fg-bright); }
+
+.mono { font-family: var(--ds-font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+
+.meta { margin: 4px 0 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 20px; }
+.meta div { min-width: 0; }
+.meta div:first-child { grid-column: 1 / -1; }
+.meta dt { font-size: 12px; color: var(--ds-fg-dim); }
+.meta dd { margin: 2px 0 0; font-size: 14px; color: var(--ds-fg-bright); }
+
+.list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--ds-line-2); border-radius: var(--ds-r-lg); background: var(--ds-tint-1); }
+.line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; align-items: start; padding: 12px 16px; border-bottom: 1px solid var(--ds-line-2); }
+.line:last-child { border-bottom: 0; }
+.what { display: grid; gap: 4px; min-width: 0; }
+.label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--ds-fg-bright); }
+.line[data-state="none"] .label { font-weight: 400; color: var(--ds-fg); }
+.run { font-size: 12px; font-weight: 400; color: var(--ds-fg-dim); }
+.value { font-size: 14px; color: var(--ds-fg); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.note { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12.5px; color: var(--ds-fg-dim); font-variant-numeric: tabular-nums; }
+
+.st { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: var(--ds-r-pill); border: 1px solid currentColor; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.isOk { color: var(--ds-ok); }
+.isWarn { color: var(--ds-warn); }
+.isBad { color: var(--ds-danger); }
+.none { font-size: 12.5px; color: var(--ds-fg-dim); white-space: nowrap; }
+
+.method { margin: 0; padding-left: 18px; display: grid; gap: 6px; max-width: 90ch; font-size: 13.5px; color: var(--ds-fg-dim); }
+.back { margin: 0; font-size: 14px; }
+
+.page a { color: var(--ds-accent-ink); text-decoration: none; }
+.page a:hover { text-decoration: underline; }
+.page a:focus-visible { outline: 2px solid var(--ds-accent-ink); outline-offset: 2px; border-radius: 2px; }
+
+@media (max-width: 640px) {
+  .meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .line { padding: 12px; }
+}
