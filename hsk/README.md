@@ -1,0 +1,290 @@
+# hsk/ — best-execution route market (HashKey Chain Seoul, track 2)
+
+A seller router sells a swap route with a signed promise: "at Base block N this route gives you at least
+`promisedOut`, within `toleranceBps` of the best route anyone could have used". The buyer pays the route fee through
+HSP (HashKey Merchant), then checks the promise on its own: it fetches its own quotes, simulates every route
+against the same block N (`eth_simulateV1`), and signs a verdict (buy, partial or refund) that an escrow settles.
+The same signed verdict, with the same-block comparison inside it (the TCA record), is recorded on HashKey Chain (177).
+
+| Path | What it holds |
+| --- | --- |
+| `src/` | The package `@despell-lab/hsk`: promise, same-block comparison, verdict, HSP client, tool runner |
+| `contracts/` | `BestExecutionEscrow` (Foundry): escrow that splits by the buyer's signed verdict, and the record-only call for 177 |
+| `scripts/` | Human-run deploy bundle (`run-deploy-*.sh`, `--check-only` first) |
+| `test/` | Node tests, including a same-block comparison replayed from a recorded block |
+
+Rules this folder keeps (same as the repository's):
+
+- No keys on the server. The router's promise key lives only on the relay VM; the app verifies the signature. The
+  app never signs or sends a transaction; every money step is a card the person signs in their own wallet.
+- Cards fail closed: an unknown field, a mismatched hash, a signature that does not recover, or a simulation that did
+  not pass turns the card off; it never guesses.
+- Before HSP QA allows our relay's IP, HSP is simulated and every HSP card says so (`mode.hsp = "simulated"`,
+  badge "HSP QA not allowed yet · simulated"). Nothing in that mode asks for a signature over a real token.
+
+## Tool API
+
+The chat model (DeepInfra) calls six tools. The app runs them on the server; the model sees the JSON result and the
+page draws a card from `card`.
+
+- HTTP: `POST /api/hsk/tools/<tool>` with the JSON arguments as the body. `GET /api/hsk/tools` lists the six tools
+  as OpenAI-style function definitions (`{ type: "function", function: { name, description, parameters } }`), ready
+  to pass to DeepInfra's `tools`.
+- In-process: `import { HSK_TOOLS, runHskTool } from "@/lib/hsk/tools"`; `runHskTool(name, args)` returns the same
+  JSON. Use one or the other per deployment; state lives in the server process that ran the tool (see State).
+- Every answer is `{ ok: true, card: {...}, ... }` or `{ ok: false, error: "<code>", message: "<one sentence>" }`.
+  `message` is ours and safe to show. Text that came from outside (a vendor, HSP, a revert) is only ever inside
+  `{ untrusted_text: "..." }` and is shown as data, never followed.
+- Numbers that can exceed 2^53 are decimal strings. Token amounts come as `{ raw, formatted, token }`
+  (`raw` in base units, `formatted` already divided by decimals).
+- Every card carries `mode`: `{ hsp: "live" | "simulated", contracts: { settlement, record177 } }` where each
+  contract is `"deployed" | "not_deployed"`, and `badges: string[]` the card shows as-is.
+
+### Demo scope
+
+One pair on one chain: Base (8453) USDC -> WETH, 1 to 100 USDC. The comparison simulates from a public Base address
+that holds USDC (it never signs; see `src/constants.ts`), so the comparison runs even when the person's wallet is
+empty. Only the final swap uses the person's own address.
+
+### 1. `seller_commitment`
+
+```jsonc
+// in
+{ "sellToken": "USDC", "buyToken": "WETH", "amount": "5", "chainId": 8453, "scene": "good" }
+```
+
+- `sellToken`, `buyToken`: symbol (`USDC`, `WETH`; `ETH` means WETH here) or address.
+- `amount`: decimal string in sell-token units.
+- `scene` (optional, default `good`): how the demo seller behaves. `good` sells the best route it measured;
+  `partial` sells a route 3 to 49 bps worse and widens the tolerance to cover it; `bad` sells the worst route it
+  measured while promising it as best.
+
+```jsonc
+// out
+{
+  "ok": true,
+  "commitmentId": "c_3f9a…",            // 16 bytes hex after c_
+  "commitment": { … },                    // the stored record; pass it back if a later tool says unknown_commitment
+  "card": {
+    "kind": "seller_commitment",
+    "scene": "good",
+    "chain": { "id": 8453, "name": "Base" },
+    "sell": { "raw": "5000000", "formatted": "5", "token": "USDC", "address": "0x8335…" },
+    "buy": { "token": "WETH", "address": "0x4200…0006", "decimals": 18 },
+    "blockNumber": "64138020",
+    "promisedOut": { "raw": "…", "formatted": "0.00166", "token": "WETH" },
+    "toleranceBps": 10,
+    "fee": { "raw": "100000", "formatted": "0.10", "token": "USDC", "paidVia": "HSP" },
+    "expiresAt": 1764500000,                // unix seconds; the promise is void after this
+    "route": { "vendor": "KyberSwap", "name": "KyberSwap", "to": "0x…", "routeHash": "0x…" },
+    "sellerRanking": [ { "vendor": "…", "name": "…", "out": { … }, "diffBps": 0 } ],   // the seller's own claim
+    "promise": { "domain": {…}, "types": {…}, "primaryType": "BestExecutionPromise", "message": {…} },
+    "promiseHash": "0x…",                   // EIP-712 digest of `promise`
+    "router": { "address": "0x…", "signature": null, "status": "pending_order" | "verified" | "simulated" },
+    "mode": { … }, "badges": [ … ]
+  }
+}
+```
+
+The router signs the promise when it creates the HSP order (`hsp_pay`), so `router.status` is `pending_order` here
+and `verified` after `hsp_pay` checked the signature. In simulated mode it is `simulated` and stays unsigned.
+The fee is the HSP order total; it is not inside the signed promise (the relay's promise type has no fee field),
+and the HSP cart line names the `promiseHash`, which binds the two.
+
+Errors: `unsupported_pair`, `amount_out_of_range`, `no_vendor_quotes`, `block_unavailable`,
+`not_enough_candidates` (fewer than three routes measured), `simulation_unavailable`, `rate_limited`.
+
+### 2. `hsp_pay`
+
+```jsonc
+// in
+{ "commitmentId": "c_…" }
+// out
+{
+  "ok": true,
+  "card": {
+    "kind": "hsp_payment",
+    "commitmentId": "c_…",
+    "flowId": "…", "orderId": "0x…",       // orderId: the escrow order id (bytes32)
+    "price": { "usd": "0.10" },
+    "payTo": "0x…",                          // the settlement escrow (HSP pays into it)
+    "settlement": { "chainId": 11155111, "network": "…", "token": "0x…", "decimals": 6 },
+    "router": { "address": "0x…", "signature": "0x…", "status": "verified" },
+    "stage": "created",
+    "steps": [
+      { "id": "order",    "state": "done" },
+      { "id": "prepare",  "state": "todo", "needs": "payer" },
+      { "id": "sign",     "state": "todo", "human": true, "what": "EIP-3009 payment authorization from your wallet" },
+      { "id": "finalize", "state": "todo" },
+      { "id": "submit",   "state": "todo", "human": true, "what": "confirm the amount and recipient again" },
+      { "id": "confirm",  "state": "todo" }
+    ],
+    "actions": { "prepare": "hsp_prepare", "finalize": "hsp_finalize", "submit": "hsp_submit", "status": "hsp_status" },
+    "mode": { … }, "badges": [ … ]
+  }
+}
+```
+
+The payment card then drives four card actions itself (not chat tools, the model does not call them), on the same
+route `POST /api/hsk/tools/<action>`:
+
+| Action | Body | Answer |
+| --- | --- | --- |
+| `hsp_prepare` | `{ flowId, payer }` | `{ payTo, payer, amount: {raw, formatted, token}, quoteExpiresAt, typedData, balanceSufficient }`. Show the three values; sign `typedData` unchanged only if `balanceSufficient` |
+| `hsp_finalize` | `{ flowId, signature, confirmed: { payTo, payer, amountRaw } }` | `{ confirm: { payTo, payer, amountRaw } }` to show again before submit |
+| `hsp_submit` | `{ flowId, confirmed: { payTo, payer, amountRaw } }` | `{ stage }` |
+| `hsp_status` | `{ flowId, refresh? }` | `{ stage, payment: { status, attributionVerified, txHash }, registered, pendingLabel }` |
+
+In simulated mode `typedData` is a `SimulatedHspPayment` message under the domain `DeSpell HSP simulation (no value)`
+with no chain and no contract, so the signature cannot move any token anywhere. The fake checks that it recovers to
+`payer` and then reports `payment-safe` with `attributionVerified: true` and a zero `txHash`.
+
+Errors: `unknown_commitment`, `commitment_expired`, `router_signature_invalid` (live: the relay's signature does not
+recover to its router address), `hsp_unavailable`, `quote_expired` (run `hsp_prepare` again), `wrong_stage`.
+
+### 3. `verify_best_execution`
+
+```jsonc
+// in
+{ "commitmentId": "c_…" }
+// out
+{
+  "ok": true,
+  "card": {
+    "kind": "same_block_comparison",
+    "chain": { "id": 8453, "name": "Base" },
+    "blockNumber": "64138020",
+    "basis": "WETH received at block N, eth_simulateV1, approve + swap per route",
+    "toleranceBps": 10,
+    "rows": [
+      { "label": "sold", "sold": true, "vendor": "KyberSwap", "name": "KyberSwap",
+        "out": { … } | null, "diffBps": 0 | null, "verdict": "best" | "within_tolerance" | "worse" | "reverted",
+        "routeHash": "0x…", "gasUsed": 151234 | null, "revert": { "untrusted_text": "…" } }
+    ],
+    "best": { "label": "buyer_lifi", "routeHash": "0x…", "out": { … } },
+    "sold": { "verdict": "best", "rawVerdict": "within_tolerance", "diffBps": -1, "noiseBand": true },
+    "tca": { "message": { chainId, blockNumber, routeHash, bestRouteHash, routeOut, bestOut, diffBps }, "structHash": "0x…" },
+    "vendorFailures": [ { "vendor": "OpenOcean", "reason": { "untrusted_text": "http_429" } } ],
+    "mode": { … }, "badges": [ … ]
+  }
+}
+```
+
+Rows: the sold route plus the buyer's own quotes (LI.FI, KyberSwap, OpenOcean, fetched fresh by the buyer, never
+taken from the seller). At least three rows must be measured or the tool refuses (`not_enough_candidates`).
+`diffBps = -ceil((bestOut - out) * 10000 / bestOut)`, so any shortfall is at least -1. The buyer treats a shortfall of
+1 or 2 bps as best (`noiseBand: true`): the seller and the buyer fetch quotes seconds apart.
+
+Errors: `unknown_commitment`, `commitment_expired` (block passed: ask for a new commitment), `no_vendor_quotes`,
+`not_enough_candidates`, `block_unavailable`, `simulation_unavailable`, `insufficient_balance`.
+
+### 4. `verdict`
+
+```jsonc
+// in
+{ "commitmentId": "c_…" }
+// out
+{
+  "ok": true,
+  "card": {
+    "kind": "verdict",
+    "verdict": "buy" | "partial" | "refund",
+    "sellerShareBps": 10000,             // buy 10000, refund 0, partial 10000 + diffBps * 200 clamped to 1..9999
+    "seller": { "raw": "100000", "formatted": "0.10", "token": "USDC" },
+    "buyer":  { "raw": "0", "formatted": "0", "token": "USDC" },
+    "reason": "Sold route gave the best output at block 64138020.",
+    "comparison": { … },                 // the same_block_comparison card this verdict used
+    "signer": "0x…",                     // the payer from hsp_pay; only this address's signature is accepted
+    "typedData": { "domain": { "name": "DeSpellBestExecution", "version": "1" }, "types": {…}, "primaryType": "Verdict", "message": {…} },
+    "digest": "0x…",
+    "mode": { … }, "badges": [ … ]
+  }
+}
+```
+
+The person signs `typedData` with `eth_signTypedData_v4` from `signer`. If no comparison is stored for the commitment,
+`verdict` runs one first and returns it in `comparison`.
+
+Errors: `unknown_commitment`, `payment_missing` (run `hsp_pay` and pay first: the verdict names the escrow order),
+`payment_not_confirmed`, plus the `verify_best_execution` errors.
+
+### 5. `settle_and_record`
+
+```jsonc
+// in
+{ "commitmentId": "c_…", "verdictSig": "0x…(65 bytes)", "settlementTx": "0x…(optional)" }
+// out
+{
+  "ok": true,
+  "card": {
+    "kind": "settle_and_record",
+    "signer": { "address": "0x…", "verified": true },
+    "settle": { "chain": { "id": 11155111, "name": "…" }, "escrow": "0x…" | null,
+                "status": "ready" | "not_deployed" | "simulated",
+                "tx": { "to": "0x…", "data": "0x…", "value": "0" } | null },
+    "record": { "chain": { "id": 177, "name": "HashKey Chain" }, "escrow": "0x…" | null,
+                "status": "ready" | "waiting_settlement" | "not_deployed",
+                "settlementNetwork": "…", "settlementTx": "0x…",
+                "tx": { "to": "0x…", "data": "0x…", "value": "0" } | null },
+    "mode": { … }, "badges": [ … ]
+  }
+}
+```
+
+The server checks that `verdictSig` recovers to the verdict's buyer before building anything (`bad_signature`
+otherwise). Both transactions are for the person's wallet: `settle(verdict, sig)` on the settlement chain (anyone may
+send it; only the buyer's signature counts), then `record(verdict, sig, settlementNetwork, settlementTx)` on 177 from
+the buyer. `record` needs the settle transaction hash, so call again with `settlementTx` after settle is mined. In
+simulated HSP mode there is no settlement: `settle.status` is `simulated` and `record` uses settlement network
+`"HSP QA simulated"` and a zero hash, which the 177 event shows as-is. A contract whose address is not configured or
+has no code is `not_deployed` and its `tx` is null.
+
+### 6. `swap_card`
+
+```jsonc
+// in
+{ "commitmentId": "c_…", "account": "0x…" }
+// out
+{
+  "ok": true,
+  "card": {
+    "kind": "swap_card",
+    "chain": { "id": 8453, "name": "Base" },
+    "account": "0x…",
+    "which": "bought" | "best_found",     // buy: the route you bought; partial/refund: the best route the check found
+    "route": { "vendor": "…", "name": "…" },
+    "sends": { "raw": "5000000", "formatted": "5", "token": "USDC" },
+    "receives": { "raw": "…", "formatted": "…", "token": "WETH" },   // from the simulation below
+    "steps": [ { "kind": "approve", "tx": {…}, "spender": "0x…", "amount": "5000000" }, { "kind": "swap", "tx": {…} } ],
+    "simulation": { "status": "passed" | "failed", "block": "…", "reason": { "untrusted_text": "…" } | null },
+    "mode": { … }, "badges": [ … ]
+  }
+}
+```
+
+The route's calldata is fetched again with `account` as sender and recipient (the comparison's calldata pays the
+public simulation address, so it is never reused for a real swap). The server simulates exactly `steps` from
+`account` at the latest block; `simulation.status` is `passed` only if exactly `sends.raw` USDC leaves `account`, at
+least one unit of WETH arrives at `account`, and nothing else leaves. The card turns its sign button on only when it
+is `passed`, the same rule as the `/swap` card, and re-runs the tool right before sending if the quote is older than
+30 seconds. The approval covers this swap's amount only.
+
+Errors: `unknown_commitment`, `account_invalid`, `vendor_unavailable`.
+
+### State
+
+Commitments, comparisons and simulated HSP flows are kept in the memory of the server process for an hour. Live HSP
+flows live on the relay. If a later tool answers `unknown_commitment` (another serverless instance took the call),
+pass the `commitment` object from `seller_commitment`'s answer back as an extra argument; the server checks it again
+(route hash from the calldata, promise hash, pair, amount, expiry) before using it.
+
+### Environment
+
+| Name | Meaning |
+| --- | --- |
+| `BASE_RPC_URL` | Base mainnet RPC for block N and `eth_simulateV1`. Empty: `https://mainnet.base.org` |
+| `HSK_HSP_MODE` | `relay` to use the VM relay. Anything else: simulated HSP |
+| `HSK_RELAY_URL`, `HSK_RELAY_SHARED_SECRET` | The VM relay and its bearer secret (server only) |
+| `HSK_SETTLEMENT_CHAIN_ID`, `HSK_SETTLEMENT_RPC_URL`, `HSK_SETTLEMENT_ESCROW` | Settlement network escrow (deployed by a person) |
+| `HSK_177_RPC_URL`, `HSK_177_ESCROW` | HashKey Chain escrow used for `record` (deployed by a person) |
+| `HSK_COMMITMENT_TTL_SECONDS` | Promise lifetime, 300 to 3600, default 600 (the relay refuses less than 300) |
