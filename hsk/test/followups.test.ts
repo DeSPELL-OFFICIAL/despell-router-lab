@@ -4,6 +4,7 @@
 */
 
 import { test } from "node:test";
+import { createHmac } from "node:crypto";
 import assert from "node:assert/strict";
 import { getAddress, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
@@ -14,7 +15,7 @@ import { createSimulatedHspClient } from "../src/hsp.ts";
 import { promiseFromJson, promiseHash, type RouterPromise } from "../src/promise.ts";
 import { offerCommitment, sellerRound } from "../src/seller.ts";
 import { createStateSigner, type StateBag } from "../src/state.ts";
-import { createHskTools, type HskTools } from "../src/tools.ts";
+import { createHskTools, HSK_TOOLS, type HskTools } from "../src/tools.ts";
 import { uniswapDirectRoute, type RouteCandidate } from "../src/vendors.ts";
 import { routeHash } from "../src/tca.ts";
 import { verdictDraft } from "../src/verdict.ts";
@@ -281,4 +282,80 @@ test("a buyer quote that runs but gives nothing is not a check either", async ()
   await talk.offer();
   await talk.pay();
   assert.equal((await talk.call("verify_best_execution")).ok, true);
+});
+
+// ------------------------------------------------------------------ review notes on 8acb5f4
+
+test("the model reads what is true: an offer shows hashes and terms, and the block's hash picks", () => {
+  const offers = HSK_TOOLS.find((t) => t.function.name === "seller_offers")!.function.description;
+  assert.doesNotMatch(offers, /promised output|by what they promise|signed promise/iu, "nothing before paying says the output, and the model picks nothing");
+  assert.match(offers, /hash/iu);
+  assert.match(offers, /block/iu);
+  const verify = HSK_TOOLS.find((t) => t.function.name === "verify_best_execution")!.function.description;
+  assert.match(verify, /paid|payment/iu, "only after paying");
+  const next = HSK_TOOLS.find((t) => t.function.name === "next_seller")!.function.description;
+  assert.match(next, /hash|same rule/iu);
+  // No description names a seller's source: that is what paying opens.
+  for (const t of HSK_TOOLS) assert.doesNotMatch(t.function.description, /li\.fi|openocean|uniswap|kyber/iu, t.function.name);
+});
+
+test("the next seller is asked anew when the promises are still good but their block is nearly too old to pay for", async () => {
+  // A long lifetime (the setting allows up to an hour), so only the block's age can call for new offers.
+  let head = 1_000_000n;
+  let now = 1_000;
+  const refund: Market["measure"] = async (_l, r) => ({ kind: "ok", out: (r.name === "KyberSwap" ? 40_000n : OUTS[r.name]!) * UNIT, sent: 5_000_000n, gasUsed: 1 });
+  const market = marketOf({ measure: refund, block: async () => head });
+  const tools = createHskTools({
+    baseRpc: { url: "https://mainnet.base.org", fetch: async () => Promise.reject(new Error("offline")) },
+    hsp: createSimulatedHspClient({ nowSec: () => now }),
+    settlement: { chainId: 11155111, rpc: null, escrow: null },
+    record177: { rpc: { url: "https://hsk.example", fetch: async () => Promise.reject(new Error("offline")) }, escrow: null },
+    ttlSeconds: 3600,
+    state: createStateSigner([SECRET], () => now),
+    now: () => now * 1000,
+    market,
+  });
+  const run = async (blocksLater: bigint) => {
+    head = 1_000_000n;
+    now = 1_000;
+    const talk = new Talk(tools);
+    await talk.offer();
+    await talk.pay();
+    await talk.call("verify_best_execution");
+    head += blocksLater;
+    now += Number(blocksLater) * 2;
+    const answer = await talk.call("next_seller");
+    assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 200));
+    talk.cid = answer.commitmentId as string;
+    talk.bag = { ...(answer.state as StateBag) };
+    // Whatever was answered can be paid for at once, and the refunded seller is out.
+    const paid = await talk.call("hsp_pay");
+    assert.equal(paid.ok, true, `${blocksLater} blocks later: ${paid.error}`);
+    assert.equal(answer.card!.past.length, 1);
+    assert.equal(answer.card!.offers.filter((o: any) => o.status === "chosen" || o.status === "open").some((o: any) => o.sellerId === answer.card!.past[0].sellerId), false);
+    return answer.card!;
+  };
+  const soon = await run(100n);
+  assert.deepEqual([soon.renewed, soon.blockNumber], [false, "1000000"]);
+  const late = await run(BigInt(MAX_BLOCK_AGE) - 10n);
+  assert.deepEqual([late.renewed, late.blockNumber], [true, (1_000_000n + BigInt(MAX_BLOCK_AGE) - 10n).toString()]);
+  const past = await run(BigInt(MAX_BLOCK_AGE) + 100n);
+  assert.equal(past.renewed, true);
+});
+
+test("a sealed token cut short, or with its tag cut short, is refused and never throws", () => {
+  const signer = createStateSigner([SECRET], () => 1_000);
+  const token = signer.sign("c", { cid: "c_one" }, 600, "c_one");
+  const [v, slot, payload] = token.split(".");
+  const bytes = Buffer.from(payload!, "base64url");
+  const macOf = (signed: string) => createHmac("sha256", SECRET).update(signed).digest("base64url");
+  // Re-signed with the right mac, so only the seal itself can refuse it.
+  const resigned = (b: Buffer) => {
+    const signed = `${v}.${slot}.${b.toString("base64url")}`;
+    return `${signed}.${macOf(signed)}`;
+  };
+  assert.equal(signer.read("c", resigned(bytes), "c_one").ok, true, "the mac is recomputed the way the server does");
+  for (const cut of [1, 5, 12, 13, 16, 20, 27, 28, 29]) assert.deepEqual(signer.read("c", resigned(bytes.subarray(0, cut)), "c_one"), { ok: false, error: "state_invalid" }, `${cut} bytes`);
+  const shortTag = Buffer.concat([bytes.subarray(0, 12), bytes.subarray(12, 24), bytes.subarray(28)]);
+  assert.deepEqual(signer.read("c", resigned(shortTag), "c_one"), { ok: false, error: "state_invalid" });
 });
