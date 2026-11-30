@@ -153,7 +153,8 @@ export function checkVerdict(card: VerdictCard, commitment: CommitmentCard | und
   if (comparison && !sameTca(comparison.tca.message, card.comparison.tca.message)) p.push("The verdict used another comparison.");
   const kind = expectedVerdict(cmp);
   if (card.verdict !== kind) p.push(`The comparison says ${kind}, the verdict says ${card.verdict}.`);
-  const share = expectedShare(kind, cmp.sold.diffBps);
+  // The verdict is judged on judgedDiffBps when the tools give it (fresh quotes count only beyond an allowance).
+  const share = expectedShare(kind, cmp.sold.judgedDiffBps !== undefined ? cmp.sold.judgedDiffBps : cmp.sold.diffBps);
   if (card.sellerShareBps !== share) p.push("The seller's share does not follow the rule.");
   if ((BigInt(card.seller.raw) + BigInt(card.buyer.raw)).toString() !== commitment.fee.raw) p.push("The split does not add up to the route fee.");
   const t = card.typedData;

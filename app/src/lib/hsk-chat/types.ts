@@ -109,7 +109,18 @@ export type ComparisonCard = CardBase & {
   toleranceBps: number;
   rows: ComparisonRow[];
   best: { label: string; routeHash: Hex; out: TokenAmount };
-  sold: { verdict: RowVerdict; rawVerdict: RowVerdict; diffBps: number | null; noiseBand: boolean };
+  sold: {
+    verdict: RowVerdict;
+    rawVerdict: RowVerdict;
+    /** The sold route against the best measured route (the TCA record's diffBps). */
+    diffBps: number | null;
+    /** Against the seller's own routes only. */
+    sellerDiffBps?: number | null;
+    /** The shortfall the verdict uses: fresh buyer quotes count only beyond an allowance. */
+    judgedDiffBps?: number | null;
+    freshAllowance?: boolean;
+    noiseBand: boolean;
+  };
   tca: { message: TcaMessage; structHash: Hex };
   vendorFailures: Array<{ vendor: string; reason: Untrusted }>;
 };

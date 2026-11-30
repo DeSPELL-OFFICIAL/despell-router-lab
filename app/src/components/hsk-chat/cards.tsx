@@ -294,7 +294,9 @@ export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardC
       <CheckBox
         check={check}
         okTitle="Same block as the promise"
-        items={`· sold route ${card.sold.diffBps === 0 ? "is the best" : `${card.sold.diffBps} bps`}${card.sold.noiseBand ? " (inside 2 bps noise)" : ""}`}
+        items={`· sold route ${card.sold.diffBps === 0 ? "is the best" : `${card.sold.diffBps} bps`}${
+          card.sold.freshAllowance && card.sold.judgedDiffBps != null ? `, judged ${card.sold.judgedDiffBps} bps (fresh-quote allowance)` : ""
+        }${card.sold.noiseBand ? " (inside 2 bps noise)" : ""}`}
         detail={[
           ["TCA struct hash", card.tca.structHash],
           ["Sold route hash", card.tca.message.routeHash],
