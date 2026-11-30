@@ -232,9 +232,11 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   // the instructions and tool list and, in later steps, at most the earlier steps' output and tool views. Its size
   // bounds each step, so the reservation is an upper bound and so is the partial settlement below.
   const modelMessages = await convertToModelMessages(messages, { tools, ignoreIncompleteToolCalls: true });
-  const sentChars = JSON.stringify(modelMessages).length;
-  if (sentChars > deps.limits.maxTotalChars * 3) return jsonError(413, "conversation_too_long", "This conversation is at its length limit. Start a new one.");
-  const perStep = { inputTokens: Math.ceil((sentChars + MAX_STEPS * (MAX_OUTPUT_TOKENS * 4 + 1_000)) / 3) + 3_000, outputTokens: MAX_OUTPUT_TOKENS };
+  // Worst case one token per UTF-8 byte (no tokenizer gives more), so the bound holds for any script.
+  const sentBytes = new TextEncoder().encode(JSON.stringify(modelMessages)).length;
+  if (sentBytes > deps.limits.maxTotalChars * 3) return jsonError(413, "conversation_too_long", "This conversation is at its length limit. Start a new one.");
+  // Later steps add at most the earlier steps' output (MAX_OUTPUT_TOKENS each) and a capped tool view (under 1 KB).
+  const perStep = { inputTokens: sentBytes + MAX_STEPS * (MAX_OUTPUT_TOKENS + 1_024) + 4_000, outputTokens: MAX_OUTPUT_TOKENS };
   const settle = deps.reserve ? deps.reserve({ inputTokens: perStep.inputTokens * MAX_STEPS, outputTokens: perStep.outputTokens * MAX_STEPS }) : () => {};
   if (!settle) return jsonError(503, "budget_spent", "Today's demo budget for the model is used up. Try again tomorrow (UTC).");
   const used = { inputTokens: 0, outputTokens: 0 };

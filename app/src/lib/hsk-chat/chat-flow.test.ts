@@ -223,10 +223,17 @@ describe("tool runner edges", () => {
     const reply = await readAssistant(await handleChat({ messages: [user("Buy WETH with 5 USDC on Base.")] }, deps));
     expect(toolParts(reply).length).toBeGreaterThan(0);
     // Bounded by the converted conversation's size limit, whatever the page sends.
-    expect(seen[0].inputTokens).toBeLessThanOrEqual(4 * (Math.ceil((limits.maxTotalChars * 3 + 4 * (400 * 4 + 1_000)) / 3) + 3_000));
+    expect(seen[0].inputTokens).toBeLessThanOrEqual(4 * (limits.maxTotalChars * 3 + 4 * (400 + 1_024) + 4_000));
     expect(settled).toHaveLength(1);
     const closed = await handleChat({ messages: [user("hi")] }, { ...deps, reserve: () => null });
     expect(closed.status).toBe(503);
+  });
+
+  it("counts model input in bytes, so text in any script stays inside the bound", async () => {
+    const deps = { model: makeChatModel({ kind: "stub" }), runTool: runStubTool, limits };
+    // 400 characters of 3-byte text per message is within the per-message limit; enough of them exceed the byte bound.
+    const many = Array.from({ length: 35 }, () => user("가".repeat(limits.maxInputChars)));
+    expect((await handleChat({ messages: many }, { ...deps, limits: { ...limits, maxTotalChars: 14_000 } })).status).toBe(413);
   });
 
   it("refuses a conversation whose model input is too large, whatever part carries it", async () => {
