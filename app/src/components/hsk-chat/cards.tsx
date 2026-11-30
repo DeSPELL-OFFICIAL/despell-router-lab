@@ -14,6 +14,7 @@ import {
   checkSwap,
   checkVerdict,
   HASHKEY_CHAIN_ID,
+  promiseResult,
   type Check,
 } from "@/lib/hsk-chat/checks";
 import { mergeState, type HskState } from "@/lib/hsk-chat/state";
@@ -54,11 +55,14 @@ export type CardContext = {
 
 const HSK_EXPLORER = "https://hsk.blockscout.com";
 
-const TX_EXPLORERS: Record<number, string> = { 8453: "https://base.blockscout.com", [HASHKEY_CHAIN_ID]: HSK_EXPLORER };
+const TX_EXPLORERS = new Map<number, string>([
+  [8453, "https://base.blockscout.com"],
+  [HASHKEY_CHAIN_ID, HSK_EXPLORER],
+]);
 
 /** A transaction on Blockscout (Base and HashKey Chain); null for a chain this page does not know, never a guessed link. */
 export function explorerTx(chainId: number, hash: string): string | null {
-  const base = TX_EXPLORERS[chainId];
+  const base = TX_EXPLORERS.get(chainId);
   return base ? `${base}/tx/${hash}` : null;
 }
 
@@ -272,16 +276,31 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
 
 const VERDICT_TEXT: Record<string, string> = { best: "Best", within_tolerance: "Within tolerance", worse: "Worse", reverted: "Reverted" };
 
-/** "Best" only when the sold route really gave the most; a route passed by the noise or fresh-quote allowance says so. */
-export function comparisonPill(card: ComparisonCard): string {
+/** Counted from the rows (checks.ts); the answer's own word only when its promise card is not at hand. Null when there is none. */
+function countedPromise(card: ComparisonCard, commitment: CommitmentCard | undefined) {
+  return commitment ? promiseResult(card, commitment) : (card.promise ?? null);
+}
+
+/** "Best" only when the promise was kept and the sold route really gave the most; a route passed by the noise or fresh-quote allowance says so. */
+export function comparisonPill(card: ComparisonCard, commitment?: CommitmentCard): string {
+  const promise = countedPromise(card, commitment);
+  if (!promise) return "Promise not checked";
+  if (!promise.kept) return "Promise broken";
   return card.sold.verdict === "best" && card.sold.diffBps !== 0 ? "Within allowance" : VERDICT_TEXT[card.sold.verdict] ?? "";
+}
+
+function promiseNote(promise: ReturnType<typeof countedPromise>): string | undefined {
+  if (!promise || promise.shortBps === null) return undefined;
+  if (promise.shortBps === 0) return "at least what was promised";
+  return `${-promise.shortBps} bps less than promised${promise.noiseBand ? ", inside 2 bps noise" : ""}`;
 }
 
 export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardContext }) {
   const check = checkComparison(card, ctx.commitment);
-  const tone = card.sold.verdict === "best" ? "ok" : card.sold.verdict === "within_tolerance" ? "partial" : "stop";
+  const promise = countedPromise(card, ctx.commitment);
+  const tone = !promise?.kept ? "stop" : card.sold.verdict === "best" ? "ok" : card.sold.verdict === "within_tolerance" ? "partial" : "stop";
   return (
-    <CardShell title="Same-block check" scope={`· ${card.chain.name} · block ${card.blockNumber}`} kind="same_block_comparison" meta={<Pill accent={tone === "ok"}>{comparisonPill(card)}</Pill>}>
+    <CardShell title="Same-block check" scope={`· ${card.chain.name} · block ${card.blockNumber}`} kind="same_block_comparison" meta={<Pill accent={tone === "ok"}>{comparisonPill(card, ctx.commitment)}</Pill>}>
       <p className="hsk-basis">{card.basis}. Tolerance {card.toleranceBps} bps.</p>
       <div className="lab-table-wrap">
         <table className="lab-table hsk-table">
@@ -306,6 +325,11 @@ export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardC
             ))}
           </tbody>
         </table>
+      </div>
+      <div className="ds-rows">
+        <Row k={!promise ? "Promise not checked" : promise.kept ? "Promise kept" : "Promise broken"} note={promiseNote(promise)}>
+          {card.promise ? `promised ${trimAmount(card.promise.promised.formatted)}, gave ${card.promise.measured ? trimAmount(card.promise.measured.formatted) : "nothing (reverted)"}` : "—"}
+        </Row>
       </div>
       {card.vendorFailures.length > 0 && (
         <p className="hsk-basis">Not measured: {card.vendorFailures.map((f) => `${f.vendor} (${f.reason.untrusted_text})`).join(", ")}</p>
@@ -362,10 +386,11 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
         <Row k="Seller gets" note={`${card.sellerShareBps / 100}% of the fee`}>
           {card.seller.formatted} {card.seller.token}
         </Row>
-        <Row k="You get back">
+        <Row k="You get back" note={card.verdict === "refund" && !signed ? "refund: waiting for your signature" : undefined}>
           {card.buyer.formatted} {card.buyer.token}
         </Row>
-        <Row k="Why">{card.reason}</Row>
+        <Row k="Promise">{card.why?.promise ?? "—"}</Row>
+        <Row k="Best execution">{card.why?.bestExecution ?? "—"}</Row>
         <Row k="Signer">
           <span className="ds-mono">{short(card.signer)}</span>
         </Row>
@@ -376,6 +401,7 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
         okTitle="Verdict follows the comparison"
         items="· kind · share · promise · TCA"
         detail={[
+          ["Reason", card.reason],
           ["Digest", card.digest],
           ["Domain", `${String(card.typedData.domain.name)} v${String(card.typedData.domain.version)}`],
           ["Promise hash", String(card.typedData.message.promiseHash)],

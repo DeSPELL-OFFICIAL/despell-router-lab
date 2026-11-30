@@ -102,6 +102,18 @@ export type TcaMessage = {
   diffBps: number;
 };
 
+/** Whether the sold route gave what was promised at block N. `kept` is the tools' answer; the card counts it again. */
+export type PromiseResult = {
+  promised: TokenAmount;
+  /** What the sold route gave; null when it reverted. */
+  measured: TokenAmount | null;
+  /** 0 when it gave at least what was promised, else how many bps less (rounded up); null when it reverted. */
+  shortBps: number | null;
+  kept: boolean;
+  /** Kept only thanks to the 2 bps noise band. */
+  noiseBand: boolean;
+};
+
 export type ComparisonCard = CardBase & {
   kind: "same_block_comparison";
   commitmentId?: string;
@@ -111,6 +123,7 @@ export type ComparisonCard = CardBase & {
   toleranceBps: number;
   rows: ComparisonRow[];
   best: { label: string; routeHash: Hex; out: TokenAmount };
+  promise: PromiseResult;
   sold: {
     verdict: RowVerdict;
     rawVerdict: RowVerdict;
@@ -137,6 +150,9 @@ export type VerdictCard = CardBase & {
   seller: TokenAmount;
   buyer: TokenAmount;
   reason: string;
+  promiseKept: boolean;
+  /** Was the promise kept, and was the route the best: two answers, shown separately. */
+  why: { promise: string; bestExecution: string };
   comparison: ComparisonCard;
   signer: Hex;
   typedData: TypedData;

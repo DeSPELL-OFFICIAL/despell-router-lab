@@ -348,6 +348,8 @@ function comparisonFor(c: Commitment): ComparisonCard {
   }
   const soldRow = rows[0];
   const noiseBand = soldRow.diffBps! < 0 && soldRow.diffBps! >= -2;
+  const shortBps = diffBpsOf(q.soldOut, BigInt(c.card.promisedOut.raw));
+  const kept = shortBps >= -2;
   return {
     kind: "same_block_comparison",
     commitmentId: c.id,
@@ -357,6 +359,7 @@ function comparisonFor(c: Commitment): ComparisonCard {
     toleranceBps: c.card.toleranceBps,
     rows,
     best: { label: best.label, routeHash: best.routeHash, out: best.out! },
+    promise: { promised: c.card.promisedOut, measured: weth(q.soldOut), shortBps, kept, noiseBand: kept && shortBps < 0 },
     sold: { verdict: noiseBand ? "best" : soldRow.verdict, rawVerdict: soldRow.verdict, diffBps: soldRow.diffBps, noiseBand },
     tca: {
       message: { chainId: String(BASE.id), blockNumber: BLOCK, routeHash: soldHash, bestRouteHash: best.routeHash, routeOut: soldRow.out!.raw, bestOut: bestOut.toString(), diffBps: soldRow.diffBps! },
@@ -414,7 +417,7 @@ function verdict(args: Record<string, unknown>, now: number): ToolAnswer {
   if (!c.payment.confirmed) return err("payment_not_confirmed", "The payment is not confirmed yet.");
   c.comparison ??= comparisonFor(c);
   const cmp = c.comparison;
-  const kind: VerdictKind = cmp.sold.verdict === "best" ? "buy" : cmp.sold.verdict === "within_tolerance" ? "partial" : "refund";
+  const kind: VerdictKind = !cmp.promise.kept ? "refund" : cmp.sold.verdict === "best" ? "buy" : cmp.sold.verdict === "within_tolerance" ? "partial" : "refund";
   const share = shareFor(kind, cmp.sold.diffBps);
   const fee = BigInt(FEE_RAW);
   const sellerRaw = (fee * BigInt(share)) / 10_000n;
@@ -447,6 +450,11 @@ function verdict(args: Record<string, unknown>, now: number): ToolAnswer {
     seller: usdc(sellerRaw),
     buyer: usdc(fee - sellerRaw),
     reason,
+    promiseKept: cmp.promise.kept,
+    why: {
+      promise: cmp.promise.kept ? `The sold route gave what was promised at block ${BLOCK}.` : `The sold route gave ${-cmp.promise.shortBps!} bps less than promised at block ${BLOCK}: the promise was broken.`,
+      bestExecution: reason,
+    },
     comparison: cmp,
     signer: c.payment.payer,
     typedData,

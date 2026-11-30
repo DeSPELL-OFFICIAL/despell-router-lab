@@ -68,7 +68,7 @@ describe("/hsk first screen", () => {
 
 describe("words say only what happened", () => {
   const comparison = (sold: Partial<ComparisonCard["sold"]>) =>
-    ({ ok: true, card: { kind: "same_block_comparison", sold: { verdict: "best", rawVerdict: "best", diffBps: 0, noiseBand: false, ...sold }, badges: [] } }) as unknown as ToolAnswer;
+    ({ ok: true, card: { kind: "same_block_comparison", promise: { kept: true, shortBps: 0, noiseBand: false }, sold: { verdict: "best", rawVerdict: "best", diffBps: 0, noiseBand: false, ...sold }, badges: [] } }) as unknown as ToolAnswer;
 
   it("tells the model if the promise is signed, and if the sold route gave the most", () => {
     const promise = { ok: true, card: { kind: "seller_commitment", router: { status: "simulated" }, badges: [] } } as unknown as ToolAnswer;

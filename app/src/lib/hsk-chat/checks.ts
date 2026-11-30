@@ -14,6 +14,9 @@ export type Check = { ok: boolean; problems: string[] };
 /** hsk/src/constants.ts: the buyer's fresh quotes count against the seller only beyond this many bps. */
 export const FRESH_QUOTE_BAND_BPS = 10;
 
+/** hsk/src/constants.ts: a shortfall of at most this many bps counts as none. */
+export const NOISE_BAND_BPS = 2;
+
 /** approve, transfer, transferFrom, increaseAllowance, permit (EIP-2612), permit (DAI): never a swap. */
 const TOKEN_SELECTORS = new Set(["0x095ea7b3", "0xa9059cbb", "0x23b872dd", "0x39509351", "0xd505accf", "0x8fcbaf0c"]);
 
@@ -98,6 +101,23 @@ export function checkPaymentToSign(
   return done(p);
 }
 
+/**
+ * Was the promised output kept, counted from the signed promise and the sold route's own row, not from what the answer
+ * says about it. Null when there is nothing to count from: no promised amount, one that is not the hashed promise's, or
+ * no sold row.
+ */
+export function promiseResult(card: ComparisonCard, commitment: CommitmentCard): { kept: boolean; shortBps: number | null; noiseBand: boolean } | null {
+  const raw = commitment.promisedOut?.raw;
+  if (typeof raw !== "string" || !/^[1-9]\d{0,77}$/.test(raw)) return null;
+  if (String(commitment.promise.message.promisedOut) !== raw || digestOf(commitment.promise) !== commitment.promiseHash) return null;
+  const sold = card.rows.find((r) => r.sold);
+  if (!sold) return null;
+  if (!sold.out || sold.verdict === "reverted") return { kept: false, shortBps: null, noiseBand: false };
+  const shortBps = diffBps(BigInt(sold.out.raw), BigInt(raw));
+  const kept = shortBps >= -NOISE_BAND_BPS;
+  return { kept, shortBps, noiseBand: kept && shortBps < 0 };
+}
+
 export function checkComparison(card: ComparisonCard, commitment: CommitmentCard | undefined): Check {
   const p: string[] = [];
   if (!commitment) return done(["No promise for this comparison."]);
@@ -125,11 +145,27 @@ export function checkComparison(card: ComparisonCard, commitment: CommitmentCard
       p.push("The judged shortfall does not add up from the rows.");
     }
   }
+  const counted = promiseResult(card, commitment);
+  const said = card.promise;
+  if (!counted) p.push("The promised output cannot be checked.");
+  if (!said) p.push("The comparison does not say whether the promise was kept.");
+  else if (
+    counted &&
+    (said.kept !== counted.kept ||
+      said.shortBps !== counted.shortBps ||
+      said.noiseBand !== counted.noiseBand ||
+      said.promised?.raw !== commitment.promisedOut.raw ||
+      (said.measured?.raw ?? null) !== (counted.shortBps === null ? null : sold!.out!.raw))
+  ) {
+    p.push("The promise result does not match the rows.");
+  }
   const t = card.tca.message;
+  // A sold route that reverted received nothing: 0 out, -10000 bps in the record.
+  const reverted = sold?.verdict === "reverted" && !sold.out;
   if (t.blockNumber !== card.blockNumber || String(t.chainId) !== String(card.chain.id)) p.push("The TCA record names another block.");
-  if (sold && (t.routeHash.toLowerCase() !== sold.routeHash.toLowerCase() || t.routeOut !== sold.out?.raw)) p.push("The TCA record is not the sold route.");
+  if (sold && (t.routeHash.toLowerCase() !== sold.routeHash.toLowerCase() || t.routeOut !== (reverted ? "0" : sold.out?.raw))) p.push("The TCA record is not the sold route.");
   if (t.bestRouteHash.toLowerCase() !== card.best.routeHash.toLowerCase() || t.bestOut !== card.best.out.raw) p.push("The TCA record is not the best route.");
-  if (t.diffBps !== card.sold.diffBps) p.push("The TCA record's difference does not match.");
+  if (t.diffBps !== (reverted ? -10_000 : card.sold.diffBps)) p.push("The TCA record's difference does not match.");
   return done(p);
 }
 
@@ -140,7 +176,9 @@ function sameTca(a: TcaMessage, b: TcaMessage): boolean {
   return TCA_FIELDS.every((f) => String(a[f]).toLowerCase() === String(b[f]).toLowerCase());
 }
 
-export function expectedVerdict(cmp: ComparisonCard): VerdictKind {
+/** A broken promise is a refund whatever the route's rank; one that cannot be counted is never a sale. */
+export function expectedVerdict(cmp: ComparisonCard, commitment: CommitmentCard): VerdictKind {
+  if (!promiseResult(cmp, commitment)?.kept) return "refund";
   return cmp.sold.verdict === "best" ? "buy" : cmp.sold.verdict === "within_tolerance" ? "partial" : "refund";
 }
 
@@ -165,7 +203,8 @@ export function checkVerdict(card: VerdictCard, commitment: CommitmentCard | und
   const cmpCheck = checkComparison(cmp, commitment);
   p.push(...cmpCheck.problems);
   if (comparison && !sameTca(comparison.tca.message, card.comparison.tca.message)) p.push("The verdict used another comparison.");
-  const kind = expectedVerdict(cmp);
+  const kind = expectedVerdict(cmp, commitment);
+  if (card.promiseKept !== promiseResult(cmp, commitment)?.kept) p.push("The verdict says otherwise about the promise.");
   if (card.verdict !== kind) p.push(`The comparison says ${kind}, the verdict says ${card.verdict}.`);
   // The verdict is judged on judgedDiffBps when the tools give it (fresh quotes count only beyond an allowance).
   const share = expectedShare(kind, cmp.sold.judgedDiffBps !== undefined ? cmp.sold.judgedDiffBps : cmp.sold.diffBps);
