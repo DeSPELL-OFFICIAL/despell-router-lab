@@ -4,7 +4,7 @@
   The tools keep nothing in server memory. Each answer hands back the facts it
   established as tokens, and the next call presents them again:
 
-    c  the commitment (seller_commitment)
+    c  the commitment and its round (seller_offers, next_seller)
     k  a comparison (verify_best_execution)
     p  a payment (hsp_pay and the payment card's actions)
     v  a verdict (verdict)

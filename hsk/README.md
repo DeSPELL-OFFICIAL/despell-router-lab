@@ -175,10 +175,13 @@ it; Birch is on either side. Which seller comes up is what the block's hash says
 such. In most rounds the buyer's own quotes were taken at the same moment as the sellers' routes; four rounds used
 quotes fetched 20 seconds later (LI.FI 0/0/4, OpenOcean 3/1/0, Uniswap 4/0/0).
 
-Limits: the server picks block N as a recent block, so the pick is decided by a hash nobody can aim at, but not one the
-server cannot see before it answers; that is a small freedom for the server. A sealed `c` is encrypted with a key
-derived from `HSK_STATE_SECRET` and can be read by the operator. The routes are public information anyway: hiding
-them is so that a buyer cannot copy a route without paying for it.
+Limits:
+
+- The server chooses block N (the head minus two), whose hash exists by then, so whoever runs the server could ask again
+  until the hash suits. The code does not, but nothing outside the server proves it. A visitor can also ask again and get
+  another block; what the next pick sells is as hidden as the last.
+- A sealed `c` is hidden from the visitor and the model, not from the operator, who holds `HSK_STATE_SECRET`.
+- The sellers' promises are made at one block by one server, not by independent parties.
 
 ### 2. `hsp_pay`
 
