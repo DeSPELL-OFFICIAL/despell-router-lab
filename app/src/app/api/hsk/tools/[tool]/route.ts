@@ -47,7 +47,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ too
   // Counted only for a well-formed request. A measuring tool first passes this caller's own share, then the counter
   // it shares with the /hsk chat and its cards, so one caller cannot use up the chat's checks.
   const allowed = MEASURING_TOOLS.has(tool)
-    ? takePerAddress(callerAddress(request.headers), MEASURING_PER_ADDRESS) && takeMeasuringCall(tool)
+    ? takePerAddress(callerAddress(request.headers), MEASURING_PER_ADDRESS) && takeMeasuringCall(tool, "public")
     : takeOther();
   if (!allowed) return refuse(429, "rate_limited", "Too many calls right now. Try again in a minute.");
   return Response.json(await runHskTool(tool, args), { headers: { "cache-control": "no-store" } });

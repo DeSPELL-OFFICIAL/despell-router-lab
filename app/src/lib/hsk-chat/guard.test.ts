@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatLimits, chatModelConfig, createBudget, createChatGate } from "./guard";
+import { callerAddress, chatLimits, chatModelConfig, createBudget, createChatGate } from "./guard";
 
 describe("/hsk chat guard", () => {
   it("stays closed without a base URL and a key, and never runs the scripted model on production", () => {
@@ -48,5 +48,12 @@ describe("/hsk chat guard", () => {
   it("uses small defaults and ignores nonsense values", () => {
     expect(chatLimits({})).toMatchObject({ perAddressPerMinute: 6, globalPerMinute: 30, maxMessages: 40, maxInputChars: 400, maxTotalChars: 12_000, dailyBudgetUsd: 1 });
     expect(chatLimits({ HSK_CHAT_RPM: "-3", HSK_CHAT_DAILY_BUDGET_USD: "lots" })).toMatchObject({ perAddressPerMinute: 6, dailyBudgetUsd: 1 });
+  });
+
+  it("takes the caller's address from the platform's own headers first", () => {
+    expect(callerAddress(new Headers({ "x-vercel-forwarded-for": "1.1.1.1", "x-forwarded-for": "9.9.9.9" }))).toBe("1.1.1.1");
+    expect(callerAddress(new Headers({ "x-real-ip": "2.2.2.2", "x-forwarded-for": "9.9.9.9" }))).toBe("2.2.2.2");
+    expect(callerAddress(new Headers({ "x-forwarded-for": "3.3.3.3, 10.0.0.1" }))).toBe("3.3.3.3");
+    expect(callerAddress(new Headers())).toBe("unknown");
   });
 });
