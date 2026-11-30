@@ -102,7 +102,7 @@ function shop(checkedOut: (out: bigint) => bigint | null) {
       measure: async (_leg, r) => {
         const out = outs[r.name]! * 1_000_000_000_000n;
         const given = r.label === "sold" ? checkedOut(out) : out;
-        return given === null ? { kind: "reverted", reason: "execution reverted", gasUsed: null } : { kind: "ok", out: given, sent: 5_000_000n, gasUsed: 100_000 };
+        return given === null ? { kind: "reverted", cause: "execution", reason: "execution reverted", gasUsed: null } : { kind: "ok", out: given, sent: 5_000_000n, gasUsed: 100_000 };
       },
     },
   });

@@ -13,7 +13,7 @@
 */
 
 import { encodeFunctionData, getAddress, isAddress, isAddressEqual, isHex, recoverTypedDataAddress, size, type Address, type Hex } from "viem";
-import { buyerCheck, soldJudgement, type BuyerCheck, type BuyerFailure } from "./buyer.ts";
+import { buyerCheck, isPromiseCheck, soldJudgement, type BuyerCheck, type BuyerFailure } from "./buyer.ts";
 import { isCommitmentId, isScene, readCommitment, type Commitment, type Scene } from "./commitment.ts";
 import { MAX_COMMITMENT_TOKEN_CHARS, stateBagOf, type StateBag, type StateSigner, type StateSlot } from "./state.ts";
 import {
@@ -384,7 +384,8 @@ export function createHskTools(config: HskToolsConfig) {
     if (bag.k) {
       const read = signer.read<CheckState>("k", bag.k);
       if (!read.ok) return refuse(read.error, { slot: "k" });
-      if (!sameCommitment(read.value) || read.value.check?.commitmentId !== cid || !Array.isArray(read.value.check?.rows)) return refuse("state_invalid", { slot: "k" });
+      // A comparison from before the promised output was checked has no `promise`: never judged, compared again.
+      if (!sameCommitment(read.value) || read.value.check?.commitmentId !== cid || !Array.isArray(read.value.check?.rows) || !isPromiseCheck(read.value.check.promise)) return refuse("state_invalid", { slot: "k" });
       k = { check: read.value.check, digest: read.digest };
     }
     let p: Loaded["p"] = null;
@@ -435,6 +436,13 @@ export function createHskTools(config: HskToolsConfig) {
         revert: row.revert === null ? null : untrusted(row.revert),
       })),
       best: check.best ? { label: check.best.label, vendor: check.best.vendor, name: check.best.name, routeHash: check.best.routeHash, out: amountView(BigInt(check.best.out), BASE_WETH) } : null,
+      promise: {
+        promised: amountView(BigInt(check.promise.promisedOut), BASE_WETH),
+        measured: check.promise.measuredOut === null ? null : amountView(BigInt(check.promise.measuredOut), BASE_WETH),
+        shortBps: check.promise.shortBps,
+        kept: check.promise.kept,
+        noiseBand: check.promise.noiseBand,
+      },
       sold: check.sold,
       tca: check.tca ? { message: check.tca, structHash: check.tcaHash } : null,
       vendorFailures: check.vendorFailures.map((f) => ({ vendor: f.vendor, reason: untrusted(f.reason) })),
@@ -576,7 +584,31 @@ export function createHskTools(config: HskToolsConfig) {
     return { ok: true, card: { ...comparisonCard(ran.check), fixedByVerdict: false, mode, badges }, state: { k: ran.token } };
   }
 
+  /** Was the promise kept: the sold route's output at block N against what was promised. */
+  function promiseReason(check: BuyerCheck): string {
+    const { promise, blockNumber: block } = check;
+    const promised = amountView(BigInt(promise.promisedOut), BASE_WETH).formatted;
+    if (promise.measuredOut === null) return `The seller promised at least ${promised} WETH at block ${block}; the sold route reverted there: the promise was broken.`;
+    const measured = amountView(BigInt(promise.measuredOut), BASE_WETH).formatted;
+    const short = Math.abs(promise.shortBps ?? 0);
+    if (!promise.kept) return `The seller promised at least ${promised} WETH at block ${block}; the sold route gave ${measured} WETH, ${short} bps less: the promise was broken.`;
+    if (promise.noiseBand) return `The seller promised at least ${promised} WETH at block ${block}; the sold route gave ${measured} WETH, ${short} bps less, within the 2 bps noise band: the promise counts as kept.`;
+    return `The seller promised at least ${promised} WETH at block ${block}; the sold route gave ${measured} WETH: the promise was kept.`;
+  }
+
+  /** Was it the best: the sold route against every route measured at block N. Says nothing about the fee. */
+  function bestReason(check: BuyerCheck): string {
+    const block = check.blockNumber;
+    const judged = Math.abs(check.sold.judgedDiffBps ?? 0);
+    if (check.sold.verdict === "reverted") return `The sold route reverted at block ${block}.`;
+    if (check.sold.verdict === "best") return check.sold.noiseBand ? `The sold route was ${judged} bps short of the best at block ${block}, within the 2 bps noise band.` : `The sold route gave the best output at block ${block}${check.sold.freshAllowance ? ", counting the freshness allowance" : ""}.`;
+    const side = check.sold.verdict === "within_tolerance" ? "within" : "beyond";
+    return `The sold route was ${judged} bps short of the best at block ${block}, ${side} the promised ${check.toleranceBps} bps.`;
+  }
+
+  /** The line that decided the verdict. */
   function reasonFor(draft: Pick<VerdictDraft, "kind" | "sellerShareBps">, check: BuyerCheck): string {
+    if (!check.promise.kept) return `${promiseReason(check)} Full refund.`;
     const block = check.blockNumber;
     const judged = Math.abs(check.sold.judgedDiffBps ?? 0);
     // When a fresh buyer quote decided the shortfall, say how it was counted.
@@ -590,7 +622,6 @@ export function createHskTools(config: HskToolsConfig) {
     if (draft.kind === "partial") {
       return `The sold route was ${judged} bps short of the best at block ${block}${fresh}, within the promised ${check.toleranceBps} bps: the seller keeps ${draft.sellerShareBps / 100}% of the fee (10000 + diffBps x ${PARTIAL_SHARE_K}).`;
     }
-    if (check.sold.verdict === "reverted") return `The sold route reverted at block ${block}: full refund.`;
     return `The sold route was ${judged} bps short of the best at block ${block}${fresh}, beyond the promised ${check.toleranceBps} bps: full refund.`;
   }
 
@@ -663,6 +694,8 @@ export function createHskTools(config: HskToolsConfig) {
         seller: amountView(BigInt(made.draft.sellerAmount), token),
         buyer: amountView(BigInt(made.draft.buyerAmount), token),
         reason: reasonFor(made.draft, check),
+        promiseKept: check.promise.kept,
+        why: { promise: promiseReason(check), bestExecution: bestReason(check) },
         comparison: comparisonCard(check),
         signer: made.message.buyer,
         typedData: verdictTypedDataJson(made.message),

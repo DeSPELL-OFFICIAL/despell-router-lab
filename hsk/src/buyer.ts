@@ -15,6 +15,12 @@
   all routes + allowance); then the 1-2 bps noise band. The TCA record keeps what
   was measured: the sold route against the best route of all three kinds.
 
+  That answers "was it the best". The promise also says "at least promisedOut at
+  block N", and that is answered on its own: the sold route's measured output
+  against promisedOut (the same calldata at the same block gives what it gave the
+  seller, so an honest promise is kept exactly). More than 2 bps short of it, or
+  reverted, the promise is broken: a refund, however the route ranks.
+
   Fails closed:
   - the promise has expired: no comparison (the seller only promised until then);
   - the sold route cannot be measured, or the node no longer has block N: no comparison;
@@ -23,8 +29,8 @@
   listed with the vendor failures (leaving one out can only help the seller).
 */
 
-import { BASE_USDC, BASE_WETH, FRESH_QUOTE_BAND_BPS, SIM_TAKER } from "./constants.ts";
-import { compareRoutes, verdictFor, type RouteVerdict } from "./compare.ts";
+import { BASE_USDC, BASE_WETH, FRESH_QUOTE_BAND_BPS, NOISE_BAND_BPS, SIM_TAKER } from "./constants.ts";
+import { compareRoutes, shortfallBps, verdictFor, type RouteVerdict } from "./compare.ts";
 import type { Commitment } from "./commitment.ts";
 import { MIN_MEASURED_ROUTES, type MarketDeps } from "./seller.ts";
 import { measureRoute, readBalance, type Measurement, type RouteLeg } from "./simulate.ts";
@@ -52,14 +58,44 @@ export type CheckRow = {
   readonly revert: string | null;
 };
 
+/** Whether the sold route gave what was promised at block N. */
+export type PromiseCheck = {
+  /** Base units, as signed. */
+  readonly promisedOut: string;
+  /** What the sold route gave at block N; null when it reverted. */
+  readonly measuredOut: string | null;
+  /** 0 when it gave at least what was promised, else how many bps less (rounded up, so any shortfall is at least -1); null when it reverted. */
+  readonly shortBps: number | null;
+  /** Gave at least what was promised, or at most 2 bps less. */
+  readonly kept: boolean;
+  /** Kept only thanks to the 2 bps noise band. */
+  readonly noiseBand: boolean;
+};
+
+export function checkPromise(promisedOut: bigint, sold: { readonly kind: "ok"; readonly out: bigint } | { readonly kind: "reverted" }): PromiseCheck {
+  if (sold.kind === "reverted") return { promisedOut: promisedOut.toString(), measuredOut: null, shortBps: null, kept: false, noiseBand: false };
+  const shortBps = shortfallBps(sold.out, promisedOut) ?? 0;
+  const kept = shortBps >= -NOISE_BAND_BPS;
+  return { promisedOut: promisedOut.toString(), measuredOut: sold.out.toString(), shortBps, kept, noiseBand: kept && shortBps < 0 };
+}
+
+/** Reads a PromiseCheck back from a signed comparison. False for anything else (a comparison made before it existed). */
+export function isPromiseCheck(value: unknown): value is PromiseCheck {
+  const p = value as PromiseCheck | null;
+  return !!p && typeof p === "object" && typeof p.kept === "boolean" && typeof p.noiseBand === "boolean" && typeof p.promisedOut === "string" && (p.measuredOut === null || typeof p.measuredOut === "string") && (p.shortBps === null || typeof p.shortBps === "number");
+}
+
 export type BuyerCheck = {
   readonly commitmentId: string;
   readonly blockNumber: string;
   readonly toleranceBps: number;
   readonly rows: readonly CheckRow[];
   readonly best: { readonly label: string; readonly vendor: Vendor; readonly name: string; readonly routeHash: Hex; readonly out: string } | null;
+  /** Was the promised output kept? The buyer refunds a broken promise whatever `sold` says. */
+  readonly promise: PromiseCheck;
+  /** Was it the best? */
   readonly sold: {
-    /** The verdict the buyer acts on (from judgedDiffBps, after the noise band). */
+    /** The best-execution verdict (from judgedDiffBps, after the noise band). */
     readonly verdict: RouteVerdict;
     /** The sold route against the best of all routes, as measured (the TCA's diffBps). */
     readonly rawVerdict: RouteVerdict;
@@ -204,6 +240,7 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
       toleranceBps,
       rows,
       best: bestRow ? { label: bestRow.label, vendor: bestRow.vendor, name: bestRow.name, routeHash: bestRow.routeHash, out: comparison.bestOut.toString() } : null,
+      promise: checkPromise(BigInt(commitment.promise.promisedOut), kept[0]!.m.kind === "ok" ? { kind: "ok", out: kept[0]!.m.out } : { kind: "reverted" }),
       sold: {
         verdict: band.verdict,
         rawVerdict: soldJudgement.verdict,
@@ -221,8 +258,12 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
   };
 }
 
-/** What the verdict is drawn from: the judged verdict and shortfall (verdict.ts verdictDraft). */
+/**
+  What the verdict is drawn from (verdict.ts verdictDraft): the judged verdict and shortfall when the promise was
+  kept, and a refund ("worse") when it was not.
+*/
 export function soldJudgement(check: BuyerCheck): { readonly verdict: RouteVerdict; readonly diffBps: number | null } {
+  if (!check.promise.kept) return { verdict: check.sold.verdict === "reverted" ? "reverted" : "worse", diffBps: check.sold.judgedDiffBps };
   return { verdict: check.sold.verdict, diffBps: check.sold.judgedDiffBps };
 }
 
