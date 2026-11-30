@@ -7,6 +7,7 @@
   process's memory for an hour.
 */
 
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { getAddress, isAddress, isAddressEqual, isHex, recoverTypedDataAddress, size, type Address, type Hex } from "viem";
 import { buyerCheck, type BuyerCheck, type BuyerFailure } from "./buyer.ts";
 import { isCommitmentId, isScene, readCommitment, type Commitment, type Scene } from "./commitment.ts";
@@ -255,8 +256,12 @@ export function createHskTools(config: HskToolsConfig) {
   const now = config.now ?? Date.now;
   const market: MarketDeps & { readonly quoteOne?: typeof quoteOneVendor } = { rpc: config.baseRpc, now, ...config.market };
   const entries = new Map<string, Entry>();
-  /** Payments this process opened: which commitment they pay for, and the payer fixed by the first prepare. */
-  const flows = new Map<string, { commitmentId: string; payer: Address | null }>();
+  /**
+    Payments this process opened: which commitment they pay for, the payer fixed by the first prepare, and the
+    pay token. The pay token is handed out once, by the hsp_pay call that opened the payment, and every card action
+    must present it: knowing a commitment id (it may show in a chat transcript) is not enough to act on its payment.
+  */
+  const flows = new Map<string, { commitmentId: string; payer: Address | null; token: string }>();
   let deployments: { at: number; settlement: Deployment; record177: Deployment } | null = null;
 
   async function deploymentStatus() {
@@ -400,7 +405,7 @@ export function createHskTools(config: HskToolsConfig) {
     };
   }
 
-  async function payCard(entry: Entry, flow: HspFlow): Promise<ToolAnswer> {
+  async function payCard(entry: Entry, flow: HspFlow, payToken: string | null): Promise<ToolAnswer> {
     const { mode, badges } = await modeAndBadges();
     return {
       ok: true,
@@ -408,6 +413,8 @@ export function createHskTools(config: HskToolsConfig) {
         kind: "hsp_payment",
         commitmentId: entry.commitment.id,
         ...flowView(flow),
+        // Only in the answer that opened the payment. The card keeps it; the chat model does not need it.
+        payToken,
         price: { usd: ROUTE_FEE_USD },
         router: {
           address: flow.routerAddress,
@@ -427,7 +434,7 @@ export function createHskTools(config: HskToolsConfig) {
     if (isAnswer(entry)) return entry;
     if (entry.flowId) {
       const existing = await config.hsp.status(entry.flowId, false);
-      if (existing.ok) return payCard(entry, existing.value);
+      if (existing.ok) return payCard(entry, existing.value, null);
     }
     if (Math.floor(now() / 1000) > Number(entry.promise.expiresAt)) return refuse("commitment_expired");
     if (config.hsp.mode === "live" && entry.origin !== "created") return refuse("commitment_not_ours");
@@ -435,8 +442,9 @@ export function createHskTools(config: HskToolsConfig) {
     if (!opened.ok) return hspRefuse(opened);
     entry.flowId = opened.value.flowId;
     entry.savedAt = now();
-    flows.set(opened.value.flowId, { commitmentId: entry.commitment.id, payer: null });
-    return payCard(entry, opened.value);
+    const payToken = randomBytes(16).toString("hex");
+    flows.set(opened.value.flowId, { commitmentId: entry.commitment.id, payer: null, token: payToken });
+    return payCard(entry, opened.value, payToken);
   }
 
   async function verifyBestExecution(a: Record<string, unknown>): Promise<ToolAnswer> {
@@ -590,10 +598,13 @@ export function createHskTools(config: HskToolsConfig) {
     The flow named by a card action, only together with the commitment that opened it
     (both come from the same payment card). A flow id alone is not enough.
   */
-  function ownedFlow(a: Record<string, unknown>): { flowId: string; owner: { commitmentId: string; payer: Address | null } } | ToolAnswer {
-    if (!isFlowId(a.flowId) || !isCommitmentId(a.commitmentId)) return refuse("invalid_arguments");
+  function ownedFlow(a: Record<string, unknown>): { flowId: string; owner: { commitmentId: string; payer: Address | null; token: string } } | ToolAnswer {
+    if (!isFlowId(a.flowId) || !isCommitmentId(a.commitmentId) || typeof a.payToken !== "string" || !/^[0-9a-f]{32}$/u.test(a.payToken)) {
+      return refuse("invalid_arguments");
+    }
     const owner = flows.get(a.flowId);
     if (!owner || owner.commitmentId !== a.commitmentId || !entries.has(owner.commitmentId)) return refuse("unknown_flow");
+    if (!timingSafeEqual(Buffer.from(owner.token, "hex"), Buffer.from(a.payToken, "hex"))) return refuse("unknown_flow");
     return { flowId: a.flowId, owner };
   }
 

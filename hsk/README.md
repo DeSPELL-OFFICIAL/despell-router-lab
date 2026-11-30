@@ -106,6 +106,7 @@ Errors: `unsupported_pair`, `amount_out_of_range`, `no_vendor_quotes`, `block_un
     "kind": "hsp_payment",
     "commitmentId": "c_…",
     "flowId": "…", "orderId": "0x…",       // orderId: the escrow order id (bytes32)
+    "payToken": "…" | null,                 // 32 hex; only in the answer that opened the payment (card actions need it)
     "price": { "usd": "0.10" },
     "payTo": "0x…",                          // the settlement escrow (HSP pays into it)
     "settlement": { "chainId": 11155111, "network": "…", "token": "0x…", "decimals": 6 },
@@ -130,12 +131,14 @@ route `POST /api/hsk/tools/<action>`:
 
 | Action | Body | Answer |
 | --- | --- | --- |
-| `hsp_prepare` | `{ commitmentId, flowId, payer }` | `{ payTo, payer, amount: {raw, formatted, token}, amountRaw, quoteExpiresAt, typedData, balanceSufficient }`. Show the three values; sign `typedData` unchanged only if `balanceSufficient` |
-| `hsp_finalize` | `{ commitmentId, flowId, signature, confirmed: { payTo, payer, amountRaw } }` | `{ confirm: { payTo, payer, amountRaw } }` to show again before submit |
-| `hsp_submit` | `{ commitmentId, flowId, confirmed: { payTo, payer, amountRaw } }` | `{ stage, payment, registered, ready }` |
-| `hsp_status` | `{ commitmentId, flowId, refresh? }` | `{ stage, payment: { status, attributionVerified, txHash }, registered, ready, pendingLabel }` |
+| `hsp_prepare` | `{ commitmentId, flowId, payToken, payer }` | `{ payTo, payer, amount: {raw, formatted, token}, amountRaw, quoteExpiresAt, typedData, balanceSufficient }`. Show the three values; sign `typedData` unchanged only if `balanceSufficient` |
+| `hsp_finalize` | `{ commitmentId, flowId, payToken, signature, confirmed: { payTo, payer, amountRaw } }` | `{ confirm: { payTo, payer, amountRaw } }` to show again before submit |
+| `hsp_submit` | `{ commitmentId, flowId, payToken, confirmed: { payTo, payer, amountRaw } }` | `{ stage, payment, registered, ready }` |
+| `hsp_status` | `{ commitmentId, flowId, payToken, refresh? }` | `{ stage, payment: { status, attributionVerified, txHash }, registered, ready, pendingLabel }` |
 
-Every action names both the commitment and the flow (a flow id alone is refused, `unknown_flow`). The first
+Every action names the commitment, the flow and the `payToken` (`unknown_flow` otherwise). `payToken` is in the
+`hsp_pay` answer that opened the payment and in no other answer (calling `hsp_pay` again returns the same flow with
+`payToken: null`): the payment card keeps it, and the chat page should not pass it to the model. The first
 `hsp_prepare` fixes the paying wallet; preparing again (after a quote expired) works for that wallet only
 (`payer_mismatch` otherwise).
 
