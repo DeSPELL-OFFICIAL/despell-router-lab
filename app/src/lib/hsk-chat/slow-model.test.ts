@@ -2,7 +2,7 @@ import { APICallError } from "@ai-sdk/provider";
 import { readUIMessageStream, type UIMessageChunk } from "ai";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
-import { LATE_LINE, SLOW_LINE, WETH_LINE } from "./answer";
+import { ANSWER_MS, FIRST_WAIT_MS, LATE_LINE, MODEL_TOTAL_MS, MODEL_WAIT_MS, SLOW_LINE, WETH_LINE } from "./answer";
 import { handleChat } from "./chat-server";
 import { flowState } from "./flow";
 import { chatLimits } from "./guard";
@@ -74,7 +74,7 @@ const toolsOf = (m: HskUIMessage) => m.parts.filter((p) => p.type.startsWith("to
 const outputOf = (m: HskUIMessage, name: string) => (m.parts.find((p) => p.type === `tool-${name}`) as unknown as { output: ToolAnswer & { commitmentId: string; card: Record<string, unknown> } }).output;
 const textOf = (m: HskUIMessage) => m.parts.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join(" ");
 
-const FAST = { modelWaitMs: 60, modelTotalMs: 400 };
+const FAST = { modelFirstWaitMs: 60, modelWaitMs: 60, modelTotalMs: 400 };
 async function turn(messages: HskUIMessage[], m: never, run: RunTool, extra: Record<string, unknown> = {}) {
   const res = await handleChat({ messages, account: ACCOUNT }, { model: m, runTool: run, limits: chatLimits({}), ...FAST, ...extra });
   expect(res.status).toBe(200);
@@ -270,6 +270,67 @@ describe("a slow or busy model", { timeout: 30_000 }, () => {
       await turn([user("Buy WETH with 5 USDC on Base.")], model(b).model, run, { reserve: () => (u: unknown) => void used.push(u) });
       expect(used, b).toHaveLength(1);
     }
+  });
+});
+
+describe("how long the model is waited for", { timeout: 30_000 }, () => {
+  // The real times, fiftyfold faster.
+  const REAL = { modelFirstWaitMs: FIRST_WAIT_MS / 50, modelWaitMs: MODEL_WAIT_MS / 50, modelTotalMs: MODEL_TOTAL_MS / 50, answerMs: ANSWER_MS / 50 };
+  /** The scripted model, its first chunk of call n after that many (real) seconds. */
+  function after(...seconds: number[]) {
+    const m = model("ok");
+    const inner = m.model as unknown as { doStream: (o: unknown) => Promise<unknown> };
+    const doStream = inner.doStream.bind(inner);
+    inner.doStream = async (o) => {
+      await new Promise((r) => setTimeout(r, ((seconds.length > 1 ? seconds.shift()! : seconds[0]) * 1_000) / 50));
+      return doStream(o);
+    };
+    return m;
+  }
+
+  it("is 25 seconds for a person's words, where nothing can stand in for it, and 12 anywhere else", () => {
+    expect([FIRST_WAIT_MS, MODEL_WAIT_MS, MODEL_TOTAL_MS, ANSWER_MS]).toEqual([25_000, 12_000, 35_000, 54_000]);
+  });
+
+  it("takes a first chunk after 20 seconds, for an order and for a question, and gives up at 26", async () => {
+    const { calls, run } = tools();
+    expect(toolsOf(await turn([user("Buy WETH with 5 USDC on Base.")], after(20, 0).model, run, REAL))).toEqual(["seller_offers", "hsp_pay"]);
+    expect(calls).toEqual(["seller_offers", "hsp_pay"]);
+    const { messages } = await paid(tools().run);
+    const question = await turn([...messages.slice(0, 2), user("How do you know?")], after(20).model, tools().run, REAL);
+    expect(textOf(question)).not.toContain(SLOW_LINE);
+    for (const text of ["Buy WETH with 5 USDC on Base.", "How do you know?"]) {
+      const late = tools();
+      const from = Date.now();
+      expect(textOf(await turn([user(text)], after(26).model, late.run, REAL))).toBe(SLOW_LINE);
+      expect(late.calls).toEqual([]);
+      expect(Date.now() - from).toBeLessThan(REAL.answerMs);
+    }
+  });
+
+  it("still goes on without it after 12 seconds where the server can: after a payment, and after a tool", async () => {
+    const a = tools();
+    const { messages } = await paid(a.run);
+    const m = after(20);
+    const from = Date.now();
+    expect(toolsOf(await turn(messages, m.model, a.run, REAL))).toEqual(["verify_best_execution", "verdict"]);
+    expect(Date.now() - from).toBeLessThan(REAL.modelWaitMs + 150);
+    // The first call comes late, the second not at all: 20 seconds and 12 more, inside the whole answer.
+    const b = tools();
+    const begin = Date.now();
+    const reply = await turn([user("Buy WETH with 5 USDC on Base.")], after(20, 20).model, b.run, REAL);
+    expect(toolsOf(reply)).toEqual(["seller_offers", "hsp_pay"]);
+    expect(b.calls).toEqual(["seller_offers", "hsp_pay"]);
+    expect(Date.now() - begin).toBeLessThan(REAL.answerMs);
+  });
+
+  it("waits only 12 once words have begun, and not at all for an error", async () => {
+    const from = Date.now();
+    expect(textOf(await turn([user("How do you know?")], model("cut").model, tools().run, REAL))).toBe(`The first part is whole. ${SLOW_LINE}`);
+    expect(Date.now() - from).toBeLessThan(REAL.modelWaitMs + 150);
+    const busy = Date.now();
+    expect(textOf(await turn([user("Buy WETH with 5 USDC on Base.")], model("busy").model, tools().run, REAL))).toBe(SLOW_LINE);
+    expect(Date.now() - busy).toBeLessThan(150);
   });
 });
 
