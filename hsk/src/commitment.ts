@@ -1,26 +1,18 @@
 /*
-  A commitment: the seller's promise plus what the buyer needs to check it (the
-  sold route's calldata, so its hash can be recomputed) and the seller's own
-  ranking (shown, never trusted).
+  A commitment: one seller's promise plus what the buyer needs to check it (the
+  calldata of the sold route, so its hash can be recomputed, and of the other
+  routes measured at that block).
 
-  The server keeps commitments in memory. When a later call reaches a server
-  instance that does not have one, the caller may hand the commitment back;
-  `readCommitment` then checks everything that can be recomputed before using it.
+  The server keeps nothing: the caller carries the commitment in signed state, and
+  `readCommitment` still checks everything that can be recomputed before using it.
 */
 
 import { getAddress, isAddressEqual, type Address, type Hex } from "viem";
 import { BASE_CHAIN_ID, BASE_USDC, BASE_WETH, MAX_SELL_RAW, MAX_TTL_SECONDS, MIN_SELL_RAW, ROUTE_FEE_RAW, SIM_TAKER } from "./constants.ts";
 import { promiseFromJson, promiseHash, promiseToJson, type RouterPromise, type RouterPromiseJson } from "./promise.ts";
 import { routeHash } from "./tca.ts";
-import type { RouteVerdict } from "./compare.ts";
+import { isSellerId, type SellerId } from "./sellers.ts";
 import type { Vendor } from "./vendors.ts";
-
-export const SCENES = ["good", "partial", "bad"] as const;
-export type Scene = (typeof SCENES)[number];
-
-export function isScene(value: unknown): value is Scene {
-  return typeof value === "string" && (SCENES as readonly string[]).includes(value);
-}
 
 export type SoldRoute = {
   readonly label: string;
@@ -40,32 +32,21 @@ export type CommittedRoute = SoldRoute & {
   readonly out: string;
 };
 
-export type RankingRow = {
-  readonly label: string;
-  readonly vendor: Vendor;
-  readonly name: string;
-  readonly out: string | null;
-  readonly diffBps: number | null;
-  readonly verdict: RouteVerdict;
-};
-
 export type Commitment = {
   /** "c_" and 32 hex characters. */
   readonly id: string;
-  /** The scene asked for. */
-  readonly scene: Scene;
-  /** The scene the seller could actually play at this block (partial falls back to good when no route fits). */
-  readonly scenePlayed: Scene;
+  /** Which demo seller made the promise. Not in the signed promise (the relay's type has no such field); this state binds it. */
+  readonly sellerId: SellerId;
   /** Unix seconds. */
   readonly createdAt: number;
   readonly promise: RouterPromiseJson;
   readonly promiseHash: Hex;
   readonly sold: SoldRoute;
-  readonly sellerRanking: readonly RankingRow[];
   /**
     The seller's measured routes with their calldata (the sold one among them), best first. The buyer re-runs them at
     block N: same calldata, same block, same result, so the seller is judged first against its own alternatives.
-    Routes that would make the commitment state too large are left out, worst first (never the sold or the best one).
+    Routes that would make the commitment state too large are left out, worst first (never one a seller sells, nor
+    the best).
   */
   readonly candidates: readonly CommittedRoute[];
   /** Route fee in the settlement token's base units. */
@@ -98,7 +79,7 @@ export type CommitmentContext = {
 export function readCommitment(value: unknown, context: CommitmentContext): { commitment: Commitment; promise: RouterPromise } | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const c = value as Record<string, unknown>;
-  if (!isCommitmentId(c.id) || !isScene(c.scene) || !isScene(c.scenePlayed)) return null;
+  if (!isCommitmentId(c.id) || !isSellerId(c.sellerId)) return null;
   if (!Number.isSafeInteger(c.createdAt) || (c.createdAt as number) > context.nowSec + 60) return null;
   const promise = promiseFromJson(c.promise);
   if (!promise) return null;
@@ -121,7 +102,6 @@ export function readCommitment(value: unknown, context: CommitmentContext): { co
   const computed = routeHash({ to: getAddress(sold.to), data: sold.data as Hex, value: BigInt(sold.value) });
   if (typeof sold.routeHash !== "string" || sold.routeHash.toLowerCase() !== computed || promise.routeHash !== computed) return null;
   if (typeof c.promiseHash !== "string" || c.promiseHash.toLowerCase() !== promiseHash(promise)) return null;
-  if (!Array.isArray(c.sellerRanking) || c.sellerRanking.length > 10) return null;
   if (!Array.isArray(c.candidates) || c.candidates.length === 0 || c.candidates.length > 8) return null;
   const candidates: CommittedRoute[] = [];
   for (const raw of c.candidates as unknown[]) {
@@ -150,8 +130,7 @@ export function readCommitment(value: unknown, context: CommitmentContext): { co
 
   const commitment: Commitment = {
     id: c.id,
-    scene: c.scene,
-    scenePlayed: c.scenePlayed,
+    sellerId: c.sellerId,
     createdAt: c.createdAt as number,
     promise: promiseToJson(promise),
     promiseHash: promiseHash(promise),
@@ -165,14 +144,6 @@ export function readCommitment(value: unknown, context: CommitmentContext): { co
       ...(typeof sold.spender === "string" ? { spender: getAddress(sold.spender) } : {}),
       routeHash: computed,
     },
-    sellerRanking: (c.sellerRanking as unknown[]).flatMap((row): RankingRow[] => {
-      const r = row as Record<string, unknown> | null;
-      if (!r || typeof r.label !== "string" || !isVendor(r.vendor) || typeof r.name !== "string") return [];
-      const out = typeof r.out === "string" && /^\d{1,78}$/u.test(r.out) ? r.out : null;
-      const diffBps = Number.isSafeInteger(r.diffBps) ? (r.diffBps as number) : null;
-      const verdict = r.verdict === "best" || r.verdict === "within_tolerance" || r.verdict === "worse" || r.verdict === "reverted" ? r.verdict : "reverted";
-      return [{ label: r.label.slice(0, 40), vendor: r.vendor, name: r.name.slice(0, 60), out, diffBps, verdict }];
-    }),
     candidates,
     feeRaw: ROUTE_FEE_RAW.toString(),
     simTaker: SIM_TAKER,

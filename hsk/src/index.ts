@@ -12,8 +12,9 @@ export { measureRoute, readSimulation, readBalance, promiseBlock, routeCalls, ne
 export type { Measurement, RouteLeg } from "./simulate.ts";
 export * from "./vendors.ts";
 export * from "./commitment.ts";
-export { sellerCommit, pickSold, partialTolerance, MIN_MEASURED_ROUTES } from "./seller.ts";
-export type { MarketDeps, SellerResult } from "./seller.ts";
+export { sellerRound, offerCommitment, MIN_MEASURED_ROUTES } from "./seller.ts";
+export * from "./sellers.ts";
+export type { MarketDeps, SellerOffer, SellerResult, SellerRound } from "./seller.ts";
 export { buyerCheck, checkPromise, isPromiseCheck, swapRouteFor, SOLD_LABEL } from "./buyer.ts";
 export type { BuyerCheck, CheckRow, BuyerResult, PromiseCheck } from "./buyer.ts";
 export * from "./verdict.ts";

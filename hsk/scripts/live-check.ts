@@ -1,25 +1,24 @@
 /*
-  One live run against Base mainnet and the public vendor APIs, nothing sent:
-  the seller commits for each scene, the buyer checks, and the verdict draft is
-  printed. Uses BASE_RPC_URL if set, else the public endpoint.
+  One live run against Base mainnet and the public vendor APIs, nothing sent: the three sellers make their offers, the
+  agent's rule picks, and the buyer checks each seller's sale. Uses BASE_RPC_URL if set, else the public endpoint.
 
-    node scripts/live-check.ts [good|partial|bad ...] [--amount 5] [--record test/fixtures/recorded-block.json]
+    node scripts/live-check.ts [alder|birch|cedar ...] [--amount 5] [--record test/fixtures/recorded-block.json]
 
-  --record saves the exact vendor routes and the eth_simulateV1 answers of the
-  first scene, so test/recorded-block.test.ts can replay the comparison offline.
+  --record saves the exact vendor routes and the eth_simulateV1 answers of the round and of the first seller's check
+  named, so test/recorded-block.test.ts can replay the comparison offline.
 */
 
 import { writeFileSync } from "node:fs";
 import { getAddress } from "viem";
 import { buyerCheck, soldJudgement } from "../src/buyer.ts";
 import { DEFAULT_BASE_RPC_URL, ROUTE_FEE_RAW } from "../src/constants.ts";
-import { isScene, type Scene } from "../src/commitment.ts";
 import { rpcCall, type Fetch, type RpcOptions } from "../src/rpc.ts";
-import { sellerCommit } from "../src/seller.ts";
+import { offerCommitment, sellerRound } from "../src/seller.ts";
+import { isSellerId, pickSeller, SELLER_IDS, SELLER_SOURCES, type SellerId } from "../src/sellers.ts";
 import { verdictDraft } from "../src/verdict.ts";
 
 const argv = process.argv.slice(2);
-const scenes: Scene[] = argv.filter(isScene);
+const sellers: SellerId[] = argv.filter(isSellerId);
 const amountAt = argv.indexOf("--amount");
 const amount = BigInt(Math.round(Number(amountAt >= 0 ? argv[amountAt + 1] : "5") * 1e6));
 const recordAt = argv.indexOf("--record");
@@ -77,20 +76,24 @@ const router = getAddress("0x0000000000000000000000000000000000000000");
 const chainId = await rpcCall<string>(rpc, "eth_chainId", []);
 console.log(`RPC chain ${BigInt(chainId)}`);
 
-for (const scene of scenes.length > 0 ? scenes : (["good", "partial", "bad"] as Scene[])) {
-  exchanges.length = 0;
-  const sold = await sellerCommit({ sellAmount: amount, scene, routerAddress: router, ttlSeconds: 600 }, { rpc, vendorOptions });
-  if (!sold.ok) {
-    console.log(`[${scene}] seller refused: ${sold.error}`, sold.vendorFailures ?? "");
-    continue;
-  }
-  const c = sold.commitment;
-  console.log(`[${scene}] block ${c.promise.blockNumber} sold ${c.sold.name} promisedOut ${c.promise.promisedOut} tolerance ${c.promise.toleranceBps} played ${c.scenePlayed}`);
-  for (const row of c.sellerRanking) console.log(`    seller  ${row.name.padEnd(24)} ${String(row.out).padStart(20)} ${String(row.diffBps).padStart(6)} ${row.verdict}`);
-  if (sold.vendorFailures.length) console.log("    seller vendor failures", sold.vendorFailures);
-  const checked = await buyerCheck(c, { rpc, vendorOptions });
+const asked = await sellerRound({ sellAmount: amount, routerAddress: router, ttlSeconds: 600 }, { rpc, vendorOptions });
+if (!asked.ok) {
+  console.log(`no round: ${asked.error}`, asked.vendorFailures ?? "");
+  process.exit(1);
+}
+const { round } = asked;
+if (asked.vendorFailures.length) console.log("    vendor failures", asked.vendorFailures);
+for (const o of round.offers) console.log(`[${o.sellerId}] ${SELLER_SOURCES[o.sellerId]} block ${round.blockNumber} promisedOut ${o.promise.promisedOut} tolerance ${o.promise.toleranceBps} sells ${o.sold.name}`);
+if (round.absent.length) console.log("no offer from", round.absent);
+console.log("the agent picks", pickSeller(round.offers.map((o) => o.sellerId), round.blockHash));
+
+for (const sellerId of sellers.length > 0 ? sellers : SELLER_IDS) {
+  const offer = round.offers.find((o) => o.sellerId === sellerId);
+  if (!offer) continue;
+  const commitment = offerCommitment(offer, round);
+  const checked = await buyerCheck(commitment, { rpc, vendorOptions });
   if (!checked.ok) {
-    console.log(`[${scene}] buyer refused: ${checked.error}`);
+    console.log(`[${sellerId}] buyer refused: ${checked.error}`);
     continue;
   }
   const k = checked.check;
@@ -98,10 +101,10 @@ for (const scene of scenes.length > 0 ? scenes : (["good", "partial", "bad"] as 
   if (k.vendorFailures.length) console.log("    buyer failures", k.vendorFailures);
   const draft = verdictDraft(soldJudgement(k), ROUTE_FEE_RAW);
   console.log(
-    `[${scene}] sold ${k.sold.rawVerdict} ${k.sold.diffBps} bps (seller routes ${k.sold.sellerDiffBps}, judged ${k.sold.judgedDiffBps})${k.sold.noiseBand ? " (noise band)" : ""} -> ${draft.kind} share ${draft.sellerShareBps}`,
+    `[${sellerId}] promise ${k.promise.kept ? "kept" : `broken (${k.promise.shortBps} bps)`}, sold ${k.sold.rawVerdict} ${k.sold.diffBps} bps (measured routes ${k.sold.sellerDiffBps}, judged ${k.sold.judgedDiffBps})${k.sold.noiseBand ? " (noise band)" : ""} -> ${draft.kind} share ${draft.sellerShareBps}`,
   );
   if (recordPath) {
-    writeFileSync(recordPath, `${JSON.stringify({ scene, amount: amount.toString(), commitment: c, exchanges: slim(exchanges) }, null, 1)}\n`);
+    writeFileSync(recordPath, `${JSON.stringify({ amount: amount.toString(), commitment, exchanges: slim(exchanges) }, null, 1)}\n`);
     console.log(`recorded ${exchanges.length} exchanges to ${recordPath}`);
     break;
   }

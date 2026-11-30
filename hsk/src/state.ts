@@ -16,12 +16,17 @@
   so a token cannot be forged (a made-up commitment sent for the router's
   signature, a payment with a higher cap) or moved to another slot.
 
+  The commitment (slot c) is also sealed: its payload is encrypted (AES-256-GCM, a key derived from the secret), so
+  the visitor's page cannot read the route or the promised output before the fee is paid. Each sealing uses a fresh
+  random 96-bit nonce; the slot and the commitment id are authenticated with it (additional data), and the secret that
+  signed it opens it. The secret may be rotated: an older one still opens what it sealed.
+
   The secret moves no money; it only recognizes this server's own state.
   Several secrets may be given, comma separated: the first signs, all verify,
   so the secret can be rotated.
 */
 
-import { createHmac, createHash, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, createHash, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 export const STATE_SLOTS = ["c", "k", "p", "v"] as const;
@@ -34,6 +39,10 @@ export type StateError = "state_invalid" | "state_expired";
 export type StateRead<T> = { readonly ok: true; readonly value: T; readonly digest: string } | { readonly ok: false; readonly error: StateError };
 
 const VERSION = "hsk1";
+/** Slots whose payload is encrypted as well as signed. */
+const SEALED_SLOTS: ReadonlySet<StateSlot> = new Set<StateSlot>(["c"]);
+const SEAL_IV_BYTES = 12;
+const SEAL_TAG_BYTES = 16;
 /** A token larger than this is refused unread. The commitment, the largest, is kept under MAX_COMMITMENT_TOKEN_CHARS. */
 export const MAX_TOKEN_CHARS = 48 * 1024;
 /** The most a commitment state token may be (tools.ts leaves out its least useful routes to fit). */
@@ -56,10 +65,13 @@ function canonical(value: unknown): unknown {
 }
 
 export type StateSigner = {
-  /** Signs `body` for `slot`, adding iat and exp (unix seconds). */
-  sign(slot: StateSlot, body: Record<string, unknown>, ttlSec: number): string;
+  /**
+    Signs `body` for `slot`, adding iat and exp (unix seconds). `bind` names what a sealed payload belongs to (the
+    commitment id): it is part of the seal, so the token opens only for it.
+  */
+  sign(slot: StateSlot, body: Record<string, unknown>, ttlSec: number, bind?: string): string;
   /** Checks the mac, the slot and the expiry. `digest` names the token (sha256 of it), for binding one token to another. */
-  read<T>(slot: StateSlot, token: unknown): StateRead<T>;
+  read<T>(slot: StateSlot, token: unknown, bind?: string): StateRead<T>;
   /** A value only this server can compute (HMAC), for deterministic ids. */
   derive(label: string): string;
 };
@@ -68,15 +80,27 @@ export function createStateSigner(secrets: readonly string[], nowSec: () => numb
   const keys = secrets.map((s) => s.trim()).filter((s) => s.length > 0);
   if (keys.length === 0 || keys.some((k) => k.length < MIN_SECRET_CHARS)) throw new Error(`each state secret must be at least ${MIN_SECRET_CHARS} characters`);
   const mac = (key: string, data: string) => createHmac("sha256", key).update(data).digest();
+  const sealKey = (key: string, slot: StateSlot) => Buffer.from(hkdfSync("sha256", key, "", `${VERSION}.seal.${slot}`, 32));
+  const aad = (slot: StateSlot, bind: string) => Buffer.from(`${VERSION}.${slot}.${bind}`);
 
   return {
-    sign(slot, body, ttlSec) {
+    sign(slot, body, ttlSec, bind = "") {
       const iat = nowSec();
-      const payload = deflateRawSync(Buffer.from(JSON.stringify(canonical({ ...body, iat, exp: iat + ttlSec })))).toString("base64url");
+      const deflated = deflateRawSync(Buffer.from(JSON.stringify(canonical({ ...body, iat, exp: iat + ttlSec }))));
+      let payload: string;
+      if (SEALED_SLOTS.has(slot)) {
+        const iv = randomBytes(SEAL_IV_BYTES);
+        const cipher = createCipheriv("aes-256-gcm", sealKey(keys[0]!, slot), iv);
+        cipher.setAAD(aad(slot, bind));
+        const sealed = Buffer.concat([cipher.update(deflated), cipher.final()]);
+        payload = Buffer.concat([iv, cipher.getAuthTag(), sealed]).toString("base64url");
+      } else {
+        payload = deflated.toString("base64url");
+      }
       const signed = `${VERSION}.${slot}.${payload}`;
       return `${signed}.${mac(keys[0]!, signed).toString("base64url")}`;
     },
-    read<T>(slot: StateSlot, token: unknown): StateRead<T> {
+    read<T>(slot: StateSlot, token: unknown, bind = ""): StateRead<T> {
       if (typeof token !== "string" || token.length > MAX_TOKEN_CHARS) return { ok: false, error: "state_invalid" };
       const parts = token.split(".");
       if (parts.length !== 4 || parts[0] !== VERSION || parts[1] !== slot) return { ok: false, error: "state_invalid" };
@@ -87,11 +111,20 @@ export function createStateSigner(secrets: readonly string[], nowSec: () => numb
       // text (tokens are named by their text: `digest`).
       const signed = `${VERSION}.${slot}.${payload}`;
       const given = Buffer.from(tag, "utf8");
-      if (!keys.some((key) => timingSafeEqual(Buffer.from(mac(key, signed).toString("base64url"), "utf8"), given))) return { ok: false, error: "state_invalid" };
+      const matched = keys.find((key) => timingSafeEqual(Buffer.from(mac(key, signed).toString("base64url"), "utf8"), given));
+      if (matched === undefined) return { ok: false, error: "state_invalid" };
       // Only a payload this server signed is inflated (the mac is checked first).
       let body: unknown;
       try {
-        body = JSON.parse(inflateRawSync(Buffer.from(payload, "base64url"), { maxOutputLength: MAX_PAYLOAD_BYTES }).toString("utf8"));
+        let deflated = Buffer.from(payload, "base64url");
+        if (SEALED_SLOTS.has(slot)) {
+          // Opened with the key that made it (the same secret whose mac matched).
+          const decipher = createDecipheriv("aes-256-gcm", sealKey(matched, slot), deflated.subarray(0, SEAL_IV_BYTES));
+          decipher.setAAD(aad(slot, bind));
+          decipher.setAuthTag(deflated.subarray(SEAL_IV_BYTES, SEAL_IV_BYTES + SEAL_TAG_BYTES));
+          deflated = Buffer.concat([decipher.update(deflated.subarray(SEAL_IV_BYTES + SEAL_TAG_BYTES)), decipher.final()]);
+        }
+        body = JSON.parse(inflateRawSync(deflated, { maxOutputLength: MAX_PAYLOAD_BYTES }).toString("utf8"));
       } catch {
         return { ok: false, error: "state_invalid" };
       }

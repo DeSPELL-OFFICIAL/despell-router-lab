@@ -12,7 +12,7 @@ import { buyerCheck, soldJudgement, swapRouteFor } from "../src/buyer.ts";
 import type { Commitment } from "../src/commitment.ts";
 import { createSimulatedHspClient } from "../src/hsp.ts";
 import { promiseFromJson, promiseHash } from "../src/promise.ts";
-import { sellerCommit } from "../src/seller.ts";
+import { offerCommitment, sellerRound } from "../src/seller.ts";
 import { createStateSigner, type StateBag } from "../src/state.ts";
 import { createHskTools } from "../src/tools.ts";
 import { uniswapDirectRoute, type RouteCandidate } from "../src/vendors.ts";
@@ -21,16 +21,19 @@ import { loadRecording, replayFetch } from "./replay.ts";
 
 const recording = loadRecording();
 const ZERO = getAddress("0x0000000000000000000000000000000000000000");
+/** Picks Cedar (2 of 3), the seller whose route is the market's best here. */
+const BLOCK_HASH = `0x${"0".repeat(63)}2` as const;
 
 /** An honest sale on the recorded block, with the promised output changed by `change`. */
 async function honestSale(change: (promisedOut: bigint) => bigint) {
   const replay = replayFetch(recording);
-  const market = { rpc: { url: "https://mainnet.base.org", fetch: replay.fetch }, vendorOptions: { fetch: replay.fetch }, now: () => recording.commitment.createdAt * 1000 };
-  const sold = await sellerCommit({ sellAmount: 5_000_000n, scene: "good", routerAddress: ZERO, ttlSeconds: 600 }, market);
-  assert.ok(sold.ok);
-  const measured = sold.promise.promisedOut;
-  const promise = promiseFromJson({ ...sold.commitment.promise, promisedOut: change(measured).toString() })!;
-  const commitment: Commitment = { ...sold.commitment, promise: { ...sold.commitment.promise, promisedOut: promise.promisedOut.toString() }, promiseHash: promiseHash(promise) };
+  const market = { rpc: { url: "https://mainnet.base.org", fetch: replay.fetch }, vendorOptions: { fetch: replay.fetch }, now: () => recording.commitment.createdAt * 1000, blockHash: async () => BLOCK_HASH };
+  const asked = await sellerRound({ sellAmount: 5_000_000n, routerAddress: ZERO, ttlSeconds: 600 }, market);
+  assert.ok(asked.ok);
+  const cedar = offerCommitment(asked.round.offers.find((o) => o.sellerId === "cedar")!, asked.round);
+  const measured = BigInt(cedar.promise.promisedOut);
+  const promise = promiseFromJson({ ...cedar.promise, promisedOut: change(measured).toString() })!;
+  const commitment: Commitment = { ...cedar, promise: { ...cedar.promise, promisedOut: promise.promisedOut.toString() }, promiseHash: promiseHash(promise) };
   const result = await buyerCheck(commitment, market);
   assert.ok(result.ok);
   return { measured, check: result.check, draft: verdictDraft(soldJudgement(result.check), 100_000n) };
@@ -69,7 +72,7 @@ const SECRET = "s".repeat(40);
 /** An offline market whose sold route gives `checkedOut(out)` when the buyer measures it (null: it reverts). */
 function shop(checkedOut: (out: bigint) => bigint | null) {
   const leg = { chainId: 8453, sellToken: getAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"), buyToken: getAddress("0x4200000000000000000000000000000000000006"), sellAmount: 5_000_000n, taker: KYBER };
-  const outs: Record<string, bigint> = { "LI.FI": 2990n, KyberSwap: 3000n, OpenOcean: 2985n, "Uniswap v3 0.05% pool": 2995n, "Uniswap v3 0.3% pool": 2970n, "Uniswap v3 1% pool": 2940n };
+  const outs: Record<string, bigint> = { "LI.FI": 2990n, KyberSwap: 2999n, OpenOcean: 2985n, "Uniswap v3 0.05% pool": 3000n, "Uniswap v3 0.3% pool": 2970n, "Uniswap v3 1% pool": 2940n };
   const route = (label: string, vendor: "LI.FI" | "KyberSwap" | "OpenOcean", to: string, salt: number): RouteCandidate => ({
     ...uniswapDirectRoute(leg, label, 500),
     data: `0x${salt.toString(16).padStart(8, "0")}` as Hex,
@@ -90,6 +93,7 @@ function shop(checkedOut: (out: bigint) => bigint | null) {
     now: () => 1_000_000,
     market: {
       block: async () => 100n,
+      blockHash: async () => BLOCK_HASH,
       balance: async () => ({ ok: true, balance: 10n ** 12n }),
       quote: async (_leg, prefix) => ({
         candidates: [
@@ -118,7 +122,7 @@ async function buyFrom(tools: ReturnType<typeof createHskTools>) {
     if (answer.ok && !cid) cid = answer.commitmentId as string;
     return answer as { ok: boolean; error?: string; card?: Record<string, any> };
   };
-  await call("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 });
+  await call("seller_offers", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 });
   const wallet = privateKeyToAccount(generatePrivateKey());
   const payment = (await call("hsp_pay")).card!;
   const prepared = (await call("hsp_prepare", { flowId: payment.flowId, payer: wallet.address })).card!;

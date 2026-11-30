@@ -35,7 +35,7 @@ export const ROUTE_FEE_RAW = 100_000n;
 export const ROUTE_FEE_USD = "0.10";
 export const ROUTE_FEE_DECIMALS = 6;
 
-/** Tolerance the seller offers on an honest sale (and on the bad one, which claims to be honest). */
+/** The tolerance a round of measured routes is ranked with (the offers carry their own, sellers.ts). */
 export const HONEST_TOLERANCE_BPS = 10;
 
 /** Partial verdict: sellerShareBps = 10000 + diffBps * k, clamped to 1..9999. */
@@ -55,8 +55,11 @@ export const NOISE_BAND_BPS = 2;
 */
 export const FRESH_QUOTE_BAND_BPS = 10;
 
-/** Promise lifetime. The relay refuses a promise that expires in under 300 seconds (the HSP quote lasts 5 minutes). */
-export const DEFAULT_TTL_SECONDS = 600;
+/**
+  Promise lifetime. Long enough for a sale that ends in a refund and the next one after it (four signatures). The
+  relay signs a promise only while at least 60 seconds of it remain; an HSP quote lasts 5 minutes.
+*/
+export const DEFAULT_TTL_SECONDS = 1200;
 export const MIN_TTL_SECONDS = 300;
 export const MAX_TTL_SECONDS = 3600;
 
