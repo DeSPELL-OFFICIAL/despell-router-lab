@@ -91,6 +91,37 @@ test("one relay per ledger folder: the second exits 3; a killed relay leaves not
   }
 });
 
+/** How many times each stop is tried (the review found a signal right after the listening line ending the process uncleanly). */
+const STOPS = Number(process.env.RELAY_STOP_ROUNDS ?? 8);
+
+test("a signal at any moment from the listening line on ends the relay cleanly", { timeout: 180_000 }, async () => {
+  const router = generatePrivateKey();
+  const registrar = generatePrivateKey();
+  const base = { HSK_RELAY_SHARED_SECRET: SECRET, HSK_ROUTER_PRIVATE_KEY: router, HSK_REGISTRAR_PRIVATE_KEY: registrar, HSK_MERCHANT_NAME: "Test Team", HSK_HSP_MCP_URL: "http://127.0.0.1:9/" };
+  const failures: string[] = [];
+  for (let i = 0; i < STOPS; i += 1) {
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
+      const dir = mkdtempSync(join(tmpdir(), "hsk-relay-stop-"));
+      const run = start({ ...base, HSK_AGENT_DATA_DIR: dir, HSK_AGENT_PORT: String(await freePort()) });
+      try {
+        assert.equal(await run.listening, true, run.output());
+        // The very moment the line is seen, as a supervisor may.
+        run.child.kill(signal);
+        const code = await Promise.race([run.exited, new Promise((resolve) => setTimeout(resolve, 10_000, "still running"))]);
+        if (code !== 0) failures.push(`${signal} #${i}: exit ${code}, ${run.output().includes("stopping") ? "stopping logged" : "no stopping line"}`);
+        // A clean stop releases the ledger folder.
+        const again = start({ ...base, HSK_AGENT_DATA_DIR: dir, HSK_AGENT_PORT: String(await freePort()) });
+        if (!(await again.listening)) failures.push(`${signal} #${i}: the folder was not released`);
+        again.child.kill("SIGTERM");
+        await again.exited;
+      } finally {
+        run.child.kill("SIGKILL");
+      }
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
 test("review note 7: set-env leaves no file holding the value when it fails, and points at a step that exists", () => {
   const dir = mkdtempSync(join(tmpdir(), "hsk-relay-setenv-"));
   const bin = join(dir, "bin");

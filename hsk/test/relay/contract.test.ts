@@ -109,6 +109,51 @@ for (const variant of [
   });
 }
 
+test("app relay mode: a submit HSP lost is prepared again by the app once its authorization lapsed, and pays once", async () => {
+  const h = await startHarness();
+  try {
+    const app = appClient(h);
+    const payer = privateKeyToAccount(generatePrivateKey());
+    h.chain.balances.set(payer.address.toLowerCase(), 1_000_000n);
+    const router = await app.routerAddress();
+    assert.ok(router.ok);
+    const order = await app.createOrder({ promise: promiseFor(router.value), priceUsd: ROUTE_FEE_USD });
+    assert.ok(order.ok);
+    const flowId = order.value.flow.flowId;
+    const prepared = await app.prepare(order.value.known, payer.address);
+    assert.ok(prepared.ok);
+    const confirmed = { payTo: ESCROW, payer: payer.address, amountRaw: "100000" };
+    const finalized = await app.finalize(prepared.value.known, await signPayment(payer, prepared.value.prepared.typedData), confirmed);
+    assert.ok(finalized.ok);
+    h.fake.fault("submit_payment", { kind: "http-before", status: 500 });
+    const first = await app.submit(finalized.value.known, confirmed);
+    assert.ok(first.ok);
+    assert.equal(first.value.flow.stage, "submit-uncertain");
+    // Before the authorization lapsed, the app cannot prepare it again.
+    const early = await app.prepare(order.value.known, payer.address);
+    assert.equal(!early.ok && early.error, "already_submitted");
+    h.advance(5 * 60_000 + 62_000);
+    // The app prepares again (its own call), signs the new authorization, and pays.
+    const again = await app.prepare(order.value.known, payer.address);
+    assert.ok(again.ok, JSON.stringify(again));
+    const nonceOf = (t: Record<string, unknown>) => (t.message as { nonce: string }).nonce;
+    assert.notEqual(nonceOf(again.value.prepared.typedData), nonceOf(prepared.value.prepared.typedData));
+    const signature = await signPayment(payer, again.value.prepared.typedData);
+    const done = await app.finalize(again.value.known, signature, confirmed);
+    assert.ok(done.ok, JSON.stringify(done));
+    const submitted = await app.submit(done.value.known, confirmed);
+    assert.ok(submitted.ok, JSON.stringify(submitted));
+    await pollUntil(h, () => h.store.get(flowId)?.register?.state === "confirmed");
+    const status = await app.status(submitted.value.known, false);
+    assert.ok(status.ok);
+    assert.equal(paymentReady(status.value.flow), true);
+    assert.equal(h.chain.sent.length, 1);
+    assert.equal(h.chain.payments.size, 1, "paid once");
+  } finally {
+    await h.close();
+  }
+});
+
 test("a wrong shared secret is refused before HSP is called", async () => {
   const h = await startHarness();
   try {

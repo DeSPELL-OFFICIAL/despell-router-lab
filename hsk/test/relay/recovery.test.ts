@@ -137,6 +137,25 @@ test("stays closed before the relay's own clock is past it, and once HSP has tak
   }
 });
 
+test("the timer keeps it closed while the settlement chain is past validBefore but the relay's own clock is not", async () => {
+  const h = await startHarness();
+  try {
+    const f = await lostSubmit(h);
+    h.chain.lagMs = -2 * PAST_VALID_BEFORE_MS; // the chain's blocks are far ahead
+    h.advance(5 * 60_000 + 10_000); // validBefore passed by 10 seconds on our clock, the minute's margin has not
+    await h.service.pollDue();
+    assert.equal(h.store.get(f.flowId)?.stage, "submit-uncertain", "queried, but not reopened");
+    // Past the margin on both, the same timer opens it.
+    h.advance(60_000);
+    h.chain.lagMs = 0;
+    h.advance(1_000);
+    await h.service.pollDue();
+    assert.equal(h.store.get(f.flowId)?.stage, "quote-expired");
+  } finally {
+    await h.close();
+  }
+});
+
 test("stays closed when HSP says the payment is under way, although the chain shows no use of the authorization", async () => {
   const h = await startHarness();
   try {
