@@ -379,7 +379,8 @@ cd hsk/contracts && forge test             # unit, fuzz and invariant tests, plu
 ### Deploying (a person does this)
 
 The scripts never hold a key: they use your Foundry keystore (`cast wallet import <name> --interactive`) or a
-hardware wallet. Run `--check-only` first; it checks the chain, the token, builds, runs the unit tests and dry-runs
+hardware wallet. `script/DeployBestExecution.s.sol` also signs with `PRIVATE_KEY` when the environment has one, which
+is how `reactive/scripts/with-key.mjs` runs it (the key goes to that one process and is scrubbed from its output). Run `--check-only` first; it checks the chain, the token, builds, runs the unit tests and dry-runs
 the deploy without sending anything.
 
 ```sh
