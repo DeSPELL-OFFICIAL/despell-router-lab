@@ -12,13 +12,14 @@ import {
 import { z } from "zod";
 import { getAddress, isAddress } from "viem";
 import { wethPending } from "./weth";
+import { closingText, isClosed, withClosing, type Result } from "./closing";
 import { refusalText } from "./refusals";
 import { verdictWords } from "./verdict-words";
 import { flowState, stageNote, type FlowEvent, type FlowState } from "./flow";
 import { mergeState, statesFromMessages, type HskState } from "./state";
 import { commitmentOf, dropStrayToolParts, eventsFromMessages, hskMetadataSchema, toolEvent, type HskUIMessage } from "./messages";
 import type { ChatLimits } from "./guard";
-import { CHAT_TOOLS, type ChatToolName, type Hex, type RunTool, type ToolAnswer, type VerdictCard } from "./types";
+import { CHAT_TOOLS, type ChatToolName, type Hex, type OffersCard, type RunTool, type ToolAnswer, type VerdictCard } from "./types";
 
 /*
   POST /api/hsk/chat, without the Next.js wrapper so tests can run it.
@@ -149,6 +150,8 @@ export type ChatDeps = {
 
 const MAX_STEPS = 4;
 const MAX_OUTPUT_TOKENS = 400;
+/** The room kept in each step's bound for the instructions with their note, and the tool list: one token per byte at worst. */
+export const ADDED_BYTES = 6_000;
 
 function jsonError(status: number, error: string, message: string) {
   return Response.json({ error, message }, { status });
@@ -243,6 +246,9 @@ export async function withCheckedPayments(events: FlowEvent[], runTool: RunTool,
   return events.filter((e) => !(e.type === "signed" && e.step === "payment") || (confirmed && e === latest));
 }
 
+/** The stages at which the flow itself has a verdict: an answer the page sends back earlier puts no words before the model. */
+const HAS_VERDICT: ReadonlySet<string> = new Set(["awaiting_verdict_signature", "verdict_signed", "settled", "done"]);
+
 /** The verdict card of this commitment, from this answer's own steps or the conversation. */
 function latestVerdict(messages: readonly HskUIMessage[], steps: ReadonlyArray<{ toolResults: ReadonlyArray<{ toolName: string; output: unknown }> }>, commitmentId: string | null): VerdictCard | null {
   const outputs: unknown[] = [];
@@ -250,6 +256,18 @@ function latestVerdict(messages: readonly HskUIMessage[], steps: ReadonlyArray<{
   for (const s of steps) for (const r of s.toolResults) if (r.toolName === "verdict") outputs.push(r.output);
   const found = outputs.findLast((o) => (o as { ok?: unknown; commitmentId?: unknown } | undefined)?.ok === true && commitmentId !== null && (o as { commitmentId?: unknown }).commitmentId === commitmentId);
   return found ? (found as { card: VerdictCard }).card : null;
+}
+
+/** The offers card this commitment was picked on: it says whether another seller is left. */
+function latestOffers(messages: readonly HskUIMessage[], commitmentId: string | null): OffersCard | null {
+  for (const m of [...messages].reverse()) {
+    if (m.role !== "assistant") continue;
+    for (const p of m.parts) {
+      const out = p.type === "tool-seller_offers" || p.type === "tool-next_seller" ? (p as { output?: { ok?: unknown; commitmentId?: unknown; card?: unknown } }).output : undefined;
+      if (out?.ok === true && commitmentId !== null && out.commitmentId === commitmentId) return out.card as OffersCard;
+    }
+  }
+  return null;
 }
 
 function sayNote(card: VerdictCard | null): string {
@@ -303,6 +321,9 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   // They asked for ETH and have not answered to WETH yet: no tool is open in this answer.
   const askWeth = wethPending(messages);
 
+  // After the person signed the verdict, and when they chose to swap after a refund, the answer's words are ours.
+  const ownWords = last.role === "user" && ((last.metadata?.hsk?.step === "verdict" && flow.stage === "verdict_signed") || (acted && flow.stage === "settled" && flow.next.includes("swap_card")));
+
   // Everything the model is sent comes from this converted list (tool answers through their capped modelView), plus
   // the instructions and tool list and, in later steps, at most the earlier steps' output and tool views. Its size
   // bounds each step, so the reservation is an upper bound and so is the partial settlement below.
@@ -311,7 +332,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   const sentBytes = new TextEncoder().encode(JSON.stringify(modelMessages)).length;
   if (sentBytes > deps.limits.maxTotalChars * 3) return jsonError(413, "conversation_too_long", "This conversation is at its length limit. Start a new one.");
   // Later steps add at most the earlier steps' output (MAX_OUTPUT_TOKENS each) and a capped tool view (under 1 KB).
-  const perStep = { inputTokens: sentBytes + MAX_STEPS * (MAX_OUTPUT_TOKENS + 1_024) + 4_000, outputTokens: MAX_OUTPUT_TOKENS };
+  const perStep = { inputTokens: sentBytes + MAX_STEPS * (MAX_OUTPUT_TOKENS + 1_024) + ADDED_BYTES, outputTokens: MAX_OUTPUT_TOKENS };
   const settle = deps.reserve ? deps.reserve({ inputTokens: perStep.inputTokens * MAX_STEPS, outputTokens: perStep.outputTokens * MAX_STEPS }) : () => {};
   if (!settle) return jsonError(503, "budget_spent", "Today's demo budget for the model is used up. Try again tomorrow (UTC).");
   const used = { inputTokens: 0, outputTokens: 0 };
@@ -325,7 +346,13 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
     tools,
     activeTools: askWeth ? [] : flow.next,
     maxOutputTokens: MAX_OUTPUT_TOKENS,
-    stopWhen: isStepCount(MAX_STEPS),
+    stopWhen: [
+      isStepCount(MAX_STEPS),
+      ({ steps }) => {
+        const during = steps.flatMap((s) => s.toolResults.flatMap((r) => toolEvent(r.toolName, r.output) ?? []));
+        return isClosed((steps.at(-1)?.toolResults ?? []).map((r) => ({ name: r.toolName, output: r.output as ToolAnswer })), flowState([...before, ...during]).choose);
+      },
+    ],
     abortSignal: deps.abortSignal,
     prepareStep: ({ steps }) => {
       if (askWeth) {
@@ -365,7 +392,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       return {
         activeTools: flow.next,
         toolChoice: automatic ? ("required" as const) : ("auto" as const),
-        instructions: `${SYSTEM}\n\nWhere the flow is now: ${stageNote(flow)}${sayNote(latestVerdict(messages, steps, flow.commitmentId))}`,
+        instructions: `${SYSTEM}\n\nWhere the flow is now: ${stageNote(flow)}${HAS_VERDICT.has(flow.stage) ? sayNote(latestVerdict(messages, steps, flow.commitmentId)) : ""}`,
       };
     },
     onStepFinish: ({ usage }) => {
@@ -377,6 +404,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
     onError: settlePartial,
   });
 
+  const close = (results: Result[]) => !HAS_VERDICT.has(flow.stage) ? null : closingText(results, latestVerdict(messages, [], flow.commitmentId), latestOffers(messages, flow.commitmentId));
   return createUIMessageStreamResponse({
     stream: toUIMessageStream({
       stream: result.stream,
@@ -386,6 +414,6 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       sendReasoning: false,
       sendSources: false,
       onError: () => "The model did not answer. Try again in a moment.",
-    }),
+    }).pipeThrough(withClosing(ownWords, close)),
   });
 }

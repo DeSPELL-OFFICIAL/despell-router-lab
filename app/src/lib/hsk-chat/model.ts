@@ -31,8 +31,6 @@ const LINES: Record<string, string> = {
 const WAIT: Record<string, string> = {
   hsp_pay: "Pay the route fee on the payment card. I'll continue once the card confirms it.",
   verdict: "Sign the verdict on its card when you have read it. Nothing settles without your signature.",
-  settle_and_record: "That fee is a refund. Swap on the best other route found in the check, or try another seller?",
-  swap_card: "That's the whole flow: promise, payment, same-block check, your signed verdict, settlement and record. Nothing moved without your signature.",
 };
 
 type PromptMessage = LanguageModelV4CallOptions["prompt"][number];
