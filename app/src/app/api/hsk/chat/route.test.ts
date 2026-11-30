@@ -1,0 +1,52 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { maxDuration, POST } from "./route";
+import { maxDuration as toolsMaxDuration } from "../tools/[tool]/route";
+
+const card = (body: string, headers: Record<string, string> = {}) =>
+  POST(new Request("http://localhost/api/hsk/chat?card=1", { method: "POST", headers: { "content-type": "application/json", ...headers }, body }));
+
+describe("/api/hsk/chat cards' steps (?card=1)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("shares the chat's route and function settings", () => {
+    expect(maxDuration).toBe(60);
+    expect(toolsMaxDuration).toBe(60);
+  });
+
+  it("closes with the chat, refuses a body over 64 KB, and passes only the cards' own steps", async () => {
+    vi.stubEnv("LLM_BASE_URL", "");
+    vi.stubEnv("LLM_API_KEY", "");
+    vi.stubEnv("HSK_CHAT_STUB_MODEL", "");
+    expect((await card("{}")).status).toBe(503);
+    vi.stubEnv("HSK_CHAT_STUB_MODEL", "1");
+    expect((await card(JSON.stringify({ action: "hsp_status", args: { pad: "x".repeat(70_000) } }))).status).toBe(413);
+    expect((await card("{}", { "content-length": String(1_000_000) })).status).toBe(413);
+    expect((await card(JSON.stringify({ action: "seller_commitment", args: {} }))).status).toBe(400);
+    const res = await card(JSON.stringify({ action: "hsp_status", args: { commitmentId: "c_0", flowId: "f_0", payToken: "x" } }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: false, error: "unknown_flow" });
+  });
+
+  it("runs a payment step against the flow the chat opened in this server", async () => {
+    vi.stubEnv("HSK_CHAT_STUB_MODEL", "1");
+    const chat = await POST(
+      new Request("http://localhost/api/hsk/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": "10.1.1.1" },
+        body: JSON.stringify({ scene: "good", messages: [{ id: "u1", role: "user", parts: [{ type: "text", text: "Buy WETH with 5 USDC on Base." }] }] }),
+      }),
+    );
+    const stream = await chat.text();
+    const pay = stream
+      .split("\n")
+      .filter((l) => l.startsWith("data: {"))
+      .map((l) => JSON.parse(l.slice(6)) as { type: string; output?: { card?: { kind?: string; commitmentId?: string; flowId?: string; payToken?: string } } })
+      .find((c) => c.type === "tool-output-available" && c.output?.card?.kind === "hsp_payment")?.output?.card;
+    expect(pay?.flowId).toBeTruthy();
+    const res = await card(
+      JSON.stringify({ action: "hsp_prepare", args: { commitmentId: pay!.commitmentId, flowId: pay!.flowId, payToken: pay!.payToken, payer: "0x5E1302529840C8e48dA74f6F4043C3BAA93Ce26E" } }),
+      { "x-forwarded-for": "10.1.1.1" },
+    );
+    expect(await res.json()).toMatchObject({ ok: true });
+  });
+});

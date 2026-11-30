@@ -107,7 +107,8 @@ type PayPhase =
   | { kind: "error"; message: string };
 
 async function cardAction(action: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const res = await fetch("/api/hsk/chat/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, args }) });
+  // Same route as the chat, so the step reaches the server instance holding this payment (card-action.ts).
+  const res = await fetch("/api/hsk/chat?card=1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, args }) });
   const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!json || json.ok !== true) throw new Error(typeof json?.message === "string" ? json.message : "The payment step failed.");
   // The tools answer card actions as { ok, card: {...} }; the stand-in tools answer flat. Read both the same way.
