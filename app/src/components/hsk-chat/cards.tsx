@@ -690,7 +690,7 @@ export function SettleView({ card, ctx }: { card: SettleCard; ctx: CardContext }
             </a>
           </Row>
         )}
-        <Row k="Settled on">{card.record.settlementNetwork}</Row>
+        <Row k="Network">{card.record.settlementNetwork}</Row>
       </div>
       <Badges badges={card.badges} />
       <CheckBox
@@ -817,7 +817,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
       <SignCard
         title={`${card.sends.token} → ${card.receives?.token ?? "WETH"}`}
         scope={`· ${card.chain.name}`}
-        meta={<Pill accent={passed}>{card.which === "bought" ? "Route you bought" : "Best route found"}</Pill>}
+        meta={<Pill accent={passed}>{card.which === "bought" ? "Route you bought" : "Best other route found"}</Pill>}
         sends={{ amount: `-${card.sends.formatted}`, token: card.sends.token, chain: card.chain.name }}
         receives={card.receives ? { amount: `+${trimAmount(card.receives.formatted)}`, token: card.receives.token, note: card.minReceives ? `min ${trimAmount(card.minReceives.formatted, 6)}` : undefined } : undefined}
         route={{ label: card.route.name, note: card.route.vendor }}
