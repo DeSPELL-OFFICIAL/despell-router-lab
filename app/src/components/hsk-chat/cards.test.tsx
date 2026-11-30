@@ -151,4 +151,16 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     // Without the payment card the verdict cannot be tied to an order at all.
     expect(button(wrap(<VerdictView card={w.verdict} ctx={ctx(base)} />), "sign")).toContain("disabled");
   });
+
+  it("keeps Sign swap off unless the swap's account is the connected wallet (hsk-core review)", async () => {
+    const w = await walk("good");
+    const live: SwapCardValues = { ...w.swap, stub: false, simulation: { status: "passed", block: "latest", reason: null } };
+    const stranger = privateKeyToAccount(generatePrivateKey()).address;
+    // The tools build calldata paying `account` without proof that it is the person's: the card is the gate.
+    expect(checkSwap(live, w.commitment, w.payer.address).ok).toBe(true);
+    expect(checkSwap(live, w.commitment, stranger).problems).toContain("The swap is for another wallet.");
+    expect(checkSwap(live, w.commitment, undefined).ok).toBe(false);
+    const html = wrap(<SwapView card={live} ctx={ctx({ commitment: w.commitment, account: stranger })} />);
+    expect(button(html, "sign")).toContain("disabled");
+  });
 });
