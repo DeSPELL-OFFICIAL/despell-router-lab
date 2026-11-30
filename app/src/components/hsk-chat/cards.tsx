@@ -17,7 +17,7 @@ import {
   type Check,
 } from "@/lib/hsk-chat/checks";
 import { mergeState, type HskState } from "@/lib/hsk-chat/state";
-import { EMPTY_PROGRESS, readPendingReceipt, sendSwapSteps, type SwapProgress } from "@/lib/hsk-chat/swap-steps";
+import { EMPTY_PROGRESS, isComplete, readPendingReceipt, sendSwapSteps, type SwapProgress } from "@/lib/hsk-chat/swap-steps";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
 import { Badges, CardShell, CheckBox, Pill, Row, short, trimAmount } from "./card-parts";
@@ -643,7 +643,8 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
   const UNCONFIRMED = "Sent, not confirmed yet. Check its receipt again; do not sign it twice. If you sped up or cancelled it in your wallet, look there: this card only reads the hash it sent.";
 
   const onSign = async () => {
-    if (!ctx.account || !client || send.kind === "sending" || progressRef.current.pending) return;
+    // A finished swap is never signed again; a step waiting for its receipt blocks signing.
+    if (!ctx.account || !client || send.kind === "sending" || send.kind === "done" || progressRef.current.pending || isComplete(progressRef.current, card.steps.length)) return;
     const account = ctx.account;
     setSend({ kind: "sending", hashes: hashesOf(progressRef.current) });
     try {
@@ -696,7 +697,6 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
           return "missing";
         }
       },
-      card.steps.map((st) => st.tx),
     );
     setProgress(read.progress);
     const hashes = hashesOf(read.progress);
@@ -739,6 +739,15 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
                 : undefined
         }
         signLabel={send.kind === "sending" ? "Sending…" : "Sign swap"}
+        // Finished: the card shows the swap and has no sign button any more.
+        outcome={(() => {
+          if (!isComplete(progress, card.steps.length)) return undefined;
+          const swapHash = progress.confirmed.find((c) => c.step === card.steps.length - 1)!.hash;
+          return {
+            received: { amount: card.receives ? `+${trimAmount(card.receives.formatted)}` : "—", token: card.receives?.token ?? "WETH", note: "as simulated" },
+            tx: { hash: swapHash, href: `${BASESCAN}/tx/${swapHash}` },
+          };
+        })()}
         notice={
           send.hashes.length > 0 || send.message || card.stub ? (
             <span>
