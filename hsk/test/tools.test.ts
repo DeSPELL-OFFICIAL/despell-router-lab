@@ -1,0 +1,162 @@
+/*
+  The six tools end to end on the recorded block: seller commitment (partial),
+  simulated HSP payment signed by a test wallet, the buyer's comparison, the
+  verdict signed by the same wallet, the settle/record card, and the swap card.
+*/
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { decodeFunctionData, getAddress, type Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { createSimulatedHspClient } from "../src/hsp.ts";
+import { ESCROW_ABI } from "../src/escrow.ts";
+import type { Fetch } from "../src/rpc.ts";
+import { createHskTools, HSK_TOOLS, type ToolAnswer } from "../src/tools.ts";
+import { uniswapDirectRoute } from "../src/vendors.ts";
+import { loadRecording, replayFetch } from "./replay.ts";
+
+const recording = loadRecording();
+const createdMs = recording.commitment.createdAt * 1000;
+const RECORD_ESCROW = getAddress("0x00000000000000000000000000000000000177e5");
+const USDT_177 = getAddress("0xF1B50eD67A9e2CC94Ad3c477779E2d4cBfFf9029");
+
+/** HashKey Chain RPC stand-in: the record escrow is deployed there. */
+const chain177: Fetch = async (_input, init) => {
+  const body = JSON.parse(String(init?.body));
+  const result =
+    body.method === "eth_chainId" ? "0xb1" : body.method === "eth_getCode" ? "0x6080" : body.method === "eth_call" ? `0x${"0".repeat(24)}${USDT_177.slice(2).toLowerCase()}` : null;
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { status: 200 });
+};
+
+function tools(options: { record177?: boolean } = {}) {
+  const replay = replayFetch(recording);
+  const t = createHskTools({
+    baseRpc: { url: "https://mainnet.base.org", fetch: replay.fetch },
+    hsp: createSimulatedHspClient({ nowSec: () => recording.commitment.createdAt }),
+    settlement: { chainId: 11155111, rpc: null, escrow: null },
+    record177: { rpc: { url: "https://hsk.example", fetch: chain177 }, escrow: options.record177 === false ? null : RECORD_ESCROW },
+    ttlSeconds: 600,
+    now: () => createdMs,
+    market: {
+      vendorOptions: { fetch: replay.fetch },
+      // The swap card's own quote and simulation for the person's address are not in the recording.
+      quoteOne: async (_vendor, leg) => ({ ...uniswapDirectRoute(leg, "swap", 500), vendor: "KyberSwap", name: "KyberSwap" }),
+    },
+  });
+  return { t, replay };
+}
+
+function ok(answer: ToolAnswer): Record<string, any> {
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  return (answer as { card: Record<string, any> }).card;
+}
+
+test("tool list: six chat tools in the OpenAI function format", () => {
+  assert.deepEqual(
+    HSK_TOOLS.map((t) => t.function.name),
+    ["seller_commitment", "hsp_pay", "verify_best_execution", "verdict", "settle_and_record", "swap_card"],
+  );
+  for (const t of HSK_TOOLS) assert.equal(t.function.parameters.type, "object");
+});
+
+test("partial scene end to end: commitment, simulated payment, comparison, verdict, settle and record", async () => {
+  const { t, replay } = tools();
+  const wallet = privateKeyToAccount(generatePrivateKey());
+
+  const commit = await t.run("seller_commitment", { sellToken: "USDC", buyToken: "ETH", amount: "5", chainId: 8453, scene: "partial" });
+  const card = ok(commit);
+  const id = (commit as unknown as { commitmentId: string }).commitmentId;
+  assert.equal(card.kind, "seller_commitment");
+  assert.equal(card.blockNumber, "64143677");
+  assert.equal(card.fee.formatted, "0.1");
+  assert.equal(card.router.status, "simulated");
+  assert.ok(card.badges.includes("HSP QA not allowed yet · simulated"));
+  assert.deepEqual(card.mode.contracts, { settlement: "not_deployed", record177: "deployed" });
+
+  // The verdict needs a payment first.
+  assert.equal((await t.run("verdict", { commitmentId: id })).ok, false);
+
+  const pay = ok(await t.run("hsp_pay", { commitmentId: id }));
+  assert.equal(pay.kind, "hsp_payment");
+  assert.equal(pay.steps[0].state, "done");
+  const prepared = ok(await t.run("hsp_prepare", { flowId: pay.flowId, payer: wallet.address }));
+  const typed = prepared.typedData;
+  const paySig = await wallet.signTypedData({
+    domain: typed.domain,
+    types: { SimulatedHspPayment: typed.types.SimulatedHspPayment },
+    primaryType: "SimulatedHspPayment",
+    message: { ...typed.message, amount: BigInt(typed.message.amount) },
+  });
+  const confirmed = { payTo: prepared.payTo, payer: prepared.payer, amountRaw: prepared.amountRaw };
+  ok(await t.run("hsp_finalize", { flowId: pay.flowId, signature: paySig, confirmed }));
+  const status = ok(await t.run("hsp_submit", { flowId: pay.flowId, confirmed }));
+  assert.equal(status.ready, true);
+  // Paying again returns the same order, not a second one.
+  assert.equal(ok(await t.run("hsp_pay", { commitmentId: id })).flowId, pay.flowId);
+
+  const comparison = ok(await t.run("verify_best_execution", { commitmentId: id }));
+  assert.equal(comparison.kind, "same_block_comparison");
+  assert.ok(comparison.rows.length >= 3);
+  assert.equal(comparison.rows[0].sold, true);
+  assert.equal(comparison.sold.diffBps, -11);
+
+  const verdict = ok(await t.run("verdict", { commitmentId: id }));
+  assert.equal(verdict.verdict, "partial");
+  assert.equal(verdict.sellerShareBps, 7800);
+  assert.equal(verdict.seller.raw, "78000");
+  assert.equal(verdict.buyer.raw, "22000");
+  assert.equal(verdict.signer, wallet.address);
+  const vt = verdict.typedData;
+  const types = { Verdict: vt.types.Verdict, TcaRecord: vt.types.TcaRecord };
+  const verdictSig = await wallet.signTypedData({ domain: vt.domain, types, primaryType: "Verdict", message: vt.message });
+
+  // Someone else's signature is refused.
+  const stranger = privateKeyToAccount(generatePrivateKey());
+  const strangerSig = await stranger.signTypedData({ domain: vt.domain, types, primaryType: "Verdict", message: vt.message });
+  assert.equal((await t.run("settle_and_record", { commitmentId: id, verdictSig: strangerSig }) as { error?: string }).error, "bad_signature");
+
+  const settled = ok(await t.run("settle_and_record", { commitmentId: id, verdictSig }));
+  assert.equal(settled.signer.verified, true);
+  assert.equal(settled.settle.status, "simulated");
+  assert.equal(settled.record.status, "ready");
+  assert.equal(settled.record.settlementNetwork, "HSP QA simulated");
+  assert.equal(settled.record.tx.to, RECORD_ESCROW);
+  const decoded = decodeFunctionData({ abi: ESCROW_ABI, data: settled.record.tx.data as Hex });
+  assert.equal(decoded.functionName, "record");
+  const [onChainVerdict, onChainSig, network, ref] = decoded.args as unknown as [Record<string, any>, Hex, string, Hex];
+  assert.equal(onChainSig, verdictSig);
+  assert.equal(network, "HSP QA simulated");
+  assert.equal(ref, `0x${"0".repeat(64)}`);
+  assert.equal(onChainVerdict.buyer, wallet.address);
+  assert.equal(onChainVerdict.sellerShareBps, 7800);
+  assert.equal(onChainVerdict.tca.diffBps, -11);
+
+  const swap = ok(await t.run("swap_card", { commitmentId: id, account: wallet.address }));
+  assert.equal(swap.which, "best_found");
+  assert.equal(swap.account, wallet.address);
+  // The simulation from a wallet that holds no USDC fails, so the card stays off.
+  assert.equal(swap.simulation.status, "failed");
+  assert.equal(replay.unmatched.filter((u) => !u.includes("eth_simulateV1")).length, 0, replay.unmatched.join("\n"));
+});
+
+test("a commitment can be handed back to another server instance, but not a changed one", async () => {
+  const first = tools();
+  const commit = await first.t.run("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453, scene: "good" });
+  const { commitmentId, commitment } = commit as unknown as { commitmentId: string; commitment: Record<string, any> };
+  const second = tools();
+  assert.equal((await second.t.run("hsp_pay", { commitmentId }) as { error?: string }).error, "unknown_commitment");
+  const changed = structuredClone(commitment);
+  changed.promise.promisedOut = "1";
+  assert.equal((await second.t.run("hsp_pay", { commitmentId, commitment: changed }) as { error?: string }).error, "commitment_invalid");
+  assert.equal(ok(await second.t.run("hsp_pay", { commitmentId, commitment })).kind, "hsp_payment");
+});
+
+test("bad input is refused with our sentence", async () => {
+  const { t } = tools({ record177: false });
+  const pair = await t.run("seller_commitment", { sellToken: "WETH", buyToken: "USDC", amount: "5", chainId: 8453 });
+  assert.equal((pair as { error?: string }).error, "unsupported_pair");
+  const big = await t.run("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "1000", chainId: 8453 });
+  assert.equal((big as { error?: string }).error, "amount_out_of_range");
+  assert.equal((await t.run("nope", {}) as { error?: string }).error, "unknown_tool");
+  assert.equal((await t.run("hsp_pay", { commitmentId: "../etc" }) as { error?: string }).error, "invalid_arguments");
+});

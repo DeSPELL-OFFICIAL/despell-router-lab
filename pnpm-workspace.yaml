@@ -11,5 +11,6 @@ packages:
   - cmc/*
   - ethglobal
   - ethglobal/*
+  - hsk
   - "!**/lib/**"
   - "!**/node_modules/**"

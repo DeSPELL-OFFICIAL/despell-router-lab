@@ -1,0 +1,633 @@
+/*
+  HSP (HashKey Merchant) payment of the route fee.
+
+  HSP's QA server only answers allow-listed IPs, so the app never calls HSP
+  directly. Live mode calls the seller's relay on a fixed-IP VM over HTTPS with a
+  shared bearer secret. The relay holds the router key (it signs the promise when
+  it opens the order) and the HSP credentials; this side only checks what comes
+  back:
+
+    order     the promise the relay signed is ours field for field, its digest
+              is ours, the signature recovers to the relay's router address,
+              pay_to is our settlement escrow on our settlement chain, and the
+              order id follows the relay's rule.
+    prepare   the EIP-3009 authorization the wallet will sign is exactly: this
+              chain, the escrow's token, from the payer, to the escrow, this
+              amount (at most the fee plus 1%), a window of at most 30 minutes.
+
+  Simulated mode, used until HSP QA allows the relay's IP, runs the same steps
+  in memory. Its signature request is a `SimulatedHspPayment` message under a
+  domain with no chain and no contract, so it authorizes nothing anywhere.
+*/
+
+import { getAddress, isAddress, isAddressEqual, isHex, keccak256, recoverTypedDataAddress, size, stringToBytes, type Address, type Hex } from "viem";
+import { randomBytes } from "node:crypto";
+import { promiseFromJson, promiseHash, verifyPromiseSignature, type RouterPromise } from "./promise.ts";
+import type { Fetch } from "./rpc.ts";
+import { untrusted, type Untrusted } from "./units.ts";
+
+export type HspMode = "live" | "simulated";
+
+export type HspPayment = {
+  readonly status: string | null;
+  readonly attributionVerified: boolean | null;
+  readonly txHash: Hex | null;
+  readonly statusReason: Untrusted | null;
+};
+
+export type HspFlow = {
+  readonly flowId: string;
+  /** The escrow order id (bytes32). */
+  readonly orderId: Hex;
+  readonly stage: string;
+  readonly payTo: Address;
+  readonly chainId: number;
+  readonly network: string;
+  readonly token: Address;
+  readonly decimals: number;
+  readonly priceUsd: string;
+  readonly promiseHash: Hex;
+  readonly promiseSignature: Hex | null;
+  readonly routerAddress: Address;
+  readonly payer: Address | null;
+  readonly amountRaw: string | null;
+  readonly payment: HspPayment | null;
+  /** The escrow order is registered for this payer and amount (live: the relay's register step confirmed). */
+  readonly registered: boolean;
+  readonly pendingLabel: string | null;
+  readonly pollingStopped: boolean;
+};
+
+export type HspConfirmed = { readonly payTo: Address; readonly payer: Address; readonly amountRaw: string };
+
+export type HspPrepared = HspConfirmed & {
+  readonly decimals: number;
+  readonly quoteExpiresAt: string | null;
+  readonly balanceSufficient: boolean | null;
+  /** Hand to the wallet unchanged (eth_signTypedData_v4). */
+  readonly typedData: Record<string, unknown>;
+};
+
+export type HspError = { readonly ok: false; readonly error: string; readonly message: string; readonly hspMessage?: Untrusted };
+export type HspResult<T> = { readonly ok: true; readonly value: T } | HspError;
+
+export interface HspClient {
+  readonly mode: HspMode;
+  routerAddress(): Promise<HspResult<Address>>;
+  createOrder(input: { readonly promise: RouterPromise; readonly priceUsd: string }): Promise<HspResult<HspFlow>>;
+  prepare(flowId: string, payer: Address): Promise<HspResult<HspPrepared>>;
+  finalize(flowId: string, signature: Hex, confirmed: HspConfirmed): Promise<HspResult<HspConfirmed>>;
+  submit(flowId: string, confirmed: HspConfirmed): Promise<HspResult<HspFlow>>;
+  status(flowId: string, refresh: boolean): Promise<HspResult<HspFlow>>;
+}
+
+/** The escrow order id for a relay flow: keccak256("despell-hsp-flow:" + flowId), the relay's rule. */
+export function orderIdForFlow(flowId: string): Hex {
+  return keccak256(stringToBytes(`despell-hsp-flow:${flowId}`));
+}
+
+export function isFlowId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_.:-]{1,128}$/u.test(value) && !/^\.+$/u.test(value);
+}
+
+function fail(error: string, message: string, hspMessage?: Untrusted): HspError {
+  return { ok: false, error, message, ...(hspMessage ? { hspMessage } : {}) };
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function addr(value: unknown): Address | null {
+  return typeof value === "string" && isAddress(value, { strict: false }) ? getAddress(value) : null;
+}
+
+function hex32(value: unknown): Hex | null {
+  return typeof value === "string" && /^0x[0-9a-fA-F]{64}$/u.test(value) ? (value.toLowerCase() as Hex) : null;
+}
+
+function digits(value: unknown): string | null {
+  return typeof value === "string" && /^\d{1,78}$/u.test(value) ? value : null;
+}
+
+function short(value: unknown, limit: number): string | null {
+  return typeof value === "string" && value.length > 0 ? value.slice(0, limit) : null;
+}
+
+function same(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/** The most an HSP total may exceed the order price, in bps (gas or rounding). */
+const PRICE_SLACK_BPS = 100n;
+/** The longest payment authorization window accepted. */
+export const PAYMENT_WINDOW_MAX_SEC = 30 * 60;
+
+/** USD price text ("0.10") to settlement-token base units, or null. */
+export function priceToRaw(priceUsd: string, decimals: number): bigint | null {
+  const match = /^(\d{1,6})\.(\d{2})$/u.exec(priceUsd);
+  if (!match || decimals < 2) return null;
+  return (BigInt(match[1]!) * 100n + BigInt(match[2]!)) * 10n ** BigInt(decimals - 2);
+}
+
+// ---------------------------------------------------------------- live (relay)
+
+export type RelayConfig = {
+  /** https://…, or http on 127.0.0.1/localhost for a local relay. */
+  readonly url: string;
+  /** At least 32 characters. Sent only as the Authorization header. */
+  readonly secret: string;
+  /** The settlement escrow HSP pays into, its chain, and its token (read from the escrow's TOKEN()). */
+  readonly escrow: Address;
+  readonly chainId: number;
+  readonly token: Address;
+  readonly fetch?: Fetch;
+  readonly timeoutMs?: number;
+  /** Unix seconds. */
+  readonly nowSec?: () => number;
+};
+
+export function relayUrlAllowed(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.username || u.password || u.search || u.hash) return false;
+    if (u.protocol === "https:") return true;
+    return u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost");
+  } catch {
+    return false;
+  }
+}
+
+const EIP3009_FIELDS = [
+  ["from", "address"],
+  ["to", "address"],
+  ["value", "uint256"],
+  ["validAfter", "uint256"],
+  ["validBefore", "uint256"],
+  ["nonce", "bytes32"],
+] as const;
+const DOMAIN_FIELDS = [
+  ["name", "string"],
+  ["version", "string"],
+  ["chainId", "uint256"],
+  ["verifyingContract", "address"],
+] as const;
+
+function fieldsAre(fields: unknown, expected: readonly (readonly [string, string])[]): boolean {
+  return (
+    Array.isArray(fields) &&
+    fields.length === expected.length &&
+    expected.every(([name, type], i) => {
+      const f = record(fields[i]);
+      return f !== null && f.name === name && f.type === type;
+    })
+  );
+}
+
+function uintOf(value: unknown): bigint | null {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  return typeof value === "string" && /^\d{1,78}$/u.test(value) ? BigInt(value) : null;
+}
+
+/**
+  Checks the payment authorization before it reaches the wallet. Returns an error
+  code, or null when it is exactly the expected EIP-3009 transfer.
+*/
+export function checkPaymentTypedData(
+  raw: unknown,
+  expect: { chainId: number; token: Address; payer: Address; escrow: Address; value: string; nowSec: number },
+): string | null {
+  const data = record(raw);
+  const domain = record(data?.domain);
+  const types = record(data?.types);
+  const message = record(data?.message);
+  if (!data || !domain || !types || !message) return "payment_typed_data_invalid";
+  if (data.primaryType !== "TransferWithAuthorization") return "payment_not_eip3009";
+  const shape =
+    fieldsAre(types.TransferWithAuthorization, EIP3009_FIELDS) &&
+    fieldsAre(types.EIP712Domain, DOMAIN_FIELDS) &&
+    Object.keys(types).every((key) => key === "EIP712Domain" || key === "TransferWithAuthorization");
+  if (!shape) return "payment_typed_data_shape";
+  if (uintOf(domain.chainId) !== BigInt(expect.chainId)) return "payment_wrong_chain";
+  const verifying = addr(domain.verifyingContract);
+  if (!verifying || !isAddressEqual(verifying, expect.token)) return "payment_wrong_token";
+  const from = addr(message.from);
+  if (!from || !isAddressEqual(from, expect.payer)) return "payment_wrong_payer";
+  const to = addr(message.to);
+  if (!to || !isAddressEqual(to, expect.escrow)) return "payment_wrong_recipient";
+  if (uintOf(message.value) !== BigInt(expect.value)) return "payment_wrong_amount";
+  const after = uintOf(message.validAfter);
+  const before = uintOf(message.validBefore);
+  const now = BigInt(expect.nowSec);
+  if (after === null || before === null || after > now || before <= now || before > now + BigInt(PAYMENT_WINDOW_MAX_SEC)) return "payment_wrong_window";
+  if (!hex32(message.nonce)) return "payment_typed_data_invalid";
+  return null;
+}
+
+type RelayReply = { status: number; body: Record<string, unknown> };
+
+/** The promise fields the relay takes (it sets the seller itself). */
+export function relayPromiseInput(promise: RouterPromise): Record<string, string | number> {
+  return {
+    chainId: promise.chainId.toString(),
+    sellToken: promise.sellToken,
+    buyToken: promise.buyToken,
+    sellAmount: promise.sellAmount.toString(),
+    blockNumber: promise.blockNumber.toString(),
+    promisedOut: promise.promisedOut.toString(),
+    toleranceBps: promise.toleranceBps,
+    expiresAt: promise.expiresAt.toString(),
+    routeHash: promise.routeHash,
+  };
+}
+
+export function createRelayHspClient(config: RelayConfig): HspClient {
+  if (!relayUrlAllowed(config.url)) throw new Error("HSK_RELAY_URL must be https (or http on localhost)");
+  if (config.secret.length < 32) throw new Error("HSK_RELAY_SHARED_SECRET must be at least 32 characters");
+  const base = config.url.replace(/\/+$/u, "");
+  const nowSec = config.nowSec ?? (() => Math.floor(Date.now() / 1000));
+  /** Flows this client opened, with what it checked at open time. A flow it did not open is refused. */
+  const opened = new Map<string, { orderId: Hex; promiseHash: Hex; priceRaw: bigint; decimals: number; payer: Address | null; amountRaw: string | null }>();
+  let router: Address | null = null;
+
+  async function call(method: "GET" | "POST", path: string, body?: unknown): Promise<RelayReply | HspError> {
+    const headers: Record<string, string> = { accept: "application/json", authorization: `Bearer ${config.secret}` };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    let response: Response;
+    try {
+      response = await (config.fetch ?? fetch)(`${base}${path}`, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        redirect: "error",
+        cache: "no-store",
+        signal: AbortSignal.timeout(config.timeoutMs ?? 25_000),
+      });
+    } catch {
+      return fail("hsp_unavailable", "The HSP relay did not answer.");
+    }
+    if (response.status === 401) return fail("relay_unauthorized", "The HSP relay refused this server's secret.");
+    const text = await response.text().catch(() => "");
+    if (text.length > 256 * 1024) return fail("relay_bad_response", "The HSP relay answered with too much data.");
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return fail("relay_bad_response", "The HSP relay answered with something that is not JSON.");
+    }
+    const json = record(parsed);
+    if (!json) return fail("relay_bad_response", "The HSP relay answered with something that is not an object.");
+    return { status: response.status, body: json };
+  }
+
+  function relayError(reply: RelayReply): HspError {
+    const code = typeof reply.body.error === "string" && /^[a-z0-9_]{1,60}$/u.test(reply.body.error) ? reply.body.error : `relay_http_${reply.status}`;
+    const hsp = record(reply.body.hsp_message);
+    const text = hsp && typeof hsp.untrusted_text === "string" ? untrusted(hsp.untrusted_text) : undefined;
+    const known: Record<string, string> = {
+      quote_expired: "The HSP quote expired. Prepare the payment again and sign the new request.",
+      hsp_unavailable: "HSP is not reachable from the relay right now.",
+      already_submitted: "This payment was already submitted.",
+      wrong_stage: "This payment is not at that step.",
+      insufficient_balance: "The paying wallet does not hold enough of the settlement token.",
+      flow_not_found: "The relay does not know this payment.",
+    };
+    return fail(code, known[code] ?? "The HSP relay refused the request.", text);
+  }
+
+  function readFlow(raw: unknown, known: { orderId: Hex; promiseHash: Hex; payer: Address | null; amountRaw: string | null }): HspFlow | null {
+    const f = record(raw);
+    if (!f || !isFlowId(f.flow_id)) return null;
+    const orderId = hex32(f.order_id);
+    const promise = hex32(f.promise_hash);
+    const payTo = addr(f.pay_to);
+    const token = addr(f.token);
+    const routerAddress = addr(f.router_address);
+    if (!orderId || !promise || !payTo || !token || !routerAddress) return null;
+    if (!same(orderId, known.orderId) || !same(promise, known.promiseHash)) return null;
+    if (!isAddressEqual(payTo, config.escrow) || f.chain_id !== config.chainId || !isAddressEqual(token, config.token)) return null;
+    const payment = record(f.payment);
+    const reg = record(f.register);
+    const prepared = record(f.prepared);
+    const payer = addr(prepared?.payer) ?? known.payer;
+    const amountRaw = digits(prepared?.token_total_raw) ?? known.amountRaw;
+    // Registered means: the relay confirmed register() for this order, this payer, this amount, this promise.
+    const registered =
+      !!reg &&
+      reg.state === "confirmed" &&
+      !!payer &&
+      !!amountRaw &&
+      same(String(reg.order_id ?? ""), orderId) &&
+      same(String(reg.promise_hash ?? ""), promise) &&
+      !!addr(reg.buyer) &&
+      isAddressEqual(addr(reg.buyer)!, payer) &&
+      reg.amount === amountRaw;
+    const statusReason = record(payment?.status_reason);
+    return {
+      flowId: f.flow_id,
+      orderId,
+      stage: short(f.stage, 40) ?? "unknown",
+      payTo,
+      chainId: config.chainId,
+      network: short(f.network, 40) ?? "",
+      token,
+      decimals: Number.isSafeInteger(f.decimals) ? (f.decimals as number) : 6,
+      priceUsd: short(f.price_usd, 20) ?? "",
+      promiseHash: promise,
+      promiseSignature: typeof f.promise_signature === "string" && isHex(f.promise_signature) ? (f.promise_signature as Hex) : null,
+      routerAddress,
+      payer,
+      amountRaw,
+      payment: payment
+        ? {
+            status: short(payment.status, 40),
+            attributionVerified: typeof payment.attribution_verified === "boolean" ? payment.attribution_verified : null,
+            txHash: hex32(payment.tx_hash),
+            statusReason: statusReason && typeof statusReason.untrusted_text === "string" ? untrusted(statusReason.untrusted_text) : null,
+          }
+        : null,
+      registered,
+      pendingLabel: short(f.pending_label, 40),
+      pollingStopped: f.polling_stopped === true,
+    };
+  }
+
+  async function routerAddress(): Promise<HspResult<Address>> {
+    if (router) return { ok: true, value: router };
+    const reply = await call("GET", "/v1/router");
+    if ("ok" in reply) return reply;
+    if (reply.status !== 200) return relayError(reply);
+    const found = addr(reply.body.router_address);
+    const escrow = addr(reply.body.escrow);
+    if (!found) return fail("relay_bad_response", "The HSP relay did not name its router address.");
+    if (!escrow || !isAddressEqual(escrow, config.escrow)) return fail("relay_wrong_escrow", "The HSP relay pays into a different escrow than this app expects.");
+    router = found;
+    return { ok: true, value: found };
+  }
+
+  return {
+    mode: "live",
+    routerAddress,
+
+    async createOrder({ promise, priceUsd }) {
+      const who = await routerAddress();
+      if (!who.ok) return who;
+      if (!isAddressEqual(promise.seller, who.value)) return fail("router_mismatch", "The promise names a different router than the relay's.");
+      const reply = await call("POST", "/v1/orders", { priceUsd, promise: relayPromiseInput(promise) });
+      if ("ok" in reply) return reply;
+      if (reply.status !== 201) return relayError(reply);
+      const flow = record(reply.body.flow);
+      const signed = promiseFromJson(flow?.promise);
+      if (!flow || !signed || !isFlowId(flow.flow_id)) return fail("relay_bad_response", "The HSP relay's order is malformed.");
+      const ours = promiseHash(promise);
+      if (promiseHash(signed) !== ours || !same(String(flow.promise_hash ?? ""), ours)) return fail("relay_promise_mismatch", "The relay signed a different promise than the one sold.");
+      if (!(await verifyPromiseSignature(signed, flow.promise_signature, who.value))) return fail("router_signature_invalid", "The router's signature on the promise does not check out.");
+      const orderId = hex32(flow.order_id);
+      if (!orderId || orderId !== orderIdForFlow(flow.flow_id)) return fail("relay_order_id", "The relay's escrow order id does not follow its rule.");
+      const decimals = Number.isSafeInteger(flow.decimals) ? (flow.decimals as number) : -1;
+      const priceRaw = priceToRaw(priceUsd, decimals);
+      if (priceRaw === null) return fail("relay_bad_response", "The relay's settlement token decimals are unusable.");
+      const known = { orderId, promiseHash: ours, priceRaw, decimals, payer: null, amountRaw: null };
+      const view = readFlow(flow, known);
+      if (!view) return fail("relay_wrong_escrow", "The relay's order pays a different escrow, chain or token than this app expects.");
+      opened.set(view.flowId, known);
+      return { ok: true, value: view };
+    },
+
+    async prepare(flowId, payer) {
+      const known = opened.get(flowId);
+      if (!known) return fail("unknown_flow", "This server did not open that payment.");
+      const reply = await call("POST", `/v1/orders/${encodeURIComponent(flowId)}/prepare`, { payer });
+      if ("ok" in reply) return reply;
+      if (reply.status !== 200) return relayError(reply);
+      const b = reply.body;
+      const payTo = addr(b.pay_to);
+      const total = digits(b.token_total_raw);
+      const confirmPayer = addr(b.payer);
+      if (!payTo || !total || !confirmPayer || !isAddressEqual(payTo, config.escrow) || !isAddressEqual(confirmPayer, payer)) {
+        return fail("relay_bad_response", "The relay's payment request does not match this order.");
+      }
+      if (BigInt(total) > known.priceRaw + (known.priceRaw * PRICE_SLACK_BPS) / 10_000n || BigInt(total) === 0n) {
+        return fail("payment_wrong_amount", "The payment amount is not the route fee.");
+      }
+      const problem = checkPaymentTypedData(b.eip712, { chainId: config.chainId, token: config.token, payer, escrow: config.escrow, value: total, nowSec: nowSec() });
+      if (problem) return fail(problem, "The payment authorization is not exactly this order's transfer; nothing to sign.");
+      opened.set(flowId, { ...known, payer, amountRaw: total });
+      const typed = record(b.eip712)!;
+      return {
+        ok: true,
+        value: {
+          payTo,
+          payer,
+          amountRaw: total,
+          decimals: known.decimals,
+          quoteExpiresAt: short(b.quote_expires_at, 40),
+          balanceSufficient: typeof b.balance_sufficient === "boolean" ? b.balance_sufficient : null,
+          typedData: { domain: typed.domain, types: typed.types, primaryType: typed.primaryType, message: typed.message },
+        },
+      };
+    },
+
+    async finalize(flowId, signature, confirmed) {
+      const known = opened.get(flowId);
+      if (!known || !known.payer || !known.amountRaw) return fail("wrong_stage", "Prepare the payment first.");
+      if (!isAddressEqual(confirmed.payer, known.payer) || confirmed.amountRaw !== known.amountRaw || !isAddressEqual(confirmed.payTo, config.escrow)) {
+        return fail("confirmation_mismatch", "The confirmed values differ from the prepared payment.");
+      }
+      const reply = await call("POST", `/v1/orders/${encodeURIComponent(flowId)}/finalize`, {
+        signature,
+        confirmed: { pay_to: confirmed.payTo, payer: confirmed.payer, token_total_raw: confirmed.amountRaw },
+      });
+      if ("ok" in reply) return reply;
+      if (reply.status !== 200) return relayError(reply);
+      const c = record(reply.body.confirm);
+      const payTo = addr(c?.pay_to);
+      const payer = addr(c?.payer);
+      const total = digits(c?.token_total_raw);
+      if (!payTo || !payer || total !== known.amountRaw || !isAddressEqual(payTo, config.escrow) || !isAddressEqual(payer, known.payer)) {
+        return fail("relay_bad_response", "The relay's confirmation does not match the prepared payment.");
+      }
+      return { ok: true, value: { payTo, payer, amountRaw: total } };
+    },
+
+    async submit(flowId, confirmed) {
+      const known = opened.get(flowId);
+      if (!known || !known.payer || !known.amountRaw) return fail("wrong_stage", "Prepare the payment first.");
+      if (!isAddressEqual(confirmed.payer, known.payer) || confirmed.amountRaw !== known.amountRaw || !isAddressEqual(confirmed.payTo, config.escrow)) {
+        return fail("confirmation_mismatch", "The confirmed values differ from the prepared payment.");
+      }
+      const reply = await call("POST", `/v1/orders/${encodeURIComponent(flowId)}/submit`, {
+        confirmed: { pay_to: confirmed.payTo, payer: confirmed.payer, token_total_raw: confirmed.amountRaw },
+      });
+      if ("ok" in reply) return reply;
+      if (reply.status !== 202 && reply.status !== 200) return relayError(reply);
+      const view = readFlow(reply.body.flow, known);
+      return view ? { ok: true, value: view } : fail("relay_bad_response", "The relay's payment state does not match this order.");
+    },
+
+    async status(flowId, refresh) {
+      const known = opened.get(flowId);
+      if (!known) return fail("unknown_flow", "This server did not open that payment.");
+      const reply = await call("GET", `/v1/orders/${encodeURIComponent(flowId)}${refresh ? "?refresh=1" : ""}`);
+      if ("ok" in reply) return reply;
+      if (reply.status !== 200) return relayError(reply);
+      const view = readFlow(reply.body.flow, known);
+      return view ? { ok: true, value: view } : fail("relay_bad_response", "The relay's payment state does not match this order.");
+    },
+  };
+}
+
+// ---------------------------------------------------------------- simulated
+
+export const SIMULATED_DOMAIN = { name: "DeSpell HSP simulation (no value)", version: "1" } as const;
+export const SIMULATED_TYPES = {
+  SimulatedHspPayment: [
+    { name: "flowId", type: "string" },
+    { name: "orderId", type: "bytes32" },
+    { name: "payer", type: "address" },
+    { name: "payTo", type: "address" },
+    { name: "amount", type: "uint256" },
+    { name: "note", type: "string" },
+  ],
+} as const;
+export const SIMULATED_NOTE = "Simulated HSP payment. HSP QA has not allowed the relay yet. This signature moves nothing.";
+
+/** The default HSP QA settlement network (the HSP guide's default): Ethereum Sepolia, Circle test USDC. Shown only. */
+export const SIMULATED_SETTLEMENT = { chainId: 11155111, network: "sepolia", token: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238" as Address, decimals: 6 } as const;
+
+const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
+
+export function createSimulatedHspClient(options: { routerAddress?: Address; payTo?: Address; nowSec?: () => number; ttlSec?: number } = {}): HspClient {
+  const nowSec = options.nowSec ?? (() => Math.floor(Date.now() / 1000));
+  const router = options.routerAddress ?? ZERO_ADDRESS;
+  const payTo = options.payTo ?? ZERO_ADDRESS;
+  const ttl = options.ttlSec ?? 3600;
+  type Sim = { flow: HspFlow; createdAt: number; priceRaw: bigint; prepared: { payer: Address; amountRaw: string; typedData: ReturnType<typeof simTyped> } | null; finalized: boolean };
+  const flows = new Map<string, Sim>();
+
+  function simTyped(flow: HspFlow, payer: Address, amountRaw: string) {
+    return {
+      domain: SIMULATED_DOMAIN,
+      types: { EIP712Domain: [{ name: "name", type: "string" }, { name: "version", type: "string" }], ...SIMULATED_TYPES },
+      primaryType: "SimulatedHspPayment" as const,
+      message: { flowId: flow.flowId, orderId: flow.orderId, payer, payTo: flow.payTo, amount: amountRaw, note: SIMULATED_NOTE },
+    };
+  }
+
+  function get(flowId: string): Sim | null {
+    const sim = flows.get(flowId);
+    if (!sim) return null;
+    if (nowSec() - sim.createdAt > ttl) {
+      flows.delete(flowId);
+      return null;
+    }
+    return sim;
+  }
+
+  return {
+    mode: "simulated",
+    async routerAddress() {
+      return { ok: true, value: router };
+    },
+    async createOrder({ promise, priceUsd }) {
+      if (!isAddressEqual(promise.seller, router)) return fail("router_mismatch", "The promise names a different router.");
+      const priceRaw = priceToRaw(priceUsd, SIMULATED_SETTLEMENT.decimals);
+      if (priceRaw === null) return fail("bad_price", "The price must look like 0.10.");
+      for (const [id, sim] of flows) if (nowSec() - sim.createdAt > ttl) flows.delete(id);
+      const flowId = `sim_${randomBytes(12).toString("hex")}`;
+      const flow: HspFlow = {
+        flowId,
+        orderId: orderIdForFlow(flowId),
+        stage: "created",
+        payTo,
+        chainId: SIMULATED_SETTLEMENT.chainId,
+        network: SIMULATED_SETTLEMENT.network,
+        token: SIMULATED_SETTLEMENT.token,
+        decimals: SIMULATED_SETTLEMENT.decimals,
+        priceUsd,
+        promiseHash: promiseHash(promise),
+        promiseSignature: null,
+        routerAddress: router,
+        payer: null,
+        amountRaw: null,
+        payment: null,
+        registered: false,
+        pendingLabel: null,
+        pollingStopped: false,
+      };
+      flows.set(flowId, { flow, createdAt: nowSec(), priceRaw, prepared: null, finalized: false });
+      return { ok: true, value: flow };
+    },
+    async prepare(flowId, payer) {
+      const sim = get(flowId);
+      if (!sim) return fail("unknown_flow", "This server does not have that payment.");
+      if (sim.finalized) return fail("already_submitted", "This payment was already submitted.");
+      if (isAddressEqual(payer, sim.flow.payTo)) return fail("bad_payer", "The payer must not be the escrow.");
+      const amountRaw = sim.priceRaw.toString();
+      const typedData = simTyped(sim.flow, payer, amountRaw);
+      sim.prepared = { payer, amountRaw, typedData };
+      sim.flow = { ...sim.flow, stage: "prepared", payer, amountRaw };
+      return {
+        ok: true,
+        value: {
+          payTo: sim.flow.payTo,
+          payer,
+          amountRaw,
+          decimals: sim.flow.decimals,
+          quoteExpiresAt: new Date((nowSec() + 300) * 1000).toISOString(),
+          balanceSufficient: true,
+          typedData,
+        },
+      };
+    },
+    async finalize(flowId, signature, confirmed) {
+      const sim = get(flowId);
+      if (!sim || !sim.prepared) return fail("wrong_stage", "Prepare the payment first.");
+      const p = sim.prepared;
+      if (!isAddressEqual(confirmed.payer, p.payer) || confirmed.amountRaw !== p.amountRaw || !isAddressEqual(confirmed.payTo, sim.flow.payTo)) {
+        return fail("confirmation_mismatch", "The confirmed values differ from the prepared payment.");
+      }
+      if (!isHex(signature, { strict: true }) || size(signature) !== 65) return fail("bad_signature", "The signature must be 65 bytes of hex.");
+      let signer: Address;
+      try {
+        signer = await recoverTypedDataAddress({
+          domain: SIMULATED_DOMAIN,
+          types: SIMULATED_TYPES,
+          primaryType: "SimulatedHspPayment",
+          message: { ...p.typedData.message, amount: BigInt(p.amountRaw) },
+          signature,
+        });
+      } catch {
+        return fail("bad_signature", "The signature could not be checked.");
+      }
+      if (!isAddressEqual(signer, p.payer)) return fail("signature_not_from_payer", "The signature is not from the paying wallet.");
+      sim.flow = { ...sim.flow, stage: "finalized" };
+      sim.finalized = true;
+      return { ok: true, value: { payTo: sim.flow.payTo, payer: p.payer, amountRaw: p.amountRaw } };
+    },
+    async submit(flowId, confirmed) {
+      const sim = get(flowId);
+      if (!sim || !sim.prepared || sim.flow.stage !== "finalized") return fail("wrong_stage", "Finalize the payment first.");
+      if (!isAddressEqual(confirmed.payer, sim.prepared.payer) || confirmed.amountRaw !== sim.prepared.amountRaw) {
+        return fail("confirmation_mismatch", "The confirmed values differ from the prepared payment.");
+      }
+      sim.flow = {
+        ...sim.flow,
+        stage: "submitted",
+        payment: { status: "payment-safe", attributionVerified: true, txHash: null, statusReason: null },
+        registered: true,
+      };
+      return { ok: true, value: sim.flow };
+    },
+    async status(flowId) {
+      const sim = get(flowId);
+      return sim ? { ok: true, value: sim.flow } : fail("unknown_flow", "This server does not have that payment.");
+    },
+  };
+}
+
+/** The payment is confirmed and attributed, and the escrow order is registered for it. */
+export function paymentReady(flow: HspFlow): boolean {
+  const p = flow.payment;
+  return !!p && (p.status === "payment-safe" || p.status === "payment-finalized") && p.attributionVerified === true && flow.registered && !!flow.payer;
+}
