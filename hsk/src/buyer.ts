@@ -180,7 +180,7 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
   if (kept.length < MIN_MEASURED_ROUTES) return { ok: false, error: "not_enough_candidates" };
   // The buyer's independent check needs at least one of its own routes: the seller's routes alone only show the
   // seller agreeing with itself.
-  if (!kept.some((k) => k.source === "buyer" && k.m.kind === "ok")) return { ok: false, error: "not_enough_candidates" };
+  if (!kept.some((k) => k.source === "buyer" && k.m.kind === "ok" && k.m.out > 0n)) return { ok: false, error: "not_enough_candidates" };
 
   const toleranceBps = commitment.promise.toleranceBps;
   const comparison = compareRoutes(
