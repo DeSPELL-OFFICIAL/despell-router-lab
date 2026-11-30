@@ -359,3 +359,84 @@ function driftingInstance(): HskTools {
     },
   });
 }
+
+/**
+  A market where the seller's routes and the buyer's fresh quotes measure differently at the same block, as in
+  production: the buyer's quotes come seconds later, built on newer pool state, and can beat every route the seller
+  measured. `freshEdgeBps` is how much better each buyer quote is than the seller's route from the same vendor.
+*/
+function freshQuoteInstance(freshEdgeBps: bigint): HskTools {
+  const leg = {
+    chainId: 8453,
+    sellToken: getAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
+    buyToken: getAddress("0x4200000000000000000000000000000000000006"),
+    sellAmount: 5_000_000n,
+    taker: getAddress("0x3304E22DDaa22bCdC5fCa2269b418046aE7b566A"),
+  };
+  const UNIT = 1_000_000_000_000n;
+  // What each route gives at block N (in 1e-6 WETH): KyberSwap is the seller's best.
+  const committed: Record<string, bigint> = { "LI.FI": 2990n, KyberSwap: 3000n, OpenOcean: 2985n, "Uniswap v3 0.05% pool": 2995n, "Uniswap v3 0.3% pool": 2970n, "Uniswap v3 1% pool": 2940n };
+  const route = (label: string, vendor: "LI.FI" | "KyberSwap" | "OpenOcean", to: string, salt: number) => ({
+    ...uniswapDirectRoute(leg, label, 500),
+    data: `0x${salt.toString(16).padStart(8, "0")}` as Hex,
+    label,
+    vendor,
+    name: vendor,
+    to: getAddress(to),
+    quotedOut: 1n,
+  });
+  return instance({
+    fetch: async () => {
+      throw new Error("offline");
+    },
+    market: {
+      block: async () => 100n,
+      balance: async () => ({ ok: true, balance: 10n ** 12n }),
+      quote: async (_leg, prefix) => ({
+        candidates: [
+          route(`${prefix}_lifi`, "LI.FI", "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE", prefix === "seller" ? 1 : 11),
+          route(`${prefix}_kyber`, "KyberSwap", KYBER, prefix === "seller" ? 2 : 12),
+          route(`${prefix}_oo`, "OpenOcean", "0x6352a56caadC4F1E25CD6c75970Fa768A3304e64", prefix === "seller" ? 3 : 13),
+        ],
+        failures: [],
+      }),
+      measure: async (_leg, r) => {
+        const base = committed[r.name]! * UNIT;
+        const fresh = r.label.startsWith("buyer_");
+        const out = fresh ? base + (base * freshEdgeBps) / 10_000n : base;
+        return { kind: "ok", out, sent: 5_000_000n, gasUsed: 100_000 };
+      },
+    },
+  });
+}
+
+async function verdictFor(t: HskTools, scene: "good" | "partial" | "bad") {
+  const s = new Session([t]);
+  ok(await s.call("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453, scene }));
+  await pay(s, privateKeyToAccount(generatePrivateKey()));
+  return ok(await s.call("verdict"));
+}
+
+test("an honest sale stays a buy when the buyer's fresh quotes beat it by a few bps at the same block", async () => {
+  // Production, 2026-11-30: the good scene came out partial twice, because quotes fetched seconds later beat it.
+  const verdict = await verdictFor(freshQuoteInstance(5n), "good");
+  assert.equal(verdict.verdict, "buy", verdict.reason);
+});
+
+test("a fresh quote far better than every route the seller measured still costs the seller", async () => {
+  // 15 bps better: 10 bps are allowed for freshness, the rest counts against the seller.
+  const verdict = await verdictFor(freshQuoteInstance(15n), "good");
+  assert.equal(verdict.verdict, "partial", verdict.reason);
+  assert.equal(verdict.sellerShareBps, 10_000 - 5 * 200);
+});
+
+test("bad and partial sales are judged against the seller's own routes, whatever the fresh quotes do", async () => {
+  for (const edge of [0n, 5n]) {
+    const bad = await verdictFor(freshQuoteInstance(edge), "bad");
+    assert.equal(bad.verdict, "refund", `edge ${edge}: ${bad.reason}`);
+    // The partial seller sells the 0.05% pool, 17 bps under its best (KyberSwap).
+    const partial = await verdictFor(freshQuoteInstance(edge), "partial");
+    assert.equal(partial.verdict, "partial", `edge ${edge}: ${partial.reason}`);
+    assert.equal(partial.sellerShareBps, 10_000 - 17 * 200, `edge ${edge}`);
+  }
+});
