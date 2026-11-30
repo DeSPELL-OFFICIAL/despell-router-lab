@@ -39,6 +39,11 @@ describe("refused steps", () => {
       const text = refusalText(tool, no("simulation_unavailable"));
       expect(text).toMatch(/same routes/);
       expect(text).toMatch(/same block/);
+      // What becomes of the fee if it never can be: no verdict, and the escrow's own way back, which a simulated fee never needs.
+      expect(text).toMatch(/no verdict/);
+      expect(text).toMatch(/escrow.*one-day.*anyone can have it returned to you/);
+      expect(text).toMatch(/simulated fee never moved/);
+      expect((modelView(no("simulation_unavailable"), tool).message as string).endsWith(text.slice(-20))).toBe(true);
       expect(text).not.toContain("SECRET");
     }
   });
