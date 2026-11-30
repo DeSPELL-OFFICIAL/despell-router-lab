@@ -316,12 +316,14 @@ At least three rows must be measured or the tool refuses (`not_enough_candidates
 `diffBps = -ceil((bestOut - out) * 10000 / bestOut)`, so any shortfall is at least -1.
 
 **When the buyer's quotes are taken.** Only a route that could be used at block N may count against a seller. A quote
-taken later is built on a later market (it may even be a price signed for that minute) and, run at block N, can give what no
-route gave then; and as the best of several counts, that error goes one way, against the seller. A buyer who took quotes
-when checking could also wait until they made a refund. So the quotes are taken with the offers and sealed, every check
-runs the same routes at the same block, and when the buyer pays or checks changes nothing. Every route sealed could be
-measured at block N before paying; one the node cannot measure afterwards is asked for once more, and then there is no
-comparison (`simulation_unavailable`) rather than a smaller one.
+taken later is built on a later market (it may even be a price signed for that minute) and, run at block N, can give more
+or less than what could be used then. When the demo took the buyer's quotes at the check, the answer depended on when it
+was asked: in 10 rounds (4 USDC, blocks 64278752 to 64285676) 7 of 30 verdicts were different 150 s after the offers than
+20 s after, 5 better for the seller and 2 worse. We had expected later quotes to favour the buyer; these rounds did not
+show that. Either way a buyer could have waited for the answer it liked. So the quotes are taken with the offers and
+sealed, every check runs the same routes at the same block, and when the buyer pays or checks changes nothing. Every
+route sealed could be measured at block N before paying; one the node cannot measure afterwards is asked for once more,
+and then there is no comparison (`simulation_unavailable`) rather than a smaller one.
 
 A quote and block N are still some seconds apart (vendors answer in a second or so, each from its own view of the chain,
 and N is the head minus two once all have answered), and the best of three is taken. The verdict therefore keeps an
