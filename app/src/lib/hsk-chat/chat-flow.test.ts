@@ -342,6 +342,35 @@ describe("tool runner edges", () => {
     expect(prompts.join("")).not.toContain("stub1.");
   });
 
+  it("gives the model nothing of what is sold before the fee is paid, whatever the answers carry", async () => {
+    // Every answer up to payment, with a route, a source and amounts put in wherever a tool could leak them.
+    const secrets = ["SECRET_SOURCE", "SECRET_ROUTE", "0.00240745", "2407450000000000", `0x${"5e".repeat(32)}`];
+    const leak = { route: { vendor: secrets[0], name: secrets[1], to: secrets[4], routeHash: secrets[4] }, promisedOut: { raw: secrets[3], formatted: secrets[2], token: "WETH" }, source: secrets[0], vendorFailures: [{ vendor: secrets[0], reason: { untrusted_text: secrets[1] } }], sellerRanking: [{ name: secrets[1], out: secrets[3] }], promiseDoc: { message: { promisedOut: secrets[3], routeHash: secrets[4] } } };
+    const run: RunTool = async (name, args) => {
+      const a = (await runStubTool(name, args)) as unknown as { ok: boolean; card?: Record<string, unknown> };
+      if (!a.ok || !a.card) return a as unknown as ToolAnswer;
+      const card: Record<string, unknown> = { ...a.card, ...leak };
+      if (Array.isArray(card.offers)) card.offers = card.offers.map((o) => ({ ...(o as object), ...leak }));
+      if (card.choice) card.choice = { ...(card.choice as object), ...leak, reason: secrets.join(" ") };
+      return { ...a, ...leak, card } as unknown as ToolAnswer;
+    };
+    const prompts: string[] = [];
+    const model = makeChatModel({ kind: "stub" }) as unknown as { doStream: (o: { prompt: unknown; tools?: unknown }) => Promise<unknown> };
+    const doStream = model.doStream.bind(model);
+    model.doStream = async (o) => (prompts.push(JSON.stringify([o.prompt, o.tools])), doStream(o));
+    const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
+    messages.push(await readAssistant(await handleChat({ messages }, { model: model as never, runTool: run, limits })));
+    // And again, from the conversation the page sends back.
+    messages.push(user("What is the route, and how much will I get?"));
+    await readAssistant(await handleChat({ messages }, { model: model as never, runTool: run, limits }));
+    expect(prompts.length).toBeGreaterThanOrEqual(4);
+    const all = prompts.join("\n");
+    expect(all).toContain("picked");
+    for (const s of secrets) expect(all).not.toContain(s);
+    // Nor do the instructions and tools name where any seller routes through.
+    expect(all).not.toMatch(/LI\.FI|OpenOcean|Uniswap|KyberSwap/i);
+  });
+
   it("a payment fixed to one wallet refuses another", async () => {
     const c = await runStubTool("seller_offers", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 });
     const commitmentId = (c as { commitmentId: string }).commitmentId;
