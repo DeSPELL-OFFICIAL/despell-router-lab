@@ -238,8 +238,8 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
 
   it("reads the person's choice only from words that name it", () => {
     for (const t of ["Swap on the best route you found", "swap on the route you found", "just swap", "Please swap with the best route", "찾은 최선 경로로 스왑해 줘"]) expect(refundChoice(t), t).toBe("swap");
-    for (const t of ["Try another seller", "ask the next seller please", "another seller", "다른 판매자"]) expect(refundChoice(t), t).toBe("next");
-    for (const t of ["", "yes", "ok go on", "Swap 4 USDC to WETH on Base", "Get me the best rate for 10 USDC into WETH on Base", "How do you know a route is really the best one?", "Don't try another seller", "no, not another seller", "do not swap on the best route", "Swap on the best route or try another seller?", "Should I try another seller?", "Why not swap on the best route you found?", "다른 판매자는 싫어", "never another seller"])
+    for (const t of ["Try another seller", "ask the next seller please", "another seller", "Let's ask another seller", "I want to try the next seller", "다른 판매자로 해 줘", "다른 판매자"]) expect(refundChoice(t), t).toBe("next");
+    for (const t of ["", "yes", "ok go on", "Swap 4 USDC to WETH on Base", "Get me the best rate for 10 USDC into WETH on Base", "How do you know a route is really the best one?", "Don't try another seller", "no, not another seller", "do not swap on the best route", "Swap on the best route or try another seller?", "Should I try another seller?", "Why not swap on the best route you found?", "다른 판매자는 싫어", "never another seller", "the other seller looks better", "Was the next seller cheaper", "the next seller", "another seller would have cost more", "I like the best route you found", "the best route you found to swap was good", "다른 판매자가 낫네"])
       expect(refundChoice(t), t).toBeNull();
   });
 

@@ -1,10 +1,10 @@
-import { createHskTools, createSimulatedHspClient, createStateSigner, uniswapDirectRoute, type HskToolsConfig } from "@despell-lab/hsk";
+import { createHskTools, createSimulatedHspClient, createStateSigner, PROMISE_DOMAIN as TOOLS_PROMISE_DOMAIN, PROMISE_TYPES, uniswapDirectRoute, VENDOR_CONTRACTS, type HskToolsConfig } from "@despell-lab/hsk";
 import { readUIMessageStream, type UIMessageChunk } from "ai";
 import { getAddress, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { handleChat } from "./chat-server";
-import { checkComparison, checkOffers, checkVerdict } from "./checks";
+import { checkComparison, checkOffers, checkVerdict, KNOWN_ROUTERS, PROMISE_DOMAIN, PROMISE_FIELDS } from "./checks";
 import { chatLimits } from "./guard";
 import { type HskUIMessage } from "./messages";
 import { makeChatModel } from "./model";
@@ -100,6 +100,12 @@ const MARKETS: Array<[string, number, Record<string, bigint>, "buy" | "refund"]>
 ];
 
 describe("the chat with the real tools", { timeout: 30_000 }, () => {
+  it("knows the same routers and the same promise as the tools", () => {
+    expect(KNOWN_ROUTERS).toEqual(VENDOR_CONTRACTS[8453]);
+    expect(PROMISE_FIELDS).toEqual(PROMISE_TYPES.BestExecutionPromise);
+    expect(PROMISE_DOMAIN).toEqual(TOOLS_PROMISE_DOMAIN);
+  });
+
   for (const [seller, pick, outs, verdict] of MARKETS) {
     it(`shows neither the page nor the model any route, source or amount before payment, and checks the opened cards (${seller})`, async () => {
       const { market, seen } = makeMarket(pick, outs);

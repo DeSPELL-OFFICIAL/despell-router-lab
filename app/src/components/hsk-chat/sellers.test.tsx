@@ -39,6 +39,9 @@ describe("sellers' offers", () => {
       { ...c, choice: { ...c.choice, of: 2 } },
       { ...c, choice: { ...c.choice, rule: "only_one_left" as const } },
       { ...c, choice: { ...c.choice, sellerId: "alder" } },
+      // The name drawn is another seller's, or an offer's name is not its own seller's.
+      { ...c, choice: { ...c.choice, name: "Cedar" } },
+      { ...c, choice: { ...c.choice, name: "Cedar" }, offers: c.offers.map((o) => (o.sellerId === "birch" ? { ...o, name: "Cedar" } : o)) },
       // A hash or a tolerance that is not the chosen offer's.
       { ...c, promiseHash: cedar.promiseHash! },
       { ...c, toleranceBps: 500 },
@@ -71,6 +74,7 @@ describe("sellers' offers", () => {
     expect(html.match(/within 10 bps of the best/g)).toHaveLength(3);
     expect(html).toContain("picked");
     expect(html).toContain(c.choice.reason);
+    expect(html).toContain("in order of seller id");
     expect(html).toContain("Demo sellers run by DeSpell");
     expect(html).toContain("demo sellers run by DeSpell");
     expect(html).toContain("simulated");

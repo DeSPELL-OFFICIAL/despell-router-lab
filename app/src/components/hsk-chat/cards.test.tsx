@@ -5,7 +5,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { WagmiProvider } from "wagmi";
 import { makeWagmiConfig } from "@/components/wallet/config";
-import { checkComparison, checkPaymentToSign, checkRecord, checkSwap, checkVerdict, RECORD_ABI } from "@/lib/hsk-chat/checks";
+import { checkComparison, checkPaymentToSign, checkRecord, checkSwap, checkVerdict, KNOWN_ROUTERS, RECORD_ABI } from "@/lib/hsk-chat/checks";
 import { encodeFunctionData, erc20Abi, hashTypedData } from "viem";
 import type { SettleCard } from "@/lib/hsk-chat/types";
 import { runStubTool, type Outcome } from "@/lib/hsk-chat/stub-tools";
@@ -135,6 +135,19 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     ];
     // A bought route's swap goes where the opened promise's route goes; without that it is not signed.
     expect(checkSwap(live, w.commitment, w.payer.address).ok).toBe(false);
+    // Its router is one known for the route's own vendor, in the swap card and in the comparison, not the answer's word.
+    const unknown = "0x00000000000000000000000000000000deadbeef" as const;
+    const to = (t: Hex): SwapCardValues => ({ ...live, steps: [{ ...approve, spender: t, tx: { ...approve.tx, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [t, BigInt(live.sends.raw)] }) } } as (typeof live.steps)[number], { ...swap, tx: { ...swap.tx, to: t } }] });
+    expect(checkSwap(to(swap.tx.to), w.commitment, w.payer.address, w.comparison)).toEqual({ ok: true, problems: [] });
+    const lied: ComparisonCard = { ...w.comparison, route: { ...w.comparison.route!, to: unknown } };
+    expect(checkSwap(to(unknown), w.commitment, w.payer.address, lied).problems).toContain("The swap goes to a contract not known for its route.");
+    expect(checkSwap({ ...to(unknown), which: "best_found" }, w.commitment, w.payer.address, w.comparison).ok).toBe(false);
+    // Another vendor's router is not this route's.
+    expect(checkSwap({ ...live, route: { ...live.route, vendor: "OpenOcean" } }, w.commitment, w.payer.address, w.comparison).ok).toBe(false);
+    expect(checkSwap({ ...live, route: { ...live.route, vendor: "Nobody" } }, w.commitment, w.payer.address, w.comparison).ok).toBe(false);
+    for (const t of [unknown, KNOWN_ROUTERS.OpenOcean[0]]) expect(checkComparison({ ...w.comparison, route: { ...w.comparison.route!, to: t } }, w.commitment).problems).toContain("The sold route goes to a contract not known for it.");
+    expect(checkComparison({ ...w.comparison, route: undefined }, w.commitment).ok).toBe(false);
+    expect(checkComparison({ ...w.comparison, seller: { ...w.comparison.seller, source: "OpenOcean" } }, w.commitment).problems).toContain("The route is not from the seller's source.");
     for (const card of bad) expect(checkSwap(card, w.commitment, w.payer.address, w.comparison).ok).toBe(false);
   });
 

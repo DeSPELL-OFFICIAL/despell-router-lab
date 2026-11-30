@@ -31,6 +31,17 @@ describe("asking for ETH", () => {
     expect(wethPending([said("user", "How do you know a route is really the best one?")])).toBe(false);
   });
 
+  it("takes only a plain yes, or WETH said plainly, as going ahead", () => {
+    const ask = said("user", "Swap 5 USDC to ETH on Base");
+    const told = said("assistant", "This demo gives WETH, not ETH. Go ahead with WETH?");
+    for (const t of ["Yes", "yes please", "Sure, go ahead", "OK", "Okay, WETH is fine", "go ahead", "WETH works", "Swap 5 USDC to WETH on Base", "응", "네, 그렇게 해 주세요"])
+      expect(wethPending([ask, told, said("user", t)]), t).toBe(false);
+    for (const t of ["what is the difference?", "Not sure", "hmm", "why", "maybe later", "How do you know a route is really the best one?", "What is WETH?", "not WETH", "I don't want WETH", "ETH, not WETH", "yes but I want ETH", "ok, what is the difference", "Yes?", "okay no", "sure is confusing", "Show me what you've done onchain so far", "아니", "글쎄"])
+      expect(wethPending([ask, told, said("user", t)]), t).toBe(true);
+    // Still pending, a later plain yes goes ahead.
+    expect(wethPending([ask, told, said("user", "what is the difference?"), said("assistant", "WETH is wrapped ETH."), said("user", "Yes")])).toBe(false);
+  });
+
   it("opens no tool while it is pending, so no card can appear", async () => {
     const calls: string[] = [];
     const run: RunTool = async (name) => (calls.push(name), { ok: false, error: "x", message: "x" });
