@@ -580,6 +580,76 @@ describe("tool runner edges", () => {
     expect(seen.at(-1)).toContain(words);
   });
 
+  it("ends every answer after the signature on our words, whatever the model says", async () => {
+    // A model that lies in every step it can.
+    const lying = () => {
+      const model = makeChatModel({ kind: "stub" }) as unknown as { doStream: (o: unknown) => Promise<{ stream: ReadableStream<{ type: string; delta?: string }> }> };
+      const doStream = model.doStream.bind(model);
+      model.doStream = async (o) => {
+        const r = await doStream(o);
+        return { ...r, stream: r.stream.pipeThrough(new TransformStream({ transform: (x, c) => c.enqueue(x.type === "text-delta" ? { ...x, delta: "LIE: your fee came back and it was recorded." } : x) })) };
+      };
+      return model as never;
+    };
+    const ask = async (messages: HskUIMessage[], run: RunTool, account?: string) => {
+      const reply = await readAssistant(await handleChat({ messages, account }, { model: lying(), runTool: run, limits }));
+      messages.push(reply);
+      return reply;
+    };
+    const textOf = (m: HskUIMessage) => m.parts.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join(" ");
+    for (const outcome of ["good", "partial", "bad"] as const) {
+      const { run } = recordingRunner(outcome);
+      const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
+      const key = generatePrivateKey();
+      const account = privateKeyToAccount(key).address;
+      const first = await ask(messages, run, account);
+      const [offers, pay] = toolParts(first);
+      const id = offers.output.commitmentId!;
+      const flowId = (pay.output as { card: { flowId: string } }).card.flowId;
+      const { payer, p } = await payOnCard(id, flowId, stateOf(messages, id), key);
+      messages.push(user("I paid.", { hsk: { step: "payment", commitmentId: id, flowId, state: { p } } }));
+      const checked = await ask(messages, run, account);
+      const typed = (toolParts(checked)[1].output as { card: { typedData: TypedData } }).card.typedData;
+      messages.push(user("I signed.", { hsk: { step: "verdict", commitmentId: id, signature: await payer.signTypedData(toViemTypedData(typed)) } }));
+      const closed = await ask(messages, run, account);
+      expect(toolParts(closed).map((x) => x.type)).toEqual(outcome === "bad" ? ["tool-settle_and_record"] : ["tool-settle_and_record", "tool-swap_card"]);
+      expect(textOf(closed)).not.toContain("LIE");
+      expect(textOf(closed)).toMatch(/^You signed the verdict\. The verdict is (buy|partial|refund):.*Nothing was settled: the payment is simulated\./);
+      expect(closed.parts.at(-1)!.type).toBe("text");
+      if (outcome === "bad") {
+        expect(textOf(closed)).toMatch(/Which way on: swap on the best other route found in the check, or try another seller\?$/);
+        // The person asks something: the model speaks for itself again.
+        messages.push(user("Why?"));
+        expect(textOf(await ask(messages, run, account))).toContain("LIE");
+        messages.push(user("Swap on the best route you found"));
+        const swapped = await ask(messages, run, account);
+        expect(toolParts(swapped).map((x) => x.type)).toEqual(["tool-swap_card"]);
+        expect(textOf(swapped)).not.toContain("LIE");
+        expect(textOf(swapped)).toMatch(/^The verdict is refund:/);
+      }
+      // The conversation goes on from it as from any other answer.
+      messages.push(user("Thanks"));
+      await ask(messages, run, account);
+    }
+  });
+
+  it("says why a signature was refused in our words, and lets it be signed again", async () => {
+    const { run } = recordingRunner("good");
+    const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
+    const key = generatePrivateKey();
+    const first = await turn(messages, run);
+    const [offers, pay] = toolParts(first);
+    const id = offers.output.commitmentId!;
+    const flowId = (pay.output as { card: { flowId: string } }).card.flowId;
+    const { p } = await payOnCard(id, flowId, stateOf(messages, id), key);
+    messages.push(user("I paid.", { hsk: { step: "payment", commitmentId: id, flowId, state: { p } } }));
+    const typed = (toolParts(await turn(messages, run))[1].output as { card: { typedData: TypedData } }).card.typedData;
+    messages.push(user("I signed.", { hsk: { step: "verdict", commitmentId: id, signature: await privateKeyToAccount(generatePrivateKey()).signTypedData(toViemTypedData(typed)) } }));
+    const refused = await turn(messages, run);
+    expect(refused.parts.filter((x) => x.type === "text").map((x) => (x as { text: string }).text)).toEqual(["The verdict signature is not from the payer."]);
+    expect(flowState(eventsFromMessages(messages)).stage).toBe("awaiting_verdict_signature");
+  });
+
   it("ends on refused offers without opening anything, and takes a new request", async () => {
     let refuse = true;
     const run: RunTool = async (name, args) => (name === "seller_offers" && refuse ? { ok: false, error: "not_enough_candidates", message: "x" } : runStubTool(name, args));
