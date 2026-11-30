@@ -10,8 +10,8 @@ The same signed verdict, with the same-block comparison inside it (the TCA recor
 | --- | --- |
 | `src/` | The package `@despell-lab/hsk`: promise, same-block comparison, verdict, HSP client, tool runner |
 | `contracts/` | `BestExecutionEscrow` (Foundry): escrow that splits by the buyer's signed verdict, and the record-only call for 177 |
-| `scripts/` | Human-run deploy bundle (`run-deploy-*.sh`, `--check-only` first) |
-| `test/` | Node tests, including a same-block comparison replayed from a recorded block |
+| `scripts/live-check.ts` | One live run against Base mainnet and the vendor APIs (nothing is sent); `--record` writes a replay fixture |
+| `test/` | Node tests, including the same-block comparison replayed from a recorded Base block |
 
 Rules this folder keeps (same as the repository's):
 
@@ -300,3 +300,49 @@ live in the same process memory.
 | `HSK_SETTLEMENT_CHAIN_ID`, `HSK_SETTLEMENT_RPC_URL`, `HSK_SETTLEMENT_ESCROW` | Settlement network escrow (deployed by a person) |
 | `HSK_177_RPC_URL`, `HSK_177_ESCROW` | HashKey Chain escrow used for `record` (deployed by a person) |
 | `HSK_COMMITMENT_TTL_SECONDS` | Promise lifetime, 300 to 3600, default 600 (the relay refuses less than 300) |
+
+## Contracts (`contracts/`)
+
+`BestExecutionEscrow` holds a route fee until the buyer's verdict and pays it out by that verdict: buy (all to the
+seller), partial (split by `sellerShareBps`), refund (all to the buyer). One buyer signature (EIP-712, domain
+`{name: "DeSpellBestExecution", version: "1"}`) serves both deployments:
+
+| Deployment | Token | What it does |
+| --- | --- | --- |
+| Settlement network (HSP QA; Ethereum Sepolia by default) | the token HSP's `get_chain_config` names | HSP pays fees in; the relay's registrar opens one order per payment (`register`); `settle(verdict, signature)` pays out. A buyer can also pay directly (`deposit`). |
+| HashKey Chain (177) | USDT `0xF1B50eD67A9e2CC94Ad3c477779E2d4cBfFf9029` | `record(verdict, signature, settlementNetwork, settlementTx)` writes the verdict and its TCA (`Recorded`, `TcaRecorded`) without moving money. |
+
+What the contract trusts and does not:
+
+- It cannot see Base, so it does not judge the comparison; it checks that the order's buyer signed the verdict
+  (ECDSA, or ERC-1271 for a contract wallet). If no verdict comes, anyone refunds the buyer after the deadline.
+- The verdict names the chain and escrow that split the money; `settle` refuses one naming another deployment.
+- The registrar can only open orders against tokens no order holds yet (`unregisteredBalance`); it can never move
+  money in an open order. No owner, admin withdrawal, pause, proxy or native coin.
+- `record` is open to the verdict's buyer or the registrar only, once per (order id, buyer): the settlement reference
+  is not signed, so a stranger cannot record a real signature with a wrong reference first. A zero `settlementTx`
+  means there was no settlement transaction (a simulated HSP payment).
+
+The order and view functions keep the relay's interface (`register`, `orders`, `TOKEN`, `REGISTRAR`,
+`unregisteredBalance`), so the relay VM registers HSP payments against this contract unchanged.
+
+```sh
+hsk/contracts/scripts/install-deps.sh      # forge-std and OpenZeppelin 5.6.1 at pinned commits
+cd hsk/contracts && forge test             # unit, fuzz and invariant tests, plus the vectors shared with the TypeScript side
+```
+
+### Deploying (a person does this)
+
+The scripts never hold a key: they use your Foundry keystore (`cast wallet import <name> --interactive`) or a
+hardware wallet. Run `--check-only` first; it checks the chain, the token, builds, runs the unit tests and dry-runs
+the deploy without sending anything.
+
+```sh
+hsk/contracts/scripts/run-deploy-177.sh --check-only
+hsk/contracts/scripts/run-deploy-177.sh --account <keystore name> [--registrar <relay registrar>]
+hsk/contracts/scripts/run-deploy-settlement.sh --registrar <relay registrar> --check-only
+hsk/contracts/scripts/run-deploy-settlement.sh --registrar <relay registrar> --account <keystore name>
+```
+
+Then set `HSK_177_ESCROW`, `HSK_SETTLEMENT_ESCROW` (and the relay's escrow setting) to the printed addresses. The
+settlement escrow waits for HSP QA to allow the relay: its network and token come from HSP's `get_chain_config`.
