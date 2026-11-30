@@ -24,7 +24,16 @@ contract DeployBestExecutionKeyTest is Test {
         vm.setEnv("PRIVATE_KEY", string.concat("0x", ones, ones));
         assertEq(deployer.envKey(), onesKey, "0x");
 
-        string[3] memory bad = ["0x1234", "123456789012345678901234567890", string.concat("0x", zeros, zeros)];
+        // Upper-case hex digits and 0X are fine.
+        vm.setEnv("PRIVATE_KEY", string.concat("0X", "ABCDEF", zeros, "0000000000000000000000000a"));
+        assertEq(deployer.envKey(), (uint256(0xabcdef) << 232) | 0xa, "upper case");
+
+        string[4] memory bad = [
+            "0x1234",
+            "123456789012345678901234567890",
+            string.concat("0x", zeros, zeros),
+            string.concat("0x", ones, "1111111111111111111111111111111g")
+        ];
         for (uint256 i = 0; i < bad.length; i++) {
             vm.setEnv("PRIVATE_KEY", bad[i]);
             vm.expectRevert(abi.encodeWithSelector(DeployBestExecution.DeployCheckFailed.selector, "PRIVATE_KEY"));

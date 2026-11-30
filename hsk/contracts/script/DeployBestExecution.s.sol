@@ -25,16 +25,29 @@ contract DeployBestExecution is Script {
     /**
      * @notice PRIVATE_KEY as 32 bytes of hex, with or without 0x; 0 when it is not set. Anything else stops the
      *         deploy: a 64-digit key without 0x must never be read as a decimal number (another key).
+     * @dev The key is never passed to a cheatcode as an argument. forge prints cheatcode arguments in its traces
+     *      (-vvvv, and the default output of a failed run) but hides what the env cheatcodes return. So the text
+     *      comes from vm.envOr, and the hex is turned into a number by `_hexKey`, plain Solidity that no trace shows.
      */
     function envKey() public view returns (uint256) {
-        string memory raw = vm.envOr("PRIVATE_KEY", string(""));
-        bytes memory b = bytes(raw);
-        if (b.length == 0) return 0;
-        if (b.length == 64) raw = string.concat("0x", raw);
-        else if (b.length != 66 || b[0] != "0" || (b[1] != "x" && b[1] != "X")) revert DeployCheckFailed("PRIVATE_KEY");
-        uint256 key = vm.parseUint(raw);
+        return _hexKey(bytes(vm.envOr("PRIVATE_KEY", string(""))));
+    }
+
+    function _hexKey(bytes memory text) internal pure returns (uint256 key) {
+        if (text.length == 0) return 0;
+        uint256 start;
+        if (text.length == 66 && text[0] == "0" && (text[1] == "x" || text[1] == "X")) start = 2;
+        else if (text.length != 64) revert DeployCheckFailed("PRIVATE_KEY");
+        for (uint256 i = start; i < text.length; i++) {
+            uint8 c = uint8(text[i]);
+            uint256 digit;
+            if (c >= 0x30 && c <= 0x39) digit = c - 0x30;
+            else if (c >= 0x61 && c <= 0x66) digit = c - 0x57;
+            else if (c >= 0x41 && c <= 0x46) digit = c - 0x37;
+            else revert DeployCheckFailed("PRIVATE_KEY");
+            key = (key << 4) | digit;
+        }
         if (key == 0) revert DeployCheckFailed("PRIVATE_KEY");
-        return key;
     }
 
     function run(address token, address registrar) external returns (BestExecutionEscrow escrow) {
