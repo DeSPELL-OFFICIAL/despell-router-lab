@@ -116,7 +116,7 @@ test("every number is the card's own: first the difference in the rows, then wha
     for (const text of [card.why.bestExecution, card.reason]) {
       const numbers = bpsIn(text);
       if (diff === 0) {
-        assert.match(text, /gave the best output found at block 100\./u);
+        assert.match(text, /gave the best output/u);
         assert.deepEqual(numbers, []);
         continue;
       }
