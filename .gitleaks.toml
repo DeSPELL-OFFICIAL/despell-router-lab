@@ -1,0 +1,12 @@
+# gitleaks settings for this repository (CI: .github/workflows/verify.yml).
+# The default rules, plus the rule scripts/check-secrets.mjs already keeps: a 20-byte EVM address
+# (0x and exactly 40 hex digits) is public, never a secret. The generic rule otherwise reports any
+# `token = 0x…` line, and token contract addresses are everywhere in swap code. A 32-byte value
+# (64 hex digits, the size of a private key) is still reported.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "EVM addresses are public"
+regexTarget = "secret"
+regexes = ['''^0x[0-9a-fA-F]{40}$''']
