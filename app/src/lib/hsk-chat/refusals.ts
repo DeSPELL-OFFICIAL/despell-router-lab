@@ -21,5 +21,6 @@ export function refusalText(tool: string, answer: ToolAnswer): string {
       "If they cannot be measured before the promise expires, there is no verdict: a fee in the escrow waits for its one-day window, after which anyone can have it returned to you. A simulated fee never moved."
     );
   }
+  // A paid sale that cannot be compared: the tools' own words, which say what becomes of the fee.
   return answer.message;
 }

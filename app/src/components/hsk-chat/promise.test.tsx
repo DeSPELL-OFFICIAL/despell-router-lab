@@ -198,14 +198,14 @@ describe("the promised output, counted again", { timeout: 30_000 }, () => {
     const best = w.comparison.rows[1];
     const rows = w.comparison.rows.map((r) => (r.sold ? { ...r, out: null, diffBps: null, verdict: "reverted" as const } : r));
     // What the tools write for it: nothing received, -10000 against the best.
-    const message = { ...w.comparison.tca.message, routeOut: "0", bestOut: best.out!.raw, bestRouteHash: best.routeHash, diffBps: -10_000 };
+    const message = { ...w.comparison.tca!.message, routeOut: "0", bestOut: best.out!.raw, bestRouteHash: best.routeHash, diffBps: -10_000 };
     const comparison: ComparisonCard = {
       ...w.comparison,
       rows,
       best: { label: best.label, routeHash: best.routeHash, out: best.out! },
       promise: { ...w.comparison.promise, measured: null, shortBps: null, kept: false, noiseBand: false },
       sold: { verdict: "reverted", rawVerdict: "reverted", diffBps: null, sellerDiffBps: null, judgedDiffBps: null, freshAllowance: false, noiseBand: false },
-      tca: { ...w.comparison.tca, message },
+      tca: { ...w.comparison.tca!, message },
     };
     expect(checkComparison(comparison, w.commitment)).toEqual({ ok: true, problems: [] });
     expect(expectedVerdict(comparison, w.commitment)).toBe("refund");
@@ -216,7 +216,7 @@ describe("the promised output, counted again", { timeout: 30_000 }, () => {
     );
     expect(checkVerdict(verdict, w.commitment, comparison, w.payment)).toEqual({ ok: true, problems: [] });
     // A received amount in the record for a route that reverted is not accepted.
-    expect(checkComparison({ ...comparison, tca: { ...comparison.tca, message: { ...message, routeOut: "1" } } }, w.commitment).ok).toBe(false);
+    expect(checkComparison({ ...comparison, tca: { ...comparison.tca!, message: { ...message, routeOut: "1" } } }, w.commitment).ok).toBe(false);
   });
 
   it("draws the promise and what the route gave, and never calls a broken promise Best", async () => {
@@ -267,7 +267,7 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
       best: { label: rows[top].label, routeHash: rows[top].routeHash, out: rows[top].out! },
       promise: { promised: weth(out), measured: rows[0].out!, shortBps: 0, kept: true, noiseBand: false },
       sold: { verdict, rawVerdict: "best", diffBps: d, sellerDiffBps, judgedDiffBps: judged, freshAllowance: judged !== d, noiseBand, ...said },
-      tca: { ...w.comparison.tca, message: { ...w.comparison.tca.message, routeOut: rows[0].out!.raw, bestOut: bestOut.toString(), bestRouteHash: rows[top].routeHash, diffBps: d } },
+      tca: { ...w.comparison.tca!, message: { ...w.comparison.tca!.message, routeOut: rows[0].out!.raw, bestOut: bestOut.toString(), bestRouteHash: rows[top].routeHash, diffBps: d } },
     };
     // Promised exactly what the sold row gave, so only the rank is in question.
     const p = promising({ ...w, comparison }, 0n, { raw: out });

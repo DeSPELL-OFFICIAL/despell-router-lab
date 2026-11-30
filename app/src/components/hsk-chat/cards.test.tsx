@@ -186,13 +186,13 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
 
   it("takes the verdict's comparison as the same one when only the key order differs (state round trip)", async () => {
     const w = await walk("partial");
-    const m = w.comparison.tca.message;
+    const m = w.comparison.tca!.message;
     // The signed comparison token hands the same TCA record back with its keys in another order.
     const reordered = { diffBps: m.diffBps, bestOut: m.bestOut, routeOut: m.routeOut, bestRouteHash: m.bestRouteHash, routeHash: m.routeHash, blockNumber: m.blockNumber, chainId: m.chainId };
-    const verdict: VerdictCard = { ...w.verdict, comparison: { ...w.verdict.comparison, tca: { ...w.verdict.comparison.tca, message: reordered } } };
+    const verdict: VerdictCard = { ...w.verdict, comparison: { ...w.verdict.comparison, tca: { ...w.verdict.comparison.tca!, message: reordered } } };
     expect(checkVerdict(verdict, w.commitment, w.comparison, w.payment)).toEqual({ ok: true, problems: [] });
     // A different comparison is still caught.
-    const other: VerdictCard = { ...w.verdict, comparison: { ...w.verdict.comparison, tca: { ...w.verdict.comparison.tca, message: { ...m, bestOut: "1" } } } };
+    const other: VerdictCard = { ...w.verdict, comparison: { ...w.verdict.comparison, tca: { ...w.verdict.comparison.tca!, message: { ...m, bestOut: "1" } } } };
     expect(checkVerdict(other, w.commitment, w.comparison, w.payment).problems).toContain("The verdict used another comparison.");
   });
 

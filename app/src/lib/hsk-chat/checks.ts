@@ -1,6 +1,6 @@
 import { decodeFunctionData, erc20Abi, getAddress, hashTypedData, isAddress } from "viem";
 import { toViemTypedData } from "./typed-data";
-import type { ComparisonCard, ComparisonRow, Hex, OffersCard, PaymentCard, RowVerdict, SettleCard, SwapCardValues, TcaMessage, TypedData, VerdictCard, VerdictKind } from "./types";
+import type { ComparisonCard, ComparisonRow, Hex, OffersCard, PaymentCard, RowVerdict, SettleCard, SwapCardValues, TcaMessage, TypedData, Uncompared, VerdictCard, VerdictKind } from "./types";
 
 /*
   The cards' own checks. A card trusts nothing the model said and checks
@@ -142,14 +142,14 @@ export function checkPaymentToSign(
 }
 
 /** The promised output of the opened promise; null unless it hashes to the one shown before paying. */
-function promisedOut(card: ComparisonCard, commitment: OffersCard): string | null {
+function promisedOut(card: Uncompared, commitment: OffersCard): string | null {
   const raw = card.promiseDoc?.message?.promisedOut;
   if (typeof raw !== "string" || !/^[1-9]\d{0,77}$/.test(raw)) return null;
   return promiseDigest(card.promiseDoc) === commitment.promiseHash ? raw : null;
 }
 
 /** The promise opened after payment: the one shown before paying (by its hash), for this swap, and for the route sold. */
-function promiseProblems(card: ComparisonCard, commitment: OffersCard): string[] {
+function promiseProblems(card: Uncompared, commitment: OffersCard): string[] {
   const p: string[] = [];
   if (promiseDigest(card.promiseDoc) !== commitment.promiseHash || card.promiseHash !== commitment.promiseHash) return ["The promise is not the one shown before paying."];
   const m = card.promiseDoc.message;
@@ -169,7 +169,7 @@ function promiseProblems(card: ComparisonCard, commitment: OffersCard): string[]
  * says about it. Null when there is nothing to count from: no promised amount, one that is not the hashed promise's, or
  * no sold row.
  */
-export function promiseResult(card: ComparisonCard, commitment: OffersCard): { kept: boolean; shortBps: number | null; noiseBand: boolean } | null {
+export function promiseResult(card: Uncompared, commitment: OffersCard): { kept: boolean; shortBps: number | null; noiseBand: boolean } | null {
   const raw = promisedOut(card, commitment);
   if (raw === null) return null;
   const sold = card.rows.find((r) => r.sold);
@@ -207,32 +207,25 @@ export function rankResult(card: ComparisonCard, commitment: OffersCard): { verd
   return { verdict, sellerDiffBps, judgedDiffBps, noiseBand };
 }
 
-export function checkComparison(card: ComparisonCard, commitment: OffersCard | undefined): Check {
-  const p: string[] = [];
-  if (!commitment) return done(["No promise for this comparison."]);
-  if (card.chain.id !== commitment.chain.id) p.push("Compared on another chain.");
-  p.push(...promiseProblems(card, commitment));
+/** A row counts only when its route gave something. */
+const gave = (r: ComparisonRow) => Boolean(r.out) && r.verdict !== "reverted" && BigInt(r.out!.raw) > 0n;
+const MIN_ROWS = 3;
+
+/** Enough to compare a kept promise with: three routes that gave something, one of them the buyer's own. */
+function comparable(rows: ComparisonRow[]): boolean {
+  const counted = rows.filter(gave);
+  return counted.length >= MIN_ROWS && counted.some((r) => r.source === "buyer");
+}
+
+/** The comparison and the "cannot be compared" answer alike: the opened promise, the sold route, and whether the promise was kept as the answer says. */
+function openedProblems(card: Uncompared, commitment: OffersCard): string[] {
+  const p = promiseProblems(card, commitment);
   if (card.blockNumber !== commitment.blockNumber) p.push("Not compared at the promise's block.");
   const sold = card.rows.find((r) => r.sold);
   if (!sold) p.push("The sold route is missing.");
   else if (sold.routeHash.toLowerCase() !== String(card.promiseDoc?.message?.routeHash).toLowerCase() || card.route?.routeHash.toLowerCase() !== sold.routeHash.toLowerCase()) p.push("The sold route is not the promised route.");
   if (sold && !knownRouter(sold.vendor, card.route?.to)) p.push("The sold route goes to a contract not known for it.");
   if (sold && card.seller?.source !== sold.vendor) p.push("The route is not from the seller's source.");
-  const measured = card.rows.filter((r) => r.out && r.verdict !== "reverted");
-  if (measured.length < 3) p.push("Fewer than three routes were measured.");
-  const bestOut = measured.reduce((m, r) => (BigInt(r.out!.raw) > m ? BigInt(r.out!.raw) : m), 0n);
-  if (card.best.out.raw !== bestOut.toString()) p.push("The best route is not the highest output.");
-  if (sold?.out) {
-    const d = diffBps(BigInt(sold.out.raw), bestOut);
-    if (d !== card.sold.diffBps || sold.diffBps !== d) p.push("The sold route's difference does not add up.");
-  }
-  if (card.toleranceBps !== commitment.toleranceBps) p.push("The comparison uses another tolerance than the promise.");
-  const rank = rankResult(card, commitment);
-  if (!rank) p.push("The sold route's rank cannot be counted from the rows.");
-  else {
-    if (card.sold.verdict !== rank.verdict || card.sold.noiseBand !== rank.noiseBand) p.push("The sold route's rank does not follow from the rows.");
-    if (card.sold.judgedDiffBps !== rank.judgedDiffBps || card.sold.sellerDiffBps !== rank.sellerDiffBps) p.push("The judged shortfall does not add up from the rows.");
-  }
   const counted = promiseResult(card, commitment);
   const said = card.promise;
   if (!counted) p.push("The promised output cannot be checked.");
@@ -247,6 +240,38 @@ export function checkComparison(card: ComparisonCard, commitment: OffersCard | u
   ) {
     p.push("The promise result does not match the rows.");
   }
+  return p;
+}
+
+export function checkComparison(card: ComparisonCard, commitment: OffersCard | undefined): Check {
+  const p: string[] = [];
+  if (!commitment) return done(["No promise for this comparison."]);
+  if (card.chain.id !== commitment.chain.id) p.push("Compared on another chain.");
+  p.push(...openedProblems(card, commitment));
+  if (card.toleranceBps !== commitment.toleranceBps) p.push("The comparison uses another tolerance than the promise.");
+  const sold = card.rows.find((r) => r.sold);
+  const measured = card.rows.filter(gave);
+  const bestOut = measured.reduce((m, r) => (BigInt(r.out!.raw) > m ? BigInt(r.out!.raw) : m), 0n);
+  // A broken promise is a refund however the route ranks, so it needs nothing to rank it against.
+  if (promiseResult(card, commitment)?.kept !== false) {
+    if (measured.length < MIN_ROWS) p.push("Fewer than three routes gave something.");
+    const rank = rankResult(card, commitment);
+    if (!rank) p.push("The sold route's rank cannot be counted from the rows.");
+    else {
+      if (card.sold.verdict !== rank.verdict || card.sold.noiseBand !== rank.noiseBand) p.push("The sold route's rank does not follow from the rows.");
+      if (card.sold.judgedDiffBps !== rank.judgedDiffBps || card.sold.sellerDiffBps !== rank.sellerDiffBps) p.push("The judged shortfall does not add up from the rows.");
+    }
+  }
+  // Where no route gave anything there is no best one and no record to sign; anywhere else there are both.
+  if (!card.best || !card.tca) {
+    if (card.best || card.tca || measured.length > 0) p.push("The best route or the TCA record is missing.");
+    return done(p);
+  }
+  if (measured.length === 0 || card.best.out.raw !== bestOut.toString()) p.push("The best route is not the highest output.");
+  if (sold?.out) {
+    const d = diffBps(BigInt(sold.out.raw), bestOut);
+    if (d !== card.sold.diffBps || sold.diffBps !== d) p.push("The sold route's difference does not add up.");
+  }
   const t = card.tca.message;
   // A sold route that reverted received nothing: 0 out, -10000 bps in the record.
   const reverted = sold?.verdict === "reverted" && !sold.out;
@@ -254,6 +279,15 @@ export function checkComparison(card: ComparisonCard, commitment: OffersCard | u
   if (sold && (t.routeHash.toLowerCase() !== sold.routeHash.toLowerCase() || t.routeOut !== (reverted ? "0" : sold.out?.raw))) p.push("The TCA record is not the sold route.");
   if (t.bestRouteHash.toLowerCase() !== card.best.routeHash.toLowerCase() || t.bestOut !== card.best.out.raw) p.push("The TCA record is not the best route.");
   if (t.diffBps !== (reverted ? -10_000 : card.sold.diffBps)) p.push("The TCA record's difference does not match.");
+  return done(p);
+}
+
+/** A paid sale the tools say cannot be compared: counted the same way, so it is not a verdict held back. */
+export function checkUncompared(card: Uncompared, commitment: OffersCard | undefined): Check {
+  if (!commitment) return done(["No promise for this comparison."]);
+  const p = openedProblems(card, commitment);
+  if (promiseResult(card, commitment)?.kept === false) p.push("The promise was broken, but no refund was made.");
+  else if (comparable(card.rows)) p.push("There was enough to compare, but no verdict was made.");
   return done(p);
 }
 
@@ -291,7 +325,7 @@ export function checkVerdict(card: VerdictCard, commitment: OffersCard | undefin
   const cmp = comparison ?? card.comparison;
   const cmpCheck = checkComparison(cmp, commitment);
   p.push(...cmpCheck.problems);
-  if (comparison && !sameTca(comparison.tca.message, card.comparison.tca.message)) p.push("The verdict used another comparison.");
+  if (comparison && !(comparison.tca && card.comparison.tca && sameTca(comparison.tca.message, card.comparison.tca.message))) p.push("The verdict used another comparison.");
   const kind = expectedVerdict(cmp, commitment);
   if (card.promiseKept !== promiseResult(cmp, commitment)?.kept) p.push("The verdict says otherwise about the promise.");
   if (card.verdict !== kind) p.push(`The comparison says ${kind}, the verdict says ${card.verdict}.`);
@@ -305,9 +339,10 @@ export function checkVerdict(card: VerdictCard, commitment: OffersCard | undefin
   if (Number(m.kind) !== KIND_CODE[kind] || Number(m.sellerShareBps) !== share) p.push("The document to sign says something else than the card.");
   if (!sameAddress(m.buyer, card.signer)) p.push("The verdict names another buyer.");
   const tca = m.tca as Record<string, unknown> | undefined;
-  const want = cmp.tca.message;
+  const want = cmp.tca?.message;
   if (
     !tca ||
+    !want ||
     String(tca.blockNumber) !== want.blockNumber ||
     String(tca.routeOut) !== want.routeOut ||
     String(tca.bestOut) !== want.bestOut ||
