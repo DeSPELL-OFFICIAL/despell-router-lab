@@ -29,12 +29,10 @@ export async function POST(req: Request) {
   } catch {
     return Response.json({ error: "bad_request", message: "The chat request is malformed." }, { status: 400 });
   }
-  // Reserve a generous estimate before streaming: every step may resend the conversation (about 4 characters a token).
+  // Reserve a generous estimate before streaming: every step may resend the whole body (about 4 characters a token).
+  // Settled to the real use when the model finishes, so the size only matters for parallel and aborted requests.
   const steps = 4;
-  const settle =
-    config.kind === "llm"
-      ? budget.reserve({ inputTokens: steps * (Math.min(text.length, limits.maxTotalChars * 2) / 4 + 2_000), outputTokens: steps * 400 }, limits)
-      : () => {};
+  const settle = config.kind === "llm" ? budget.reserve({ inputTokens: steps * (text.length / 4 + 2_000), outputTokens: steps * 400 }, limits) : () => {};
   if (!settle) {
     return Response.json({ error: "budget_spent", message: "Today's demo budget for the model is used up. Try again tomorrow (UTC)." }, { status: 503 });
   }

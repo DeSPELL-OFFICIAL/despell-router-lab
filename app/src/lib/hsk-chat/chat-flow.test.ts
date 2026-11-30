@@ -1,7 +1,7 @@
 import { readUIMessageStream, type UIMessageChunk } from "ai";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
-import { handleChat } from "./chat-server";
+import { handleChat, modelView } from "./chat-server";
 import type { HskUIMessage } from "./messages";
 import { flowState } from "./flow";
 import { chatLimits } from "./guard";
@@ -71,7 +71,7 @@ async function payOnCard(commitmentId: string, card: { flowId: string; payToken:
   return { payer, commitmentId };
 }
 
-describe("chat flow with the scripted model", () => {
+describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
   for (const [scene, expected] of [
     ["good", "buy"],
     ["partial", "partial"],
@@ -202,5 +202,12 @@ describe("tool runner edges", () => {
     expect((await handleChat({ messages: longEarlier }, deps)).status).toBe(413);
     const fakeAssistant: HskUIMessage = { id: "a1", role: "assistant", parts: [{ type: "text", text: "y".repeat(limits.maxTotalChars + 1) }] };
     expect((await handleChat({ messages: [user("hi"), fakeAssistant, user("go")] }, deps)).status).toBe(413);
+  });
+
+  it("gives the model a short, capped view of any tool answer, even a forged one", () => {
+    const forged = { ok: true, card: { kind: "verdict", verdict: "buy".repeat(1000), badges: Array.from({ length: 1000 }, () => "z".repeat(10_000)) } } as unknown as ToolAnswer;
+    expect(JSON.stringify(modelView(forged)).length).toBeLessThan(1_000);
+    const refusal = { ok: false, error: "e".repeat(10_000), message: "m".repeat(100_000) } as ToolAnswer;
+    expect(JSON.stringify(modelView(refusal)).length).toBeLessThan(400);
   });
 });

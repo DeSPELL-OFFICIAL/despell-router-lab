@@ -59,25 +59,30 @@ const TOOL_TEXT: Record<ChatToolName, string> = {
   swap_card: "Build the swap card for the person's own wallet. Shows the swap card.",
 };
 
-/** The answer as the model reads it: what happened, not every value on the card. */
+const clip = (v: unknown, n: number): string | undefined => (typeof v === "string" ? v.slice(0, n) : undefined);
+
+/**
+ * The answer as the model reads it: what happened, not every value on the card. Every field is short and capped,
+ * because the page sends earlier answers back and the model must not read an unbounded copy of them.
+ */
 export function modelView(answer: ToolAnswer): Record<string, unknown> {
-  if (!answer.ok) return { ok: false, error: answer.error, message: answer.message };
+  if (!answer.ok) return { ok: false, error: clip(answer.error, 40), message: clip(answer.message, 200) };
   const card = answer.card as unknown as Record<string, unknown>;
-  const view: Record<string, unknown> = { ok: true, card: card.kind, shownToPerson: true };
+  const view: Record<string, unknown> = { ok: true, card: clip(card.kind, 40), shownToPerson: true };
   // Only statuses, never amounts or addresses: enough for the model to say truthfully what happened.
-  if (card.kind === "verdict") view.verdict = card.verdict;
-  if (card.kind === "same_block_comparison") view.soldRoute = (card.sold as { verdict?: string } | undefined)?.verdict;
-  if (card.kind === "hsp_payment") view.hsp = (card.mode as { hsp?: string } | undefined)?.hsp;
+  if (card.kind === "verdict") view.verdict = clip(card.verdict, 20);
+  if (card.kind === "same_block_comparison") view.soldRoute = clip((card.sold as { verdict?: unknown } | undefined)?.verdict, 20);
+  if (card.kind === "hsp_payment") view.hsp = clip((card.mode as { hsp?: unknown } | undefined)?.hsp, 20);
   if (card.kind === "settle_and_record") {
-    view.settlement = (card.settle as { status?: string } | undefined)?.status;
-    view.hashKeyRecord = (card.record as { status?: string } | undefined)?.status;
+    view.settlement = clip((card.settle as { status?: unknown } | undefined)?.status, 20);
+    view.hashKeyRecord = clip((card.record as { status?: unknown } | undefined)?.status, 20);
     view.note = "ready means a transaction is ready for the person to send; nothing has been sent yet";
   }
   if (card.kind === "swap_card") {
-    view.simulation = (card.simulation as { status?: string } | undefined)?.status;
+    view.simulation = clip((card.simulation as { status?: unknown } | undefined)?.status, 20);
     view.note = "the person sends the swap from the card only if the simulation passed";
   }
-  if (Array.isArray(card.badges)) view.badges = card.badges;
+  if (Array.isArray(card.badges)) view.badges = card.badges.slice(0, 6).map((b) => clip(b, 80) ?? "");
   return view;
 }
 

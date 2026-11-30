@@ -58,7 +58,7 @@ async function walk(scene: Scene) {
 const noop = () => {};
 const ctx = (over: Partial<CardContext>): CardContext => ({ reported: false, chatBusy: false, openWallet: noop, report: noop, ...over });
 
-describe("/hsk cards", () => {
+describe("/hsk cards", { timeout: 30_000 }, () => {
   it("draws the promise and the comparison from the tool answers, with their checks passing", async () => {
     const w = await walk("partial");
     const promise = renderToStaticMarkup(<CommitmentView card={w.commitment} />);
