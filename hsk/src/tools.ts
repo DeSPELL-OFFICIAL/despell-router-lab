@@ -26,6 +26,7 @@ import {
   HSK_CHAIN_ID,
   MAX_SELL_RAW,
   MIN_SELL_RAW,
+  NOISE_BAND_BPS,
   PARTIAL_SHARE_K,
   ROUTE_FEE_DECIMALS,
   ROUTE_FEE_USD,
@@ -820,33 +821,35 @@ export function createHskTools(config: HskToolsConfig) {
     return `The seller promised at least ${promised} WETH at block ${block}; the sold route gave ${measured} WETH: the promise was kept.`;
   }
 
-  /** Was it the best: the sold route against every route measured at block N. Says nothing about the fee. */
+  /**
+    Was it the best: the sold route against every route measured at block N. Says nothing about the fee. The first
+    number is the difference in the rows (and in the TCA); what the verdict counts of it comes after, when it is less.
+    A broken promise is a refund however the route ranked, so then the rank is said and not weighed.
+  */
   function bestReason(check: BuyerCheck): string {
-    const block = check.blockNumber;
-    const judged = Math.abs(check.sold.judgedDiffBps ?? 0);
-    if (check.sold.verdict === "reverted") return `The sold route reverted at block ${block}.`;
-    if (check.sold.verdict === "best") return check.sold.noiseBand ? `The sold route was ${judged} bps short of the best at block ${block}, within the 2 bps noise band.` : `The sold route gave the best output at block ${block}${check.sold.freshAllowance ? ", counting the freshness allowance" : ""}.`;
-    const side = check.sold.verdict === "within_tolerance" ? "within" : "beyond";
-    return `The sold route was ${judged} bps short of the best at block ${block}, ${side} the promised ${check.toleranceBps} bps.`;
+    const { sold, blockNumber: block } = check;
+    if (sold.verdict === "reverted") return `The sold route reverted at block ${block}.`;
+    if (sold.diffBps === null) return `The sold route gave nothing at block ${block}, nor did any other.`;
+    if (sold.diffBps === 0) return `The sold route gave the best output found at block ${block}.`;
+    const short = `The sold route was ${-sold.diffBps} bps short of the best found at block ${block}`;
+    if (!check.promise.kept) return `${short}.`;
+    if (sold.verdict === "best") return `${short}, inside what is allowed.`;
+    const counted = sold.judgedDiffBps === null || sold.judgedDiffBps === sold.diffBps ? "," : `; ${-sold.judgedDiffBps} bps of that count after the allowance,`;
+    return `${short}${counted} ${sold.verdict === "within_tolerance" ? "inside" : "more than"} the promised ${check.toleranceBps} bps.`;
   }
 
   /** The line that decided the verdict. */
   function reasonFor(draft: Pick<VerdictDraft, "kind" | "sellerShareBps">, check: BuyerCheck): string {
     if (!check.promise.kept) return `${promiseReason(check)} Full refund.`;
-    const block = check.blockNumber;
-    const judged = Math.abs(check.sold.judgedDiffBps ?? 0);
-    // When one of the buyer's own quotes decided the shortfall, say how it was counted.
-    const fresh = check.sold.freshAllowance
-      ? ` (one of the buyer's own quotes, taken with the offers, gave ${Math.abs(check.sold.diffBps ?? 0)} bps more at block ${block}; ${FRESH_QUOTE_BAND_BPS} bps of that are allowed, as quotes and the block are seconds apart)`
-      : "";
-    if (draft.kind === "buy") {
-      if (check.sold.noiseBand) return `The sold route was ${judged} bps short of the best at block ${block}${fresh}, within the 2 bps noise band: counted as best.`;
-      return `The sold route gave the best output at block ${block}${fresh}.`;
-    }
-    if (draft.kind === "partial") {
-      return `The sold route was ${judged} bps short of the best at block ${block}${fresh}, within the promised ${check.toleranceBps} bps: the seller keeps ${draft.sellerShareBps / 100}% of the fee (10000 + diffBps x ${PARTIAL_SHARE_K}).`;
-    }
-    return `The sold route was ${judged} bps short of the best at block ${block}${fresh}, beyond the promised ${check.toleranceBps} bps: full refund.`;
+    const { sold } = check;
+    const judged = Math.abs(sold.judgedDiffBps ?? 0);
+    const said = [bestReason(check)];
+    // Why less than the whole shortfall counts: one of the buyer's own quotes was ahead of every seller route.
+    if (sold.freshAllowance) said.push(`A quote of the buyer's own, taken with the offers, was ahead: up to ${FRESH_QUOTE_BAND_BPS} bps of that are allowed, as quotes and the block are seconds apart.`);
+    if (sold.noiseBand) said.push(`The ${judged} bps that count are within the ${NOISE_BAND_BPS} bps noise band, so nothing is taken off the fee.`);
+    if (draft.kind === "partial") said.push(`The seller keeps ${draft.sellerShareBps / 100}% of the fee (10000 - ${judged} x ${PARTIAL_SHARE_K}).`);
+    if (draft.kind === "refund") said.push("Full refund.");
+    return said.join(" ");
   }
 
   /**
