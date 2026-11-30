@@ -190,4 +190,25 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     const other: VerdictCard = { ...w.verdict, comparison: { ...w.verdict.comparison, tca: { ...w.verdict.comparison.tca, message: { ...m, bestOut: "1" } } } };
     expect(checkVerdict(other, w.commitment, w.comparison, w.payment).problems).toContain("The verdict used another comparison.");
   });
+
+  it("checks a partial verdict's share against the judged shortfall, not the raw one (fresh-quote allowance)", async () => {
+    const w = await walk("partial");
+    // The buyer's fresh quotes beat the sale by 12 bps, but only 5 of them count against the seller (judgedDiffBps).
+    expect(w.comparison.sold.diffBps).toBe(-12);
+    const comparison: ComparisonCard = { ...w.comparison, sold: { ...w.comparison.sold, judgedDiffBps: -5, freshAllowance: true } as ComparisonCard["sold"] };
+    const share = 10_000 - 5 * 200;
+    const fee = BigInt(w.commitment.fee.raw);
+    const seller = (fee * BigInt(share)) / 10_000n;
+    const typedData = { ...w.verdict.typedData, message: { ...w.verdict.typedData.message, sellerShareBps: share } };
+    const verdict: VerdictCard = {
+      ...w.verdict,
+      comparison,
+      sellerShareBps: share,
+      seller: { ...w.verdict.seller, raw: seller.toString() },
+      buyer: { ...w.verdict.buyer, raw: (fee - seller).toString() },
+      typedData,
+      digest: hashTypedData(toViemTypedData(typedData)),
+    };
+    expect(checkVerdict(verdict, w.commitment, comparison, w.payment)).toEqual({ ok: true, problems: [] });
+  });
 });
