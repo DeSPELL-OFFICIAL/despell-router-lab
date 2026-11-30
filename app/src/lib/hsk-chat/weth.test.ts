@@ -43,13 +43,13 @@ describe("asking for ETH", () => {
   it("refuses any buy token but WETH instead of passing it on", async () => {
     const calls: string[] = [];
     const run: RunTool = async (name) => (calls.push(name), { ok: false, error: "x", message: "x" });
-    const tools = buildTools({ flow: () => flowState([]), scene: "good", account: null, runTool: run });
-    const exec = tools.seller_commitment!.execute as unknown as (i: unknown) => Promise<unknown>;
+    const tools = buildTools({ flow: () => flowState([]), account: null, runTool: run });
+    const exec = tools.seller_offers!.execute as unknown as (i: unknown) => Promise<unknown>;
     for (const buyToken of ["ETH", "eth", "cbBTC", "0x0000000000000000000000000000000000000000"]) {
       expect(await exec({ sellToken: "USDC", buyToken, amount: "5", chainId: 8453 })).toMatchObject({ ok: false, error: "weth_only" });
     }
     expect(calls).toEqual([]);
     await exec({ sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 });
-    expect(calls).toEqual(["seller_commitment"]);
+    expect(calls).toEqual(["seller_offers"]);
   });
 });

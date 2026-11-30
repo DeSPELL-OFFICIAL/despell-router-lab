@@ -10,12 +10,12 @@ import { checkComparison, checkVerdict, diffBps, expectedVerdict, promiseResult 
 import { modelView, SYSTEM } from "@/lib/hsk-chat/chat-server";
 import { runStubTool } from "@/lib/hsk-chat/stub-tools";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
-import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, ToolAnswer, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
+import type { ComparisonCard, Hex, OffersCard, PaymentCard, ToolAnswer, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
 import { comparisonPill, ComparisonView, VerdictView, type CardContext } from "./cards";
 
 /*
-  The promised output, counted again by the cards: the signed promise's
-  promisedOut against what the sold route gave in the comparison's own row,
+  The promised output, counted again by the cards: the promisedOut of
+  the promise whose hash was shown before paying against what the sold route gave in the comparison's own row,
   2 bps allowed. A broken promise is a refund whatever the route's rank, and
   a tool answer that says otherwise keeps the sign button off.
 */
@@ -29,12 +29,12 @@ const wrap = (node: ReactNode) =>
 const button = (html: string, action: string) => html.match(new RegExp(`<button[^>]*data-action="${action}"[^>]*>`))?.[0] ?? "";
 const ctx = (over: Partial<CardContext>): CardContext => ({ reported: false, chatBusy: false, openWallet: () => {}, report: () => {}, ...over });
 
-type Walked = { account: Hex; commitment: CommitmentCard; payment: PaymentCard; comparison: ComparisonCard; verdict: VerdictCard };
+type Walked = { account: Hex; commitment: OffersCard; payment: PaymentCard; comparison: ComparisonCard; verdict: VerdictCard };
 
 /** An honest seller's flow, up to the verdict card. */
 async function walk(): Promise<Walked> {
   const payer = privateKeyToAccount(generatePrivateKey());
-  const c = await runStubTool("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453, scene: "good" });
+  const c = await runStubTool("seller_offers", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 }, undefined, { outcome: "good" });
   if (!c.ok) throw new Error(c.message);
   const commitmentId = c.commitmentId as string;
   let state = { ...(c as { state: Record<string, string> }).state };
@@ -51,7 +51,7 @@ async function walk(): Promise<Walked> {
   await run("hsp_status", { flowId: payment.flowId });
   const comparison = (await run("verify_best_execution", {})).card as ComparisonCard;
   const verdict = (await run("verdict", {})).card as VerdictCard;
-  return { account: payer.address, commitment: { ...(c.card as CommitmentCard), commitmentId }, payment, comparison, verdict };
+  return { account: payer.address, commitment: { ...(c.card as OffersCard), commitmentId }, payment, comparison, verdict };
 }
 
 const weth = (raw: bigint) => ({ raw: raw.toString(), formatted: raw.toString(), token: "WETH" });
@@ -60,16 +60,19 @@ const sign = (v: VerdictCard, m: Record<string, unknown>): VerdictCard => {
   return { ...v, typedData, digest: hashTypedData(toViemTypedData(typedData)) };
 };
 
+/** The offers card with the chosen seller's promise hash set. */
+const withHash = (c: OffersCard, promiseHash: Hex): OffersCard => ({ ...c, promiseHash, offers: c.offers.map((o) => (o.status === "chosen" ? { ...o, promiseHash } : o)) });
+
 /** The same flow with the seller having signed `bps` more than its route gave (negative: less). The rows do not change. */
 function promising(w: Walked, bps: bigint, over: { raw?: bigint } = {}): Walked & { out: bigint; promised: bigint } {
   const out = BigInt(w.comparison.rows.find((r) => r.sold)!.out!.raw);
   const promised = over.raw ?? (out * (10_000n + bps)) / 10_000n;
-  const promise = { ...w.commitment.promise, message: { ...w.commitment.promise.message, promisedOut: promised.toString() } };
-  const promiseHash = hashTypedData(toViemTypedData(promise));
+  const promiseDoc = { ...w.comparison.promiseDoc, message: { ...w.comparison.promiseDoc.message, promisedOut: promised.toString() } };
+  const promiseHash = hashTypedData(toViemTypedData(promiseDoc));
   const short = diffBps(out, promised);
   const kept = short >= -2;
-  const commitment: CommitmentCard = { ...w.commitment, promise, promiseHash, promisedOut: weth(promised) };
-  const comparison: ComparisonCard = { ...w.comparison, promise: { promised: weth(promised), measured: weth(out), shortBps: short, kept, noiseBand: kept && short < 0 } };
+  const commitment: OffersCard = withHash(w.commitment, promiseHash);
+  const comparison: ComparisonCard = { ...w.comparison, promiseDoc, promiseHash, promise: { promised: weth(promised), measured: weth(out), shortBps: short, kept, noiseBand: kept && short < 0 } };
   const fee = BigInt(commitment.fee.raw);
   const share = kept ? 10_000 : 0;
   const base: VerdictCard = {
@@ -139,25 +142,55 @@ describe("the promised output, counted again", { timeout: 30_000 }, () => {
   it("closes when there is nothing to count from", async () => {
     const w = promising(await walk(), 0n);
     for (const raw of ["", "0", "-1", "1.5", "0x10", undefined]) {
-      const commitment = { ...w.commitment, promisedOut: { ...w.commitment.promisedOut, raw } } as unknown as CommitmentCard;
-      expect(promiseResult(w.comparison, commitment)).toBeNull();
-      expect(checkComparison(w.comparison, commitment).ok).toBe(false);
-      expect(checkVerdict(w.verdict, commitment, w.comparison, w.payment).ok).toBe(false);
+      const doc = { ...w.comparison.promiseDoc, message: { ...w.comparison.promiseDoc.message, promisedOut: raw } };
+      for (const promiseDoc of [doc, undefined]) {
+        const comparison = { ...w.comparison, promiseDoc } as unknown as ComparisonCard;
+        expect(promiseResult(comparison, w.commitment)).toBeNull();
+        expect(checkComparison(comparison, w.commitment).ok).toBe(false);
+        expect(checkVerdict(w.verdict, w.commitment, comparison, w.payment).ok).toBe(false);
+      }
     }
     const before = { ...w.comparison, promise: undefined } as unknown as ComparisonCard;
     expect(checkComparison(before, w.commitment).problems).toContain("The comparison does not say whether the promise was kept.");
     expect(checkVerdict(w.verdict, w.commitment, before, w.payment).ok).toBe(false);
   });
 
-  it("counts from the promise that was hashed, not from the number drawn on the card", async () => {
+  it("takes only the promise whose hash was shown before paying", async () => {
     const w = promising(await walk(), 50n);
-    // The drawn number is lowered to what the route gave; the hashed promise still says more.
-    const drawn: CommitmentCard = { ...w.commitment, promisedOut: weth(w.out) };
-    expect(promiseResult(w.comparison, drawn)).toBeNull();
-    // The whole document is lowered, but not the hash the verdict names.
-    const doc: CommitmentCard = { ...drawn, promise: { ...w.commitment.promise, message: { ...w.commitment.promise.message, promisedOut: w.out.toString() } } };
-    expect(promiseResult(w.comparison, doc)).toBeNull();
-    for (const commitment of [drawn, doc]) expect(checkVerdict(w.verdict, commitment, w.comparison, w.payment).ok).toBe(false);
+    const shown = w.comparison.promiseDoc;
+    // Opened with a lower amount than the one sealed before paying, whatever hash the comparison itself names.
+    const lower = { ...shown, message: { ...shown.message, promisedOut: w.out.toString() } };
+    const lowerHash = hashTypedData(toViemTypedData(lower));
+    for (const c of [
+      { ...w.comparison, promiseDoc: lower },
+      { ...w.comparison, promiseDoc: lower, promiseHash: lowerHash },
+    ]) {
+      expect(promiseResult(c, w.commitment)).toBeNull();
+      expect(checkComparison(c, w.commitment).problems).toContain("The promise is not the one shown before paying.");
+      expect(checkVerdict(w.verdict, w.commitment, c, w.payment).ok).toBe(false);
+    }
+  });
+
+  it("hashes the promise by its own type, so an answer cannot leave a field out of the hash", async () => {
+    const w = promising(await walk(), 50n);
+    // Sealed before paying: a document whose named type has no promisedOut. Any amount could be put in after paying.
+    const types = { BestExecutionPromise: w.comparison.promiseDoc.types.BestExecutionPromise.filter((f) => f.name !== "promisedOut") };
+    const promiseDoc = { ...w.comparison.promiseDoc, types, message: { ...w.comparison.promiseDoc.message, promisedOut: w.out.toString() } };
+    const promiseHash = hashTypedData(toViemTypedData(promiseDoc));
+    const commitment = withHash(w.commitment, promiseHash);
+    const comparison: ComparisonCard = { ...w.comparison, promiseDoc, promiseHash };
+    expect(promiseResult(comparison, commitment)).toBeNull();
+    expect(checkComparison(comparison, commitment).ok).toBe(false);
+  });
+
+  it("reads every term of the opened promise against what was shown before paying", async () => {
+    const w = promising(await walk(), 0n);
+    for (const change of [{ toleranceBps: 500 }, { sellToken: w.commitment.buy.address }, { chainId: "1" }, { blockNumber: "1" }, { sellAmount: "1" }, { expiresAt: "1" }, { seller: w.account }, { routeHash: `0x${"ab".repeat(32)}` }]) {
+      const promiseDoc = { ...w.comparison.promiseDoc, message: { ...w.comparison.promiseDoc.message, ...change } };
+      const promiseHash = hashTypedData(toViemTypedData(promiseDoc));
+      expect(checkComparison({ ...w.comparison, promiseDoc, promiseHash }, withHash(w.commitment, promiseHash)).ok, Object.keys(change)[0]).toBe(false);
+    }
+    expect(checkComparison({ ...w.comparison, seller: { ...w.comparison.seller, id: "someone" } }, w.commitment).problems).toContain("The promise is another seller's.");
   });
 
   it("offers the refund when the sold route reverted at the block", async () => {
@@ -210,7 +243,7 @@ describe("the promised output, counted again", { timeout: 30_000 }, () => {
 
 describe("the route's rank, counted again", { timeout: 30_000 }, () => {
   /** Rows at the given outs in bps under 10^16: the sold one, one of the seller's others, one of the buyer's own. */
-  function ranked(w: Walked, sold: number, seller: number, buyer: number, said: Partial<ComparisonCard["sold"]> = {}): ComparisonCard {
+  function ranked(w: Walked, sold: number, seller: number, buyer: number, said: Partial<ComparisonCard["sold"]> = {}): { c: ComparisonCard; commitment: OffersCard } {
     const at = (bps: number) => weth((10n ** 18n * BigInt(10_000 - bps)) / 10_000n);
     const base = w.comparison.rows;
     const outs = [sold, seller, buyer, 50];
@@ -227,7 +260,7 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
     const tol = w.commitment.toleranceBps;
     const noiseBand = judged < 0 && judged >= -2;
     const verdict = judged === 0 || noiseBand ? "best" : judged >= -tol ? "within_tolerance" : "worse";
-    return {
+    const comparison: ComparisonCard = {
       ...w.comparison,
       rows,
       best: { label: rows[top].label, routeHash: rows[top].routeHash, out: rows[top].out! },
@@ -235,9 +268,10 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
       sold: { verdict, rawVerdict: "best", diffBps: d, sellerDiffBps, judgedDiffBps: judged, freshAllowance: judged !== d, noiseBand, ...said },
       tca: { ...w.comparison.tca, message: { ...w.comparison.tca.message, routeOut: rows[0].out!.raw, bestOut: bestOut.toString(), bestRouteHash: rows[top].routeHash, diffBps: d } },
     };
+    // Promised exactly what the sold row gave, so only the rank is in question.
+    const p = promising({ ...w, comparison }, 0n, { raw: out });
+    return { c: p.comparison, commitment: p.commitment };
   }
-  /** The same promise for what the sold row gave, so only the rank is in question. */
-  const forRows = (w: Walked, c: ComparisonCard) => promising(w, 0n, { raw: BigInt(c.rows[0].out!.raw) }).commitment;
 
   it("counts best, within tolerance and worse from the rows, with the noise band and the fresh-quote allowance", async () => {
     const w = await walk();
@@ -252,8 +286,7 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
       [16, 16, 0, "partial"],
       [25, 25, 0, "refund"],
     ] as const) {
-      const c = ranked(w, sold, seller, buyer);
-      const commitment = forRows(w, c);
+      const { c, commitment } = ranked(w, sold, seller, buyer);
       expect(checkComparison(c, commitment), `${sold}/${seller}/${buyer}`).toEqual({ ok: true, problems: [] });
       expect(expectedVerdict(c, commitment), `${sold}/${seller}/${buyer}`).toBe(verdict);
     }
@@ -261,8 +294,7 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
 
   it("does not take the answer's word for the rank", async () => {
     const w = await walk();
-    const honest = ranked(w, 40, 0, 0);
-    const commitment = forRows(w, honest);
+    const { c: honest, commitment } = ranked(w, 40, 0, 0);
     expect(expectedVerdict(honest, commitment)).toBe("refund");
     for (const said of [
       { verdict: "best" },
@@ -271,7 +303,7 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
       { verdict: "within_tolerance" },
       { verdict: "best", judgedDiffBps: undefined },
     ] as Array<Partial<ComparisonCard["sold"]>>) {
-      const lied = ranked(w, 40, 0, 0, said);
+      const { c: lied } = ranked(w, 40, 0, 0, said);
       expect(expectedVerdict(lied, commitment)).toBe("refund");
       expect(checkComparison(lied, commitment).problems).toContain("The sold route's rank does not follow from the rows.");
     }
@@ -279,8 +311,7 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
 
   it("closes a comparison that does not say who measured each row, or names another tolerance", async () => {
     const w = await walk();
-    const c = ranked(w, 40, 0, 0);
-    const commitment = forRows(w, c);
+    const { c, commitment } = ranked(w, 40, 0, 0);
     const without = (i: number): ComparisonCard => ({ ...c, sold: { ...c.sold, verdict: "best", judgedDiffBps: 0 }, rows: c.rows.map((r, j) => (j === i ? { ...r, source: undefined } : r)) });
     for (const lied of [without(0), without(1), without(2), { ...c, rows: c.rows.map((r) => ({ ...r, source: undefined })) }]) {
       expect(checkComparison(lied, commitment).problems).toContain("The sold route's rank cannot be counted from the rows.");
@@ -291,5 +322,20 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
     const wide = { ...c, toleranceBps: 500, sold: { ...c.sold, verdict: "within_tolerance" as const } };
     expect(checkComparison(wide, commitment).problems).toContain("The comparison uses another tolerance than the promise.");
     expect(expectedVerdict(wide, commitment)).toBe("refund");
+    // The number drawn before paying cannot widen the hashed promise's own tolerance either.
+    expect(expectedVerdict(wide, { ...commitment, toleranceBps: 500 })).toBe("refund");
+    expect(checkComparison(wide, { ...commitment, toleranceBps: 500 }).ok).toBe(false);
+  });
+
+  it("closes a comparison with none of the buyer's own routes in it", async () => {
+    const w = await walk();
+    const { c, commitment } = ranked(w, 0, 0, 5);
+    expect(checkComparison(c, commitment).ok).toBe(true);
+    const sellerOnly = { ...c, rows: c.rows.map((r) => (r.source === "buyer" ? { ...r, source: "seller" as const } : r)) };
+    const reverted = { ...c, rows: c.rows.map((r) => (r.source === "buyer" ? { ...r, out: null, diffBps: null, verdict: "reverted" as const } : r)) };
+    for (const lied of [sellerOnly, reverted]) {
+      expect(checkComparison(lied, commitment).problems).toContain("The sold route's rank cannot be counted from the rows.");
+      expect(expectedVerdict(lied, commitment)).toBe("refund");
+    }
   });
 });

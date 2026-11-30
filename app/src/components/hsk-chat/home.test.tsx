@@ -71,7 +71,7 @@ describe("words say only what happened", () => {
     ({ ok: true, card: { kind: "same_block_comparison", promise: { kept: true, shortBps: 0, noiseBand: false }, sold: { verdict: "best", rawVerdict: "best", diffBps: 0, noiseBand: false, ...sold }, badges: [] } }) as unknown as ToolAnswer;
 
   it("tells the model if the promise is signed, and if the sold route gave the most", () => {
-    const promise = { ok: true, card: { kind: "seller_commitment", router: { status: "simulated" }, badges: [] } } as unknown as ToolAnswer;
+    const promise = { ok: true, card: { kind: "seller_offers", router: { status: "simulated" }, badges: [] } } as unknown as ToolAnswer;
     expect(modelView(promise)).toMatchObject({ promiseSignature: "simulated" });
     expect(modelView(comparison({}))).toMatchObject({ soldGaveTheMost: true });
     expect(modelView(comparison({ diffBps: -2, freshAllowance: true }))).toMatchObject({ soldRoute: "best", soldGaveTheMost: false });

@@ -5,13 +5,13 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 import { WagmiProvider } from "wagmi";
 import { makeWagmiConfig } from "@/components/wallet/config";
-import { checkCommitment, checkComparison, checkPaymentToSign, checkRecord, checkSwap, checkVerdict, RECORD_ABI } from "@/lib/hsk-chat/checks";
+import { checkComparison, checkPaymentToSign, checkRecord, checkSwap, checkVerdict, RECORD_ABI } from "@/lib/hsk-chat/checks";
 import { encodeFunctionData, erc20Abi, hashTypedData } from "viem";
 import type { SettleCard } from "@/lib/hsk-chat/types";
-import { runStubTool } from "@/lib/hsk-chat/stub-tools";
+import { runStubTool, type Outcome } from "@/lib/hsk-chat/stub-tools";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
-import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, Scene, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
-import { CommitmentView, ComparisonView, recordButton, recordNote, SettleView, swapPrerequisite, SwapView, VerdictView, type CardContext } from "./cards";
+import type { ComparisonCard, Hex, OffersCard, PaymentCard, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
+import { ComparisonView, OffersView, recordButton, recordNote, SettleView, swapPrerequisite, SwapView, VerdictView, type CardContext } from "./cards";
 
 /*
   Card rendering and the sign gate: a card drawn from consistent tool answers
@@ -30,13 +30,13 @@ function wrap(node: ReactNode) {
 const button = (html: string, action: string) => html.match(new RegExp(`<button[^>]*data-action="${action}"[^>]*>`))?.[0] ?? "";
 const checkState = (html: string) => html.match(/data-check="([a-z]+)"/)?.[1];
 
-async function walk(scene: Scene) {
+async function walk(outcome: Outcome) {
   const key = generatePrivateKey();
   const payer = privateKeyToAccount(key);
-  const c = await runStubTool("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453, scene });
+  const c = await runStubTool("seller_offers", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 }, undefined, { outcome });
   if (!c.ok) throw new Error(c.message);
   const commitmentId = c.commitmentId as string;
-  const commitment = { ...(c.card as CommitmentCard), commitmentId };
+  const commitment = { ...(c.card as OffersCard), commitmentId };
   let state: Record<string, string> = { ...(c as { state: Record<string, string> }).state };
   const run = async (name: string, args: Record<string, unknown>) => {
     const a = (await runStubTool(name, { commitmentId, ...args, state })) as unknown as Record<string, unknown> & { state?: Record<string, string> };
@@ -66,10 +66,10 @@ const noop = () => {};
 const ctx = (over: Partial<CardContext>): CardContext => ({ reported: false, chatBusy: false, openWallet: noop, report: noop, ...over });
 
 describe("/hsk cards", { timeout: 30_000 }, () => {
-  it("draws the promise and the comparison from the tool answers, with their checks passing", async () => {
+  it("draws the offers and the comparison from the tool answers, with their checks passing", async () => {
     const w = await walk("partial");
-    const promise = renderToStaticMarkup(<CommitmentView card={w.commitment} />);
-    expect(promise).toContain("Seller&#x27;s promise");
+    const promise = renderToStaticMarkup(<OffersView card={w.commitment} />);
+    expect(promise).toContain("Sellers&#x27; offers");
     expect(promise).toContain(`block ${w.commitment.blockNumber}`);
     expect(checkState(promise)).toBe("ok");
     const table = renderToStaticMarkup(<ComparisonView card={w.comparison} ctx={ctx({ commitment: w.commitment })} />);
@@ -120,7 +120,7 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
   it("passes a live-shaped swap only as approve then swap to the approved spender", async () => {
     const w = await walk("good");
     const live: SwapCardValues = { ...w.swap, stub: false, simulation: { status: "passed", block: "latest", reason: null } };
-    expect(checkSwap(live, w.commitment, w.payer.address)).toEqual({ ok: true, problems: [] });
+    expect(checkSwap(live, w.commitment, w.payer.address, w.comparison)).toEqual({ ok: true, problems: [] });
     const [approve, swap] = live.steps;
     const usdc = approve.tx.to;
     const transfer = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [w.payer.address, 1n] });
@@ -133,18 +133,9 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
       { ...live, steps: [approve, { ...swap, tx: { ...swap.tx, value: "1" } }] },
       { ...live, receives: null },
     ];
-    for (const card of bad) expect(checkSwap(card, w.commitment, w.payer.address).ok).toBe(false);
-  });
-
-  it("checks the signed promise itself, not only the card's display fields", async () => {
-    const w = await walk("good");
-    const now = Date.now();
-    expect(checkCommitment(w.commitment, now).ok).toBe(true);
-    for (const change of [{ toleranceBps: 500 }, { sellToken: "0x4200000000000000000000000000000000000006" }, { chainId: "1" }]) {
-      const promise = { ...w.commitment.promise, message: { ...w.commitment.promise.message, ...change } };
-      const forged = { ...w.commitment, promise, promiseHash: hashTypedData(toViemTypedData(promise)) };
-      expect(checkCommitment(forged, now).ok).toBe(false);
-    }
+    // A bought route's swap goes where the opened promise's route goes; without that it is not signed.
+    expect(checkSwap(live, w.commitment, w.payer.address).ok).toBe(false);
+    for (const card of bad) expect(checkSwap(card, w.commitment, w.payer.address, w.comparison).ok).toBe(false);
   });
 
   it("turns Sign verdict off when the verdict names another escrow order or escrow than the payment", async () => {
@@ -164,9 +155,9 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     const live: SwapCardValues = { ...w.swap, stub: false, simulation: { status: "passed", block: "latest", reason: null } };
     const stranger = privateKeyToAccount(generatePrivateKey()).address;
     // The tools build calldata paying `account` without proof that it is the person's: the card is the gate.
-    expect(checkSwap(live, w.commitment, w.payer.address).ok).toBe(true);
-    expect(checkSwap(live, w.commitment, stranger).problems).toContain("The swap is for another wallet.");
-    expect(checkSwap(live, w.commitment, undefined).ok).toBe(false);
+    expect(checkSwap(live, w.commitment, w.payer.address, w.comparison).ok).toBe(true);
+    expect(checkSwap(live, w.commitment, stranger, w.comparison).problems).toContain("The swap is for another wallet.");
+    expect(checkSwap(live, w.commitment, undefined, w.comparison).ok).toBe(false);
     const html = wrap(<SwapView card={live} ctx={ctx({ commitment: w.commitment, account: stranger })} />);
     expect(button(html, "sign")).toContain("disabled");
   });
@@ -194,8 +185,8 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
 
   it("checks a partial verdict's share against the judged shortfall, not the raw one (fresh-quote allowance)", async () => {
     const w = await walk("partial");
-    // The buyer's fresh quotes beat the sale by 12 bps, but only 5 of them count against the seller (judgedDiffBps).
-    expect(w.comparison.sold.diffBps).toBe(-12);
+    // The buyer's fresh quotes beat the sale by 8 bps, but only 5 of them count against the seller (judgedDiffBps).
+    expect(w.comparison.sold.diffBps).toBe(-8);
     // The best route is the buyer's own; the seller's own best is 5 bps above the sale.
     const soldOut = BigInt(w.comparison.rows[0].out!.raw);
     const rows = w.comparison.rows.map((r, i) => (i === 1 ? { ...r, source: "buyer" as const } : i === 3 ? { ...r, source: "seller" as const, out: { ...r.out!, raw: ((soldOut * 10_000n) / 9_995n).toString() } } : r));
@@ -227,14 +218,14 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
 
   it("counts the judged shortfall again from the rows and stops a comparison that does not add up", async () => {
     const w = await walk("partial");
-    // Sold -12 against the best overall; the seller's own routes are the sold one and one 2 bps under it.
+    // Sold -8 against the best overall; the seller's own routes are the sold one and one 2 bps under it.
     const rows = w.comparison.rows.map((r, i) => ({ ...r, source: r.sold ? ("sold" as const) : i === 3 ? ("seller" as const) : ("buyer" as const) }));
     const soldOut = BigInt(rows[0].out!.raw);
     rows[3] = { ...rows[3], out: { ...rows[3].out!, raw: ((soldOut * 9_998n) / 10_000n).toString() } };
-    // Seller's own best is the sold route: sellerDiffBps 0, judged = min(0, min(0, -12 + 10)) = -2.
-    const ok: ComparisonCard = { ...w.comparison, rows, sold: { ...w.comparison.sold, verdict: "best", noiseBand: true, sellerDiffBps: 0, judgedDiffBps: -2, freshAllowance: true } };
+    // Seller's own best is the sold route: sellerDiffBps 0, judged = min(0, min(0, -8 + 10)) = 0.
+    const ok: ComparisonCard = { ...w.comparison, rows, sold: { ...w.comparison.sold, verdict: "best", noiseBand: false, sellerDiffBps: 0, judgedDiffBps: 0, freshAllowance: true } };
     expect(checkComparison(ok, w.commitment).problems).toEqual([]);
-    const wrong: ComparisonCard = { ...ok, sold: { ...ok.sold, judgedDiffBps: 0 } };
+    const wrong: ComparisonCard = { ...ok, sold: { ...ok.sold, judgedDiffBps: -1 } };
     expect(checkComparison(wrong, w.commitment).problems).toContain("The judged shortfall does not add up from the rows.");
   });
 
