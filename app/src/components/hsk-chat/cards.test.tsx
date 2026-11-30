@@ -1,0 +1,111 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { describe, expect, it } from "vitest";
+import { WagmiProvider } from "wagmi";
+import { makeWagmiConfig } from "@/components/wallet/config";
+import { checkComparison, checkPaymentToSign } from "@/lib/hsk-chat/checks";
+import { runStubTool } from "@/lib/hsk-chat/stub-tools";
+import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
+import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, Scene, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
+import { CommitmentView, ComparisonView, SwapView, VerdictView, type CardContext } from "./cards";
+
+/*
+  Card rendering and the sign gate: a card drawn from consistent tool answers
+  turns its button on; the same card with one changed value, the wrong wallet
+  or a stand-in tool keeps it off.
+*/
+
+function wrap(node: ReactNode) {
+  return renderToStaticMarkup(
+    <WagmiProvider config={makeWagmiConfig()}>
+      <QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>
+    </WagmiProvider>,
+  );
+}
+
+const button = (html: string, action: string) => html.match(new RegExp(`<button[^>]*data-action="${action}"[^>]*>`))?.[0] ?? "";
+const checkState = (html: string) => html.match(/data-check="([a-z]+)"/)?.[1];
+
+async function walk(scene: Scene) {
+  const key = generatePrivateKey();
+  const payer = privateKeyToAccount(key);
+  const c = await runStubTool("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453, scene });
+  if (!c.ok) throw new Error(c.message);
+  const commitmentId = c.commitmentId as string;
+  const commitment = { ...(c.card as CommitmentCard), commitmentId };
+  const pay = await runStubTool("hsp_pay", { commitmentId });
+  const payment = (pay as { card: PaymentCard }).card;
+  const prep = (await runStubTool("hsp_prepare", { commitmentId, flowId: payment.flowId, payToken: payment.payToken, payer: payer.address })) as unknown as {
+    payTo: Hex;
+    payer: Hex;
+    amount: { raw: string; formatted: string; token: string };
+    typedData: TypedData;
+    balanceSufficient: boolean;
+  };
+  const signature = await payer.signTypedData(toViemTypedData(prep.typedData));
+  const fin = (await runStubTool("hsp_finalize", { commitmentId, flowId: payment.flowId, payToken: payment.payToken, signature })) as unknown as { confirm: unknown };
+  await runStubTool("hsp_submit", { commitmentId, flowId: payment.flowId, payToken: payment.payToken, confirmed: fin.confirm });
+  await runStubTool("hsp_status", { commitmentId, flowId: payment.flowId, payToken: payment.payToken });
+  const comparison = ((await runStubTool("verify_best_execution", { commitmentId })) as { card: ComparisonCard }).card;
+  const verdict = ((await runStubTool("verdict", { commitmentId })) as { card: VerdictCard }).card;
+  const swap = ((await runStubTool("swap_card", { commitmentId, account: payer.address })) as { card: SwapCardValues }).card;
+  return { payer, commitment, payment, prep, comparison, verdict, swap };
+}
+
+const noop = () => {};
+const ctx = (over: Partial<CardContext>): CardContext => ({ reported: false, chatBusy: false, openWallet: noop, report: noop, ...over });
+
+describe("/hsk cards", () => {
+  it("draws the promise and the comparison from the tool answers, with their checks passing", async () => {
+    const w = await walk("partial");
+    const promise = renderToStaticMarkup(<CommitmentView card={w.commitment} />);
+    expect(promise).toContain("Seller&#x27;s promise");
+    expect(promise).toContain(`block ${w.commitment.blockNumber}`);
+    expect(checkState(promise)).toBe("ok");
+    const table = renderToStaticMarkup(<ComparisonView card={w.comparison} ctx={ctx({ commitment: w.commitment })} />);
+    expect(table).toContain("Within tolerance");
+    expect(checkState(table)).toBe("ok");
+  });
+
+  for (const scene of ["good", "partial", "bad"] as const) {
+    it(`turns Sign verdict on only for the payer and a consistent verdict (${scene})`, async () => {
+      const w = await walk(scene);
+      const base = { commitment: w.commitment, comparison: w.comparison };
+      const ok = wrap(<VerdictView card={w.verdict} ctx={ctx({ ...base, account: w.payer.address })} />);
+      expect(checkState(ok)).toBe("ok");
+      expect(button(ok, "sign")).not.toContain("disabled");
+
+      const stranger = privateKeyToAccount(generatePrivateKey()).address;
+      expect(button(wrap(<VerdictView card={w.verdict} ctx={ctx({ ...base, account: stranger })} />), "sign")).toContain("disabled");
+
+      // One value the model or a tool could get wrong: the verdict kind, the promise it names, the seller's share.
+      const flipped: VerdictCard = { ...w.verdict, verdict: w.verdict.verdict === "buy" ? "refund" : "buy" };
+      const otherPromise: VerdictCard = { ...w.verdict, typedData: { ...w.verdict.typedData, message: { ...w.verdict.typedData.message, promiseHash: `0x${"ab".repeat(32)}` } } };
+      const bigShare: VerdictCard = { ...w.verdict, sellerShareBps: 10_000, typedData: { ...w.verdict.typedData, message: { ...w.verdict.typedData.message, sellerShareBps: 10_000 } } };
+      for (const bad of scene === "good" ? [flipped, otherPromise] : [flipped, otherPromise, bigShare]) {
+        const html = wrap(<VerdictView card={bad} ctx={ctx({ ...base, account: w.payer.address })} />);
+        expect(checkState(html)).toBe("stop");
+        expect(button(html, "sign")).toContain("disabled");
+      }
+    });
+  }
+
+  it("keeps the swap card's button off for a stand-in tool", async () => {
+    const w = await walk("good");
+    const html = wrap(<SwapView card={w.swap} ctx={ctx({ commitment: w.commitment, account: w.payer.address })} />);
+    expect(html).toContain("Card check failed");
+    expect(button(html, "sign")).toContain("disabled");
+    // The approval itself reads back as exactly this swap's amount; only the missing simulation stops it.
+    expect(html).not.toContain("approval is not exactly");
+  });
+
+  it("refuses a comparison at another block and a simulated payment that asks for a real signature", async () => {
+    const w = await walk("good");
+    expect(checkComparison({ ...w.comparison, blockNumber: "1" }, w.commitment).ok).toBe(false);
+    expect(checkPaymentToSign(w.prep, w.payment, w.commitment, w.payer.address).ok).toBe(true);
+    const real = { ...w.prep, typedData: { ...w.prep.typedData, domain: { ...w.prep.typedData.domain, chainId: 8453, verifyingContract: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" } } };
+    expect(checkPaymentToSign(real, w.payment, w.commitment, w.payer.address).ok).toBe(false);
+  });
+});
