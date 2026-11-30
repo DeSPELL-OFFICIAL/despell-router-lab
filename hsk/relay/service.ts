@@ -81,6 +81,10 @@ export type RelayServiceDeps = {
 };
 
 const TOOL_CACHE_MS = 10 * 60_000;
+/** Flows never submitted are dropped from the ledger this long after they were opened (their promise has lapsed). */
+export const UNSUBMITTED_KEEP_MS = 24 * 60 * 60_000;
+const PRUNE_EVERY_MS = 60 * 60_000;
+const UNSUBMITTED_STAGES: ReadonlySet<FlowStage> = new Set<FlowStage>(["created", "prepared", "quote-expired", "finalized"]);
 const POLL_BATCH = 10;
 
 function fail(status: number, error: string, message: string, extra: Record<string, unknown> = {}): ServiceResult {
@@ -264,6 +268,7 @@ export function createRelayService(deps: RelayServiceDeps) {
   let toolCache: { tools: McpTool[]; at: number } | null = null;
   let registerLock: Promise<unknown> = Promise.resolve();
   let polling = false;
+  let lastPrune = 0;
   const pendingLogged = new Set<string>();
   const notReadyLogged = new Map<string, string>();
   const flowQueues = new Map<string, Promise<unknown>>();
@@ -855,6 +860,13 @@ export function createRelayService(deps: RelayServiceDeps) {
       polling = true;
       try {
         const now = clock();
+        // Hourly: drop flows that were never submitted and are over a day old. Submitted ones and register keys stay.
+        if (now - lastPrune >= PRUNE_EVERY_MS) {
+          lastPrune = now;
+          const stale = deps.store.list().filter((f) => UNSUBMITTED_STAGES.has(f.stage) && f.register === null && now - f.createdAt > UNSUBMITTED_KEEP_MS);
+          const dropped = stale.length > 0 ? deps.store.remove(stale.map((f) => f.flowId)) : 0;
+          if (dropped > 0) log({ event: "ledger_pruned", dropped });
+        }
         const due = deps.store
           .list()
           .filter((flow) => {
