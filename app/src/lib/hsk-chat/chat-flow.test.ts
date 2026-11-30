@@ -305,4 +305,16 @@ describe("tool runner edges", () => {
     const u = { id: "c", role: "user", parts: [{ type: "text", text: "hi" }] };
     expect(dropStrayToolParts([u, keep, empty])).toEqual([u, keep]);
   });
+
+  it("stops the automatic step when the tools answer rate_limited, instead of calling them again", async () => {
+    const calls: string[] = [];
+    const run: RunTool = async (name, args) => {
+      calls.push(name);
+      if (name === "hsp_pay") return { ok: false, error: "rate_limited", message: "Too many checks right now. Try again in a minute." };
+      return runStubTool(name, args);
+    };
+    const reply = await turn([user("Buy WETH with 5 USDC on Base.")], run, { scene: "good" });
+    expect(calls).toEqual(["seller_commitment", "hsp_pay"]);
+    expect(toolParts(reply).map((p) => p.type)).toEqual(["tool-seller_commitment", "tool-hsp_pay"]);
+  });
 });
