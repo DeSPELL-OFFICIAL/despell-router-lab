@@ -222,9 +222,20 @@ describe("tool runner edges", () => {
     };
     const reply = await readAssistant(await handleChat({ messages: [user("Buy WETH with 5 USDC on Base.")] }, deps));
     expect(toolParts(reply).length).toBeGreaterThan(0);
-    expect(seen[0].inputTokens).toBeLessThan(4 * (limits.maxTotalChars / 4 + 2_000 + 150 * limits.maxMessages));
+    // Bounded by the converted conversation's size limit, whatever the page sends.
+    expect(seen[0].inputTokens).toBeLessThanOrEqual(4 * (Math.ceil((limits.maxTotalChars * 3 + 4 * (400 * 4 + 1_000)) / 3) + 3_000));
     expect(settled).toHaveLength(1);
     const closed = await handleChat({ messages: [user("hi")] }, { ...deps, reserve: () => null });
     expect(closed.status).toBe(503);
+  });
+
+  it("refuses a conversation whose model input is too large, whatever part carries it", async () => {
+    const deps = { model: makeChatModel({ kind: "stub" }), runTool: runStubTool, limits };
+    const bigError = {
+      id: "a1",
+      role: "assistant",
+      parts: [{ type: "tool-verdict", toolCallId: "t1", state: "output-error", input: {}, errorText: "x".repeat(limits.maxTotalChars * 3) }],
+    } as unknown as HskUIMessage;
+    expect((await handleChat({ messages: [user("hi"), bigError, user("go")] }, deps)).status).toBe(413);
   });
 });

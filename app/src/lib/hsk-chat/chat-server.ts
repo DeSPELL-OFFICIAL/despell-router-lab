@@ -43,6 +43,7 @@ export const SYSTEM = [
   "Rules: reply in English, at most three short sentences per turn. You can only call the tools you are given; the server",
   "decides which one is allowed next. Never invent or repeat numbers, addresses, hashes or signatures: every value is on the",
   "cards the person sees, so point to the card instead. You never sign or move money; the person signs on the cards.",
+  "Never name tools or internal steps to the person; say what happens in plain words.",
   "This demo only buys WETH with 1 to 100 USDC on Base: if a request fits, go ahead without restating the limits; if not, say so in one sentence.",
   "Cards may carry badges such as stub or simulated; mention them at most once.",
   "Say only what the tool results state: simulated means nothing moved, not_deployed means no contract yet, ready means the",
@@ -212,7 +213,6 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
     total += chars;
   }
   if (total > deps.limits.maxTotalChars) return jsonError(413, "conversation_too_long", "This conversation is at its length limit. Start a new one.");
-  const toolParts = messages.reduce((n, m) => n + m.parts.filter((p) => p.type.startsWith("tool-")).length, 0);
 
   for (const m of messages) {
     if (m.role !== "assistant") continue;
@@ -224,21 +224,27 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
     }
   }
   const before = await withCheckedPayments(eventsFromMessages(messages), deps.runTool);
+  const last = messages[messages.length - 1];
+  const cardReport = last.role === "user" && Boolean(last.metadata?.hsk);
   flow = flowState(before);
 
-  // What the model can be sent per step is bounded by the checks above: the text, a capped view per tool answer
-  // (modelView), the instructions and the tool list. Reserve that for every step before streaming.
-  const perStep = { inputTokens: Math.ceil(total / 4) + toolParts * 150 + 2_000, outputTokens: MAX_OUTPUT_TOKENS };
+  // Everything the model is sent comes from this converted list (tool answers through their capped modelView), plus
+  // the instructions and tool list and, in later steps, at most the earlier steps' output and tool views. Its size
+  // bounds each step, so the reservation is an upper bound and so is the partial settlement below.
+  const modelMessages = await convertToModelMessages(messages, { tools, ignoreIncompleteToolCalls: true });
+  const sentChars = JSON.stringify(modelMessages).length;
+  if (sentChars > deps.limits.maxTotalChars * 3) return jsonError(413, "conversation_too_long", "This conversation is at its length limit. Start a new one.");
+  const perStep = { inputTokens: Math.ceil((sentChars + MAX_STEPS * (MAX_OUTPUT_TOKENS * 4 + 1_000)) / 3) + 3_000, outputTokens: MAX_OUTPUT_TOKENS };
   const settle = deps.reserve ? deps.reserve({ inputTokens: perStep.inputTokens * MAX_STEPS, outputTokens: perStep.outputTokens * MAX_STEPS }) : () => {};
   if (!settle) return jsonError(503, "budget_spent", "Today's demo budget for the model is used up. Try again tomorrow (UTC).");
   const used = { inputTokens: 0, outputTokens: 0 };
-  // Stopped or failed mid-way: count the finished steps plus one whole step for the one that was running.
+  // Stopped or failed mid-way: the finished steps' real use plus a whole step's bound for the one that was running.
   const settlePartial = () => settle({ inputTokens: used.inputTokens + perStep.inputTokens, outputTokens: used.outputTokens + perStep.outputTokens });
 
   const result = streamText({
     model: deps.model,
     instructions: SYSTEM,
-    messages: await convertToModelMessages(messages, { tools, ignoreIncompleteToolCalls: true }),
+    messages: modelMessages,
     tools,
     activeTools: flow.next,
     maxOutputTokens: MAX_OUTPUT_TOKENS,
@@ -251,7 +257,14 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
         if (e) during.push(e);
       }
       flow = flowState([...before, ...during]);
-      return { activeTools: flow.next, instructions: `${SYSTEM}\n\nWhere the flow is now: ${stageNote(flow)}` };
+      // Right after a tool answer or a card's report the next step is not a question: the open tool is called.
+      // After words the person typed, the model may answer instead.
+      const automatic = flow.next.length > 0 && !flow.next.includes("seller_commitment") && (steps.length > 0 || cardReport);
+      return {
+        activeTools: flow.next,
+        toolChoice: automatic ? ("required" as const) : ("auto" as const),
+        instructions: `${SYSTEM}\n\nWhere the flow is now: ${stageNote(flow)}`,
+      };
     },
     onStepFinish: ({ usage }) => {
       used.inputTokens += usage.inputTokens ?? 0;
