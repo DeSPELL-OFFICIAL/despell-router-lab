@@ -240,3 +240,17 @@ test("relay settings: https only (or localhost), and a long secret", () => {
   assert.equal(relayUrlAllowed("https://user:pw@relay.example"), false);
   assert.throws(() => createRelayHspClient({ url: "https://relay.example", secret: "short", escrow: ESCROW, chainId: CHAIN, token: TOKEN, decimals: 6 }));
 });
+
+test("live relay: the payment cap is the route fee, not whatever the carried payment state says", async () => {
+  // Review note 3 (cac5d4e): the cap came from known.priceRaw; a payment state with a raised cap (it is signed, but
+  // the cap should not rest on that alone) let a 5 USDC authorization through.
+  const relay = fakeRelay({ routerKey: generatePrivateKey(), tamper: "amount" });
+  const hsp = relayClient(relay);
+  const router = await hsp.routerAddress();
+  assert.ok(router.ok);
+  const order = await hsp.createOrder({ promise: promiseFor(router.value), priceUsd: "0.10" });
+  assert.ok(order.ok);
+  const raised = { ...order.value.known, priceRaw: "10000000" };
+  const prepared = await hsp.prepare(raised, getAddress("0x00000000000000000000000000000000000000b1"));
+  assert.equal(!prepared.ok && prepared.error, "payment_wrong_amount");
+});

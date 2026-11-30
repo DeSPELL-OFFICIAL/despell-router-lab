@@ -46,3 +46,15 @@ test("the state argument is an object of slot strings", () => {
   assert.equal(stateBagOf({ c: 1 }), null);
   assert.equal(stateBagOf("c"), null);
 });
+
+test("a token whose mac is spelled another way is refused", () => {
+  // Review note 2 (cac5d4e): 32 bytes take 43 base64url characters, whose last carries 2 unused bits, so up to
+  // four spellings decode to the same mac. Only the one the server wrote is accepted (tokens are named by their text).
+  const signer = createStateSigner([A], () => 0);
+  const token = signer.sign("k", { cid: "c_1" }, 60);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const last = token.at(-1)!;
+  const variants = [1, 2, 3].map((flip) => token.slice(0, -1) + alphabet[alphabet.indexOf(last) ^ flip]);
+  assert.equal(signer.read("k", token).ok, true);
+  for (const variant of variants) assert.deepEqual(signer.read("k", variant), { ok: false, error: "state_invalid" }, variant.slice(-3));
+});

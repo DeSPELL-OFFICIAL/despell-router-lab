@@ -493,3 +493,47 @@ test("a commitment with long calldata stays under the state limit, keeping the s
   // The comparison still runs against what was kept.
   assert.equal(ok(await s.call("verify_best_execution")).rows[0].sold, true);
 });
+
+test("no comparison when none of the buyer's own quotes could be measured", async () => {
+  // Review note 1 (cac5d4e): with every buyer quote unsimulable, the sold route was compared only with the seller's
+  // own routes and could come out best. The buyer's independent check must have at least one measured route.
+  const leg = {
+    chainId: 8453,
+    sellToken: getAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
+    buyToken: getAddress("0x4200000000000000000000000000000000000006"),
+    sellAmount: 5_000_000n,
+    taker: getAddress("0x3304E22DDaa22bCdC5fCa2269b418046aE7b566A"),
+  };
+  const route = (label: string, vendor: "LI.FI" | "KyberSwap" | "OpenOcean", to: string) => ({ ...uniswapDirectRoute(leg, label, 500), label, vendor, name: vendor, to: getAddress(to), quotedOut: 1n });
+  const t = instance({
+    fetch: async () => {
+      throw new Error("offline");
+    },
+    market: {
+      block: async () => 100n,
+      balance: async () => ({ ok: true, balance: 10n ** 12n }),
+      quote: async (_leg, prefix) => ({
+        candidates: [
+          route(`${prefix}_lifi`, "LI.FI", "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE"),
+          route(`${prefix}_kyber`, "KyberSwap", KYBER),
+          route(`${prefix}_oo`, "OpenOcean", "0x6352a56caadC4F1E25CD6c75970Fa768A3304e64"),
+        ],
+        failures: [],
+      }),
+      measure: async (_leg, r) =>
+        r.label.startsWith("buyer_")
+          ? { kind: "unavailable", blockUnavailable: false, reason: "node busy" }
+          : { kind: "ok", out: 3_000_000_000_000_000n - BigInt(r.label.length), sent: 5_000_000n, gasUsed: 1 },
+    },
+  });
+  const s = new Session([t]);
+  ok(await s.call("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 }));
+  assert.equal(errorOf(await s.call("verify_best_execution")), "not_enough_candidates");
+});
+
+test("comparison card rows say where each route came from", async () => {
+  const s = new Session([freshQuoteInstance(0n)]);
+  ok(await s.call("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 }));
+  const card = ok(await s.call("verify_best_execution"));
+  assert.deepEqual(new Set(card.rows.map((r: { source: string }) => r.source)), new Set(["sold", "seller", "buyer"]));
+});
