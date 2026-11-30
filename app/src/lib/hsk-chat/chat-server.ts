@@ -266,6 +266,12 @@ function latestVerdict(messages: readonly HskUIMessage[], results: readonly Resu
   return found ? (found as { card: VerdictCard }).card : null;
 }
 
+/** How the seller came to be picked, as the card's rule says it. */
+function pickWords(choice: OffersCard["choice"]): string {
+  if (choice.rule === "block_hash") return `${choice.name} was picked by the block's hash. `;
+  return choice.rule === "only_one_left" ? `${choice.name} is the only seller left. ` : "";
+}
+
 /** The offers card this commitment was picked on: it says whether another seller is left. */
 function latestOffers(messages: readonly HskUIMessage[], results: readonly Result[], commitmentId: string | null): OffersCard | null {
   const outputs: unknown[] = [];
@@ -489,7 +495,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       if (closing) return closing;
       if (said && !cut) return null;
       if (last && !last.output.ok) return refusal(last);
-      if (last && flow.stage === "awaiting_payment") return `${offers ? `${offers.choice.name} was picked by the block's hash. ` : ""}The payment card is open: pay the route fee on it.`;
+      if (last && flow.stage === "awaiting_payment") return `${offers ? pickWords(offers.choice) : ""}The payment card is open: pay the route fee on it.`;
       if (last && flow.stage === "awaiting_verdict_signature") return [verdict && verdictWords(verdict), "The verdict card is open: sign it if you agree."].filter(Boolean).join(" ");
       return askWeth ? WETH_LINE : SLOW_LINE;
     },
