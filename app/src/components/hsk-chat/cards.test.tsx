@@ -196,9 +196,9 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     expect(checkVerdict(other, w.commitment, w.comparison, w.payment).problems).toContain("The verdict used another comparison.");
   });
 
-  it("checks a partial verdict's share against the judged shortfall, not the raw one (fresh-quote allowance)", async () => {
+  it("checks a partial verdict's share against the judged shortfall, not the raw one (own-quote allowance)", async () => {
     const w = await walk("partial");
-    // The buyer's fresh quotes beat the sale by 8 bps, but only 5 of them count against the seller (judgedDiffBps).
+    // The buyer's own quotes beat the sale by 8 bps, but only 5 of them count against the seller (judgedDiffBps).
     expect(w.comparison.sold.diffBps).toBe(-8);
     // The best route is the buyer's own; the seller's own best is 5 bps above the sale.
     const soldOut = BigInt(w.comparison.rows[0].out!.raw);

@@ -274,7 +274,7 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
     return { c: p.comparison, commitment: p.commitment };
   }
 
-  it("counts best, within tolerance and worse from the rows, with the noise band and the fresh-quote allowance", async () => {
+  it("counts best, within tolerance and worse from the rows, with the noise band and the own-quote allowance", async () => {
     const w = await walk();
     for (const [sold, seller, buyer, verdict] of [
       [0, 5, 5, "buy"],
@@ -283,7 +283,7 @@ describe("the route's rank, counted again", { timeout: 30_000 }, () => {
       [3, 0, 0, "partial"],
       [10, 0, 0, "partial"],
       [11, 0, 0, "refund"],
-      [12, 12, 0, "buy"], // a fresh quote 12 better: 10 allowed, 2 is noise
+      [12, 12, 0, "buy"], // one of the buyer's own quotes 12 better: 10 allowed, 2 is noise
       [16, 16, 0, "partial"],
       [25, 25, 0, "refund"],
     ] as const) {

@@ -47,7 +47,7 @@ export const SYSTEM = [
   "after payment, and which seller is picked follows from the block's hash. After a refund, ask the person which",
   "way on: swap on the best other route found in the check, or try another seller; never choose for them.",
   "If asked how you know a route is the best: every route is simulated at the same block, the one sold, the seller's others and your own",
-  "fresh quotes, and what each gives is compared; the fee follows the result. If asked what has been done onchain, answer with exactly",
+  "quotes, taken with the offers, and what each gives is compared; the fee follows the result. If asked what has been done onchain, answer with exactly",
   "this path and no other link: /hsk/proof",
   "Rules: reply in English, at most three short sentences per turn. You can only call the tools you are given; the server",
   "decides which one is allowed next. Never invent or repeat numbers, addresses, hashes or signatures: every value is on the",
@@ -70,7 +70,7 @@ export const SYSTEM = [
 const TOOL_TEXT: Record<ChatToolName, string> = {
   seller_offers: "Ask the three demo sellers for offers for a USDC -> WETH swap on Base. Before the fee is paid an offer shows only its terms and its promise's hash, and the hash of block N picks one; nobody chooses. Shows the offers side by side and the pick.",
   hsp_pay: "Open the HSP payment card for the route fee of the current promise. The person pays on the card.",
-  verify_best_execution: "Only after the fee is paid: open the seller's promise and simulate its route and the buyer's own quotes at the promised block. Shows the comparison table.",
+  verify_best_execution: "Only after the fee is paid: open the seller's promise and simulate its route and the buyer's own quotes, taken with the offers, at the promised block. Shows the comparison table.",
   verdict: "Turn the comparison into a verdict (buy, partial or refund) for the person to sign. Shows the verdict card.",
   settle_and_record: "Check the person's verdict signature and build the settlement and the HashKey Chain record. Shows the settlement card.",
   next_seller: "After a refund, when the person chose to try another seller: the block's hash picks among the sellers left. Shows the offers again with the next pick.",

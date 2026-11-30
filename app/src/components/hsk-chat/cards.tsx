@@ -323,7 +323,7 @@ function countedPromise(card: ComparisonCard, commitment: OffersCard | undefined
   return commitment ? promiseResult(card, commitment) : (card.promise ?? null);
 }
 
-/** "Best" only when the promise was kept and the sold route really gave the most; a route passed by the noise or fresh-quote allowance says so. */
+/** "Best" only when the promise was kept and the sold route really gave the most; a route passed by the noise or the own-quote allowance says so. */
 export function comparisonPill(card: ComparisonCard, commitment?: OffersCard): string {
   const promise = countedPromise(card, commitment);
   if (!promise) return "Promise not checked";
@@ -389,7 +389,7 @@ export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardC
         check={check}
         okTitle="Same block as the promise"
         items={`· sold route ${card.sold.diffBps === 0 ? "is the best" : `${card.sold.diffBps} bps`}${
-          card.sold.freshAllowance && card.sold.judgedDiffBps != null ? `, judged ${card.sold.judgedDiffBps} bps (fresh-quote allowance)` : ""
+          card.sold.freshAllowance && card.sold.judgedDiffBps != null ? `, judged ${card.sold.judgedDiffBps} bps (own-quote allowance)` : ""
         }${card.sold.noiseBand ? " (inside 2 bps noise)" : ""}`}
         detail={[
           ["Promise hash", card.promiseHash],

@@ -11,7 +11,7 @@ import type { ComparisonCard, ComparisonRow, Hex, OffersCard, PaymentCard, RowVe
 
 export type Check = { ok: boolean; problems: string[] };
 
-/** hsk/src/constants.ts: the buyer's fresh quotes count against the seller only beyond this many bps. */
+/** hsk/src/constants.ts: the buyer's own quotes, taken with the offers, count against the seller only beyond this many bps. */
 export const FRESH_QUOTE_BAND_BPS = 10;
 
 /** hsk/src/constants.ts: a shortfall of at most this many bps counts as none. */
@@ -182,7 +182,7 @@ export function promiseResult(card: ComparisonCard, commitment: OffersCard): { k
 
 /**
  * Where the sold route ranks, counted from the rows and the hashed promise's tolerance (hsk/src/buyer.ts): against the
- * seller's own routes exactly, against the buyer's fresh quotes beyond FRESH_QUOTE_BAND_BPS, and a shortfall inside
+ * seller's own routes exactly, against the buyer's own quotes beyond FRESH_QUOTE_BAND_BPS, and a shortfall inside
  * NOISE_BAND_BPS is best. Null when the rows do not say who measured
  * them, or none of the buyer's own routes gave anything.
  */

@@ -105,7 +105,7 @@ export type RowVerdict = "best" | "within_tolerance" | "worse" | "reverted";
 export type ComparisonRow = {
   label: string;
   sold?: boolean;
-  /** Who measured the route: the route sold, the seller's other routes, or the buyer's own fresh quotes. */
+  /** Who measured the route: the route sold, the seller's other routes, or the buyer's own quotes, taken with the offers. */
   source?: "sold" | "seller" | "buyer";
   vendor: string;
   name: string;
@@ -162,7 +162,7 @@ export type ComparisonCard = CardBase & {
     diffBps: number | null;
     /** Against the seller's own routes only. */
     sellerDiffBps?: number | null;
-    /** The shortfall the verdict uses: fresh buyer quotes count only beyond an allowance. */
+    /** The shortfall the verdict uses: the buyer's own quotes count only beyond an allowance. */
     judgedDiffBps?: number | null;
     freshAllowance?: boolean;
     noiseBand: boolean;
