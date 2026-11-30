@@ -90,9 +90,17 @@ export type ChatDeps = {
   model: LanguageModel;
   runTool: RunTool;
   limits: ChatLimits;
-  /** Called once with the model's token use, for the daily budget. */
-  onUsage?: (usage: { inputTokens?: number; outputTokens?: number }) => void;
+  /**
+   * The daily budget: reserves an estimate before the model runs and returns the function that settles it to the
+   * real use (null when today's budget is spent). Without it nothing is counted (the scripted model).
+   */
+  reserve?: (estimate: { inputTokens: number; outputTokens: number }) => ((usage: { inputTokens?: number; outputTokens?: number }) => void) | null;
+  /** The request's abort signal: a closed page stops the model. */
+  abortSignal?: AbortSignal;
 };
+
+const MAX_STEPS = 4;
+const MAX_OUTPUT_TOKENS = 400;
 
 function jsonError(status: number, error: string, message: string) {
   return Response.json({ error, message }, { status });
@@ -204,6 +212,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
     total += chars;
   }
   if (total > deps.limits.maxTotalChars) return jsonError(413, "conversation_too_long", "This conversation is at its length limit. Start a new one.");
+  const toolParts = messages.reduce((n, m) => n + m.parts.filter((p) => p.type.startsWith("tool-")).length, 0);
 
   for (const m of messages) {
     if (m.role !== "assistant") continue;
@@ -217,14 +226,24 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   const before = await withCheckedPayments(eventsFromMessages(messages), deps.runTool);
   flow = flowState(before);
 
+  // What the model can be sent per step is bounded by the checks above: the text, a capped view per tool answer
+  // (modelView), the instructions and the tool list. Reserve that for every step before streaming.
+  const perStep = { inputTokens: Math.ceil(total / 4) + toolParts * 150 + 2_000, outputTokens: MAX_OUTPUT_TOKENS };
+  const settle = deps.reserve ? deps.reserve({ inputTokens: perStep.inputTokens * MAX_STEPS, outputTokens: perStep.outputTokens * MAX_STEPS }) : () => {};
+  if (!settle) return jsonError(503, "budget_spent", "Today's demo budget for the model is used up. Try again tomorrow (UTC).");
+  const used = { inputTokens: 0, outputTokens: 0 };
+  // Stopped or failed mid-way: count the finished steps plus one whole step for the one that was running.
+  const settlePartial = () => settle({ inputTokens: used.inputTokens + perStep.inputTokens, outputTokens: used.outputTokens + perStep.outputTokens });
+
   const result = streamText({
     model: deps.model,
     instructions: SYSTEM,
     messages: await convertToModelMessages(messages, { tools, ignoreIncompleteToolCalls: true }),
     tools,
     activeTools: flow.next,
-    maxOutputTokens: 400,
-    stopWhen: isStepCount(4),
+    maxOutputTokens: MAX_OUTPUT_TOKENS,
+    stopWhen: isStepCount(MAX_STEPS),
+    abortSignal: deps.abortSignal,
     prepareStep: ({ steps }) => {
       const during: FlowEvent[] = [];
       for (const s of steps) for (const r of s.toolResults) {
@@ -234,7 +253,13 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       flow = flowState([...before, ...during]);
       return { activeTools: flow.next, instructions: `${SYSTEM}\n\nWhere the flow is now: ${stageNote(flow)}` };
     },
-    onFinish: ({ totalUsage }) => deps.onUsage?.({ inputTokens: totalUsage.inputTokens, outputTokens: totalUsage.outputTokens }),
+    onStepFinish: ({ usage }) => {
+      used.inputTokens += usage.inputTokens ?? 0;
+      used.outputTokens += usage.outputTokens ?? 0;
+    },
+    onFinish: ({ totalUsage }) => settle({ inputTokens: totalUsage.inputTokens, outputTokens: totalUsage.outputTokens }),
+    onAbort: settlePartial,
+    onError: settlePartial,
   });
 
   return createUIMessageStreamResponse({

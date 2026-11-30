@@ -29,15 +29,11 @@ export async function POST(req: Request) {
   } catch {
     return Response.json({ error: "bad_request", message: "The chat request is malformed." }, { status: 400 });
   }
-  // Reserve a generous estimate before streaming: every step may resend the whole body (about 4 characters a token).
-  // Settled to the real use when the model finishes, so the size only matters for parallel and aborted requests.
-  const steps = 4;
-  const settle = config.kind === "llm" ? budget.reserve({ inputTokens: steps * (text.length / 4 + 2_000), outputTokens: steps * 400 }, limits) : () => {};
-  if (!settle) {
-    return Response.json({ error: "budget_spent", message: "Today's demo budget for the model is used up. Try again tomorrow (UTC)." }, { status: 503 });
-  }
-  const res = await handleChat(body, { model: makeChatModel(config), runTool, limits, onUsage: settle });
-  // Refused before the model ran: release the reservation.
-  if (res.status !== 200) settle({});
-  return res;
+  return handleChat(body, {
+    model: makeChatModel(config),
+    runTool,
+    limits,
+    abortSignal: req.signal,
+    reserve: config.kind === "llm" ? (estimate) => budget.reserve(estimate, limits) : undefined,
+  });
 }

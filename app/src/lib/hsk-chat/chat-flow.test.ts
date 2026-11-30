@@ -210,4 +210,21 @@ describe("tool runner edges", () => {
     const refusal = { ok: false, error: "e".repeat(10_000), message: "m".repeat(100_000) } as ToolAnswer;
     expect(JSON.stringify(modelView(refusal)).length).toBeLessThan(400);
   });
+
+  it("reserves a bounded estimate before the model runs and refuses when the budget is spent", async () => {
+    const seen: Array<{ inputTokens: number; outputTokens: number }> = [];
+    const settled: unknown[] = [];
+    const deps = {
+      model: makeChatModel({ kind: "stub" }),
+      runTool: runStubTool,
+      limits,
+      reserve: (e: { inputTokens: number; outputTokens: number }) => (seen.push(e), (u: unknown) => void settled.push(u)),
+    };
+    const reply = await readAssistant(await handleChat({ messages: [user("Buy WETH with 5 USDC on Base.")] }, deps));
+    expect(toolParts(reply).length).toBeGreaterThan(0);
+    expect(seen[0].inputTokens).toBeLessThan(4 * (limits.maxTotalChars / 4 + 2_000 + 150 * limits.maxMessages));
+    expect(settled).toHaveLength(1);
+    const closed = await handleChat({ messages: [user("hi")] }, { ...deps, reserve: () => null });
+    expect(closed.status).toBe(503);
+  });
 });
