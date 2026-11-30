@@ -129,6 +129,8 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
   const faults = new Map<string, FakeFault>();
   const stats = { httpRequests: 0, toolCalls: {} as Record<string, number> };
   let attribution = options.attribution;
+  /** While true, query_payment leaves tx_signature and to_pay_address empty (HSP has not filled them yet). */
+  let hidePaymentFields = false;
 
   const object = (properties: JsonSchema["properties"], required: string[]): JsonSchema => ({ type: "object", properties, required, additionalProperties: false });
   const schemas: Record<string, { description: string; inputSchema: JsonSchema }> = {
@@ -314,8 +316,8 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
             token: coin,
             token_address: token,
             payer_address: order.payer ?? "",
-            to_pay_address: order.payTo,
-            tx_signature: broadcast ? order.txHash : "",
+            to_pay_address: hidePaymentFields ? "" : order.payTo,
+            tx_signature: broadcast && !hidePaymentFields ? order.txHash : "",
             gas_fee_advanced: true,
           },
         });
@@ -445,6 +447,9 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
     },
     setAttribution(value: boolean | undefined) {
       attribution = value;
+    },
+    setHidePaymentFields(value: boolean) {
+      hidePaymentFields = value;
     },
     /** Forgets every session, as a restarted server would. */
     dropSessions() {

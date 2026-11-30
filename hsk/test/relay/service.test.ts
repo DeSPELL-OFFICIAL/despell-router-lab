@@ -308,6 +308,50 @@ test("the app's status refresh is answered while the register waits for its rece
   }
 });
 
+test("review note 1: a payment-safe answer without tx or pay-to yet is queried again until the register can be pinned", async () => {
+  const h = await startHarness({ fake: { statusPlan: ["payment-safe"] } });
+  try {
+    const payer = funded(h);
+    const { flowId, confirmed } = await toFinalized(h, payer);
+    h.fake.setHidePaymentFields(true);
+    assert.equal((await call(h.url, "POST", `/v1/orders/${flowId}/submit`, { confirmed })).status, 202);
+    await poll(h, 3);
+    const queried = h.fake.stats().toolCalls.query_payment ?? 0;
+    assert.equal(h.store.get(flowId)?.payment?.status, "payment-safe");
+    assert.equal(h.store.get(flowId)?.register, null);
+    await poll(h, 3);
+    assert.ok((h.fake.stats().toolCalls.query_payment ?? 0) > queried, "the timer keeps asking while tx and pay-to are empty");
+    assert.equal((await call(h.url, "GET", `/v1/orders/${flowId}`)).body.flow.polling_stopped, false);
+    // HSP fills them in: the next query registers.
+    h.fake.setHidePaymentFields(false);
+    await poll(h, 2);
+    assert.equal(h.store.get(flowId)?.register?.state, "confirmed");
+    const after = h.fake.stats().toolCalls.query_payment ?? 0;
+    await poll(h, 3);
+    assert.equal(h.fake.stats().toolCalls.query_payment ?? 0, after, "once pinned, a stop state is not asked again");
+  } finally {
+    await h.close();
+  }
+});
+
+test("review note 1: attribution that turns true later is picked up by the timer, with no one refreshing", async () => {
+  const h = await startHarness({ fake: { attribution: false, statusPlan: ["payment-safe"] } });
+  try {
+    const payer = funded(h);
+    const { flowId, confirmed } = await toFinalized(h, payer);
+    assert.equal((await call(h.url, "POST", `/v1/orders/${flowId}/submit`, { confirmed })).status, 202);
+    await poll(h, 3);
+    assert.equal(h.store.get(flowId)?.payment?.attributionVerified, false);
+    assert.equal(h.store.get(flowId)?.register, null);
+    h.fake.setAttribution(true);
+    await poll(h, 2);
+    assert.equal(h.store.get(flowId)?.register?.state, "confirmed");
+    assert.equal(h.chain.sent.length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
 test("ledger: a file that cannot be read stops the relay instead of starting empty", () => {
   const dir = mkdtempSync(join(tmpdir(), "hsk-relay-ledger-"));
   writeFileSync(join(dir, "flows.json"), "{broken");
