@@ -424,6 +424,7 @@ export function createHskTools(config: HskToolsConfig) {
       rows: check.rows.map((row) => ({
         label: row.label,
         sold: row.sold,
+        source: row.source,
         vendor: row.vendor,
         name: row.name,
         out: row.out === null ? null : amountView(BigInt(row.out), BASE_WETH),

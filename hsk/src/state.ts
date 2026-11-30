@@ -82,9 +82,12 @@ export function createStateSigner(secrets: readonly string[], nowSec: () => numb
       if (parts.length !== 4 || parts[0] !== VERSION || parts[1] !== slot) return { ok: false, error: "state_invalid" };
       const [, , payload, tag] = parts as [string, string, string, string];
       if (!/^[A-Za-z0-9_-]+$/u.test(payload) || !/^[A-Za-z0-9_-]{43}$/u.test(tag)) return { ok: false, error: "state_invalid" };
-      const given = Buffer.from(tag, "base64url");
+      // Compare the text of the mac, not its decoded bytes: 43 base64url characters carry 2 unused bits, so four
+      // spellings decode to the same bytes. Only the spelling this server writes is accepted, so one token has one
+      // text (tokens are named by their text: `digest`).
       const signed = `${VERSION}.${slot}.${payload}`;
-      if (!keys.some((key) => timingSafeEqual(mac(key, signed), given))) return { ok: false, error: "state_invalid" };
+      const given = Buffer.from(tag, "utf8");
+      if (!keys.some((key) => timingSafeEqual(Buffer.from(mac(key, signed).toString("base64url"), "utf8"), given))) return { ok: false, error: "state_invalid" };
       // Only a payload this server signed is inflated (the mac is checked first).
       let body: unknown;
       try {

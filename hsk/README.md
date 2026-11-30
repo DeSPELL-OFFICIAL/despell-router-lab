@@ -235,6 +235,15 @@ therefore uses `judgedDiffBps = min(sellerDiffBps, diffBps + 10)`:
 A judged shortfall of 1 or 2 bps counts as best (`noiseBand: true`). The TCA record and `diffBps` keep what was
 measured; `freshAllowance: true` says the allowance changed the outcome.
 
+What the two allowances add up to, for a seller that is best among its own routes but did not list a better one the
+buyer found: up to 12 bps better (10 freshness + 2 noise) the sale is still a buy; from 13 bps the seller keeps less
+(partial); a refund needs the hidden route to be more than the promised tolerance plus 10 bps better (more than 20 bps
+when the tolerance is 10). This is the buyer's rule, chosen so an honest sale is not penalized for quotes fetched
+seconds later; it is listed for the team to confirm.
+
+The comparison needs at least three measured routes and at least one of the buyer's own (`not_enough_candidates`
+otherwise): the seller's routes alone only show the seller agreeing with itself.
+
 Errors: the state errors, `commitment_expired` (block passed: ask for a new commitment), `no_vendor_quotes`,
 `not_enough_candidates`, `block_unavailable`, `simulation_unavailable`, `insufficient_balance`.
 
@@ -344,7 +353,8 @@ Errors: the state errors, `account_invalid`, `vendor_unavailable`.
 ### State
 
 The server keeps nothing between calls (only a five-minute cache of which contracts are deployed). What a call
-established goes back to the caller as signed tokens, `hsk1.<slot>.<payload>.<mac>`: the payload is base64url JSON, the
+established goes back to the caller as signed tokens, `hsk1.<slot>.<payload>.<mac>`: the payload is base64url of
+raw-deflated JSON, the
 mac HMAC-SHA256 under `HSK_STATE_SECRET` (`src/state.ts`). A valid mac means this server issued exactly that, so every
 instance of the deployment (same secret) can take the next call, and nothing in it can be forged or moved to another
 slot or commitment. The secret moves no money; it only recognizes this server's own state. Without it on Vercel the

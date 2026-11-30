@@ -32,6 +32,7 @@ import { randomBytes } from "node:crypto";
 import { promiseFromJson, promiseHash, verifyPromiseSignature, type RouterPromise } from "./promise.ts";
 import type { Fetch } from "./rpc.ts";
 import { untrusted, type Untrusted } from "./units.ts";
+import { ROUTE_FEE_USD } from "./constants.ts";
 
 export type HspMode = "live" | "simulated";
 
@@ -519,7 +520,11 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       if (!payTo || !total || !confirmPayer || !isAddressEqual(payTo, config.escrow) || !isAddressEqual(confirmPayer, payer)) {
         return fail("relay_bad_response", "The relay's payment request does not match this order.");
       }
-      const cap = BigInt(known.priceRaw);
+      // The cap is the route fee in the token's decimals (read from the chain), computed here: never taken from the
+      // carried payment state alone, even though that state is signed.
+      const fee = priceToRaw(ROUTE_FEE_USD, config.decimals);
+      if (fee === null || known.priceRaw !== fee.toString()) return fail("payment_wrong_amount", "The payment amount is not the route fee.");
+      const cap = fee;
       if (BigInt(total) > cap + (cap * PRICE_SLACK_BPS) / 10_000n || BigInt(total) === 0n) {
         return fail("payment_wrong_amount", "The payment amount is not the route fee.");
       }

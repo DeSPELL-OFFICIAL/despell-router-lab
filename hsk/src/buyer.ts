@@ -18,7 +18,7 @@
   Fails closed:
   - the promise has expired: no comparison (the seller only promised until then);
   - the sold route cannot be measured, or the node no longer has block N: no comparison;
-  - fewer than three routes measured in total: no comparison.
+  - fewer than three routes measured in total, or none of the buyer's own: no comparison.
   A buyer route the node could not simulate for another reason is left out and
   listed with the vendor failures (leaving one out can only help the seller).
 */
@@ -142,6 +142,9 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
     return [{ route, m, source: sourceOf(index) }];
   });
   if (kept.length < MIN_MEASURED_ROUTES) return { ok: false, error: "not_enough_candidates" };
+  // The buyer's independent check needs at least one of its own routes: the seller's routes alone only show the
+  // seller agreeing with itself.
+  if (!kept.some((k) => k.source === "buyer")) return { ok: false, error: "not_enough_candidates" };
 
   const toleranceBps = commitment.promise.toleranceBps;
   const comparison = compareRoutes(
