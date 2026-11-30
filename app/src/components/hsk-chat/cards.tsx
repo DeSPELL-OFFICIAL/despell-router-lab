@@ -410,6 +410,27 @@ type RecordSend = { kind: "idle" | "sending" | "done" | "error"; hash?: Hex; mes
  * passes checkRecord and an eth_call of exactly that transaction from that wallet succeeds; it simulates again right
  * before sending. It records the verdict and moves no token; the wallet pays HashKey Chain gas.
  */
+type RecordButton = { kind: "connect" | "switch" | "send" | "recheck"; label: string; disabled: boolean };
+
+/** Which button the record step shows. Exported for tests. */
+export function recordButton(s: { hasAccount: boolean; checkOk: boolean; sim: RecordSim["kind"]; onChain: boolean; sending: boolean; done: boolean }): RecordButton {
+  if (!s.hasAccount) return { kind: "connect", label: "Connect wallet", disabled: false };
+  if (s.checkOk && s.sim === "failed" && !s.sending) return { kind: "recheck", label: "Check again", disabled: false };
+  if (s.checkOk && s.sim === "passed" && !s.onChain) return { kind: "switch", label: "Switch to HashKey Chain", disabled: false };
+  const enabled = s.checkOk && s.sim === "passed" && s.onChain && !s.sending && !s.done;
+  return { kind: "send", label: s.sim === "pending" ? "Simulating…" : "Send record", disabled: !enabled };
+}
+
+const ZERO_HASH = /^0x0{64}$/i;
+
+/** What sending the record costs and leaves behind, shown under the button. Exported for tests. */
+export function recordNote(card: SettleCard): string {
+  const base = "Costs HashKey Chain gas from your wallet; the contract records once per order and buyer.";
+  return ZERO_HASH.test(card.record.settlementTx)
+    ? `${base} HSP is simulated, so a zero settlement hash is written on mainnet with it.`
+    : base;
+}
+
 function RecordSender({ card, ctx }: { card: SettleCard; ctx: CardContext }) {
   const connection = useConnection();
   const switchChain = useSwitchChain();
@@ -466,27 +487,36 @@ function RecordSender({ card, ctx }: { card: SettleCard; ctx: CardContext }) {
     }
   };
 
-  const onChain = connection.chainId === HASHKEY_CHAIN_ID;
-  const enabled = check.ok && sim.kind === "passed" && onChain && send.kind !== "sending" && send.kind !== "done";
+  const recheck = async () => {
+    setSim({ kind: "pending" });
+    if (await simulate()) setSim({ kind: "passed" });
+  };
+  const btn = recordButton({
+    hasAccount: Boolean(ctx.account),
+    checkOk: check.ok,
+    sim: sim.kind,
+    onChain: connection.chainId === HASHKEY_CHAIN_ID,
+    sending: send.kind === "sending",
+    done: send.kind === "done",
+  });
+  const onClick =
+    btn.kind === "connect" ? ctx.openWallet : btn.kind === "switch" ? () => switchChain.mutate({ chainId: HASHKEY_CHAIN_ID }) : btn.kind === "recheck" ? () => void recheck() : () => void onSend();
   return (
     <>
       {send.kind !== "done" && (
         <div className="ds-actions" data-row="actions">
-          {!ctx.account ? (
-            <button type="button" className="ds-btn is-lg is-primary" data-action="prerequisite" onClick={ctx.openWallet}>
-              Connect wallet
-            </button>
-          ) : check.ok && sim.kind === "passed" && !onChain ? (
-            <button type="button" className="ds-btn is-lg is-primary" data-action="prerequisite" disabled={switchChain.isPending} onClick={() => switchChain.mutate({ chainId: HASHKEY_CHAIN_ID })}>
-              Switch to HashKey Chain
-            </button>
-          ) : (
-            <button type="button" className="ds-btn is-lg is-primary" data-action="send-record" disabled={!enabled} onClick={() => void onSend()}>
-              {send.kind === "sending" ? "Recording…" : sim.kind === "pending" ? "Simulating…" : "Send record"}
-            </button>
-          )}
+          <button
+            type="button"
+            className="ds-btn is-lg is-primary"
+            data-action={btn.kind === "send" ? "send-record" : btn.kind === "recheck" ? "recheck-record" : "prerequisite"}
+            disabled={btn.disabled || (btn.kind === "switch" && switchChain.isPending)}
+            onClick={onClick}
+          >
+            {btn.kind === "send" && send.kind === "sending" ? "Recording…" : btn.label}
+          </button>
         </div>
       )}
+      {send.kind !== "done" && <p className="ds-footline">{recordNote(card)}</p>}
       {!check.ok && <p className="ds-footline hsk-error">{check.problems.join(" ")}</p>}
       {sim.kind === "failed" && <p className="ds-footline hsk-error">The record did not pass its simulation: {sim.reason}</p>}
       {send.message && (
