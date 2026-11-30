@@ -10,6 +10,7 @@ The same signed verdict, with the same-block comparison inside it (the TCA recor
 | --- | --- |
 | `src/` | The package `@despell-lab/hsk`: promise, same-block comparison, verdict, HSP client, tool runner |
 | `contracts/` | `BestExecutionEscrow` (Foundry): escrow that splits by the buyer's signed verdict, and the record-only call for 177 |
+| `relay/` | The HSP relay server: the only caller of HSP's MCP tools, holder of the router key, registrar of HSP payments into the escrow ([relay/README.md](relay/README.md)) |
 | `scripts/live-check.ts` | One live run against Base mainnet and the vendor APIs (nothing is sent); `--record` writes a replay fixture |
 | `test/` | Node tests, including the same-block comparison replayed from a recorded Base block |
 
@@ -399,7 +400,7 @@ at least 128 KB.
 | `HSK_RELAY_URL`, `HSK_RELAY_SHARED_SECRET` | The VM relay and its bearer secret (server only) |
 | `HSK_SETTLEMENT_CHAIN_ID`, `HSK_SETTLEMENT_RPC_URL`, `HSK_SETTLEMENT_ESCROW` | Settlement network escrow (deployed by a person) |
 | `HSK_177_RPC_URL`, `HSK_177_ESCROW` | HashKey Chain escrow used for `record` (deployed by a person) |
-| `HSK_COMMITMENT_TTL_SECONDS` | Promise lifetime, 300 to 3600, default 600 (the relay refuses less than 300) |
+| `HSK_COMMITMENT_TTL_SECONDS` | Promise lifetime, 300 to 3600, default 600 (the relay signs a promise only while at least 60 seconds of it remain) |
 | `HSK_ROUTER_ADDRESS` | Public router address the simulated mode names as seller (the relay's router key address). Empty: the zero address |
 | `LIFI_API_KEY` | Optional LI.FI API key, sent as `x-lifi-api-key` to raise its keyless rate limit (server only; shared with `cmc/`) |
 | `HSK_STATE_SECRET` | Signs the state handed back (32+ random characters, e.g. `openssl rand -hex 32`; comma separated to rotate, the first signs). Server only, moves no money. Required on Vercel |
