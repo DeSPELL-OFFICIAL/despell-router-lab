@@ -37,7 +37,7 @@ A chat with a buying agent for the best-execution route market (`hsk/`). The mod
 
 - Same model settings as the DeSpell app (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`). Without them the chat says "LLM not configured" and stays closed.
 - Public demo limits: requests per minute per address and per server, message and conversation size, and a daily model budget (`HSK_CHAT_*` in `.env.example`, small by default).
-- Limit: promises, comparisons and simulated HSP payments live in the memory of one server instance, for an hour. The chat and its cards' steps share one route (`/api/hsk/chat`, the steps with `?card=1`) so they reach the instance that holds the conversation; a separate route is a separate function on Vercel and answered `unknown_flow`. Even one route can be served by more than one instance under load: a step that lands elsewhere answers `unknown_flow`, and the payment starts again from a new promise. The quote-and-simulate tools share one per-minute counter across all three ways in.
+- State: the tools keep nothing between calls. Each answer hands back signed tokens for the commitment, comparison, payment and verdict (`hsk/README.md`, "State"); the page keeps them per commitment and sends them with the next call, the server fills them into the tools' arguments, and the model never sees them. So any server instance can answer any step. The quote-and-simulate tools share one per-minute counter across all three ways in.
 - Limit: these counters live in each server process. On Vercel every instance has its own, so the real ceiling is a small multiple of the settings; the spending limit that holds across instances is the one set on the model provider's key.
 
 ## Run it

@@ -11,6 +11,7 @@ import {
 } from "ai";
 import { z } from "zod";
 import { flowState, stageNote, type FlowEvent, type FlowState } from "./flow";
+import { mergeState, statesFromMessages, type HskState } from "./state";
 import { commitmentOf, dropStrayToolParts, eventsFromMessages, hskMetadataSchema, toolEvent, type HskUIMessage } from "./messages";
 import type { ChatLimits } from "./guard";
 import { CHAT_TOOLS, SCENES, type ChatToolName, type Hex, type RunTool, type Scene, type ToolAnswer } from "./types";
@@ -112,23 +113,19 @@ export function buildTools(ctx: {
   scene: Scene;
   account: Hex | null;
   runTool: RunTool;
-  /** seller_commitment's `commitment` records by id, to hand back when another instance answers unknown_commitment. */
-  records?: Map<string, unknown>;
+  /** Each commitment's signed state (state.ts): sent as args.state with every call for it, updated from each answer. */
+  states?: Map<string, HskState>;
 }): ToolSet {
-  const records = ctx.records ?? new Map<string, unknown>();
+  const states = ctx.states ?? new Map<string, HskState>();
   const guarded = (name: ChatToolName, extra: () => Record<string, unknown>) => async (input: Record<string, unknown>) => {
     const flow = ctx.flow();
     if (!flow.next.includes(name)) return { ok: false, error: "out_of_order", message: "That step is not open yet." } satisfies ToolAnswer;
-    const args = { ...input, ...extra() };
-    let answer = await ctx.runTool(name, args);
-    const record = flow.commitmentId ? records.get(flow.commitmentId) : undefined;
-    if (!answer.ok && answer.error === "unknown_commitment" && record !== undefined) {
-      // Tool API, State: hand the commitment back; the tools check it again before using it.
-      answer = await ctx.runTool(name, { ...args, commitment: record });
-    }
-    // Every answer names the commitment it belongs to, so the flow and the cards can tie them together.
+    const state = name === "seller_commitment" || !flow.commitmentId ? undefined : states.get(flow.commitmentId);
+    const args = { ...input, ...extra(), ...(state ? { state } : {}) };
+    const answer = await ctx.runTool(name, args);
+    // Every answer names the commitment it belongs to, so the flow, the cards and the state can tie them together.
     const id = name === "seller_commitment" ? commitmentOf(answer) : flow.commitmentId;
-    if (name === "seller_commitment" && answer.ok && id && answer.commitment !== undefined) records.set(id, answer.commitment);
+    if (answer.ok && id) states.set(id, mergeState(name === "seller_commitment" ? undefined : states.get(id), answer.state));
     return answer.ok ? { ...answer, commitmentId: id ?? undefined } : answer;
   };
   const current = () => ({ commitmentId: ctx.flow().commitmentId });
@@ -173,19 +170,22 @@ function actionView(answer: ToolAnswer): Record<string, unknown> | null {
 }
 
 /**
- * A card's "I paid" counts only when the tools confirm it: the server asks hsp_status for the flow the card names
- * (the pay token proves the card opened it) and drops the report unless the payment is ready. Only the latest
- * report for the newest commitment is checked; older ones cannot move the flow anyway.
+ * A card's "I paid" counts only when the tools confirm it: the server asks hsp_status for the flow the card names,
+ * with that commitment's state (the card reported its latest payment state, state.p, which is the permission to act on
+ * the payment), and drops the report unless the payment is ready. Only the latest report for the newest commitment is
+ * checked; older ones cannot move the flow anyway.
  */
-export async function withCheckedPayments(events: FlowEvent[], runTool: RunTool): Promise<FlowEvent[]> {
+export async function withCheckedPayments(events: FlowEvent[], runTool: RunTool, states: Map<string, HskState>): Promise<FlowEvent[]> {
   let newest: string | null = null;
   for (const e of events) if (e.type === "tool" && e.name === "seller_commitment" && e.ok && e.commitmentId) newest = e.commitmentId;
   const reports = events.filter((e) => e.type === "signed" && e.step === "payment");
   const latest = reports.findLast((e) => e.commitmentId === newest);
   let confirmed = false;
-  if (latest && latest.type === "signed" && latest.step === "payment" && latest.flowId && latest.payToken) {
-    const status = actionView(await runTool("hsp_status", { commitmentId: latest.commitmentId, flowId: latest.flowId, payToken: latest.payToken }));
+  const state = latest ? states.get(latest.commitmentId) : undefined;
+  if (latest && latest.type === "signed" && latest.step === "payment" && latest.flowId && state?.c && state.p) {
+    const status = actionView(await runTool("hsp_status", { commitmentId: latest.commitmentId, flowId: latest.flowId, state }));
     confirmed = status?.ready === true;
+    if (confirmed) states.set(latest.commitmentId, mergeState(state, (status as { state?: unknown }).state));
   }
   return events.filter((e) => !(e.type === "signed" && e.step === "payment") || (confirmed && e === latest));
 }
@@ -208,8 +208,8 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   }
 
   let flow: FlowState = flowState([]);
-  const records = new Map<string, unknown>();
-  const tools = buildTools({ flow: () => flow, scene, account: (account as Hex | undefined) ?? null, runTool: deps.runTool, records });
+  const states = new Map<string, HskState>();
+  const tools = buildTools({ flow: () => flow, scene, account: (account as Hex | undefined) ?? null, runTool: deps.runTool, states });
   const validated = await safeValidateUIMessages<HskUIMessage>({ messages: dropStrayToolParts(parsed.data.messages), metadataSchema: hskMetadataSchema, tools: tools as never });
   if (!validated.success) return jsonError(400, "bad_messages", "The chat messages are malformed.");
   const messages = validated.data;
@@ -226,16 +226,9 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   }
   if (total > deps.limits.maxTotalChars) return jsonError(413, "conversation_too_long", "This conversation is at its length limit. Start a new one.");
 
-  for (const m of messages) {
-    if (m.role !== "assistant") continue;
-    for (const p of m.parts) {
-      const part = p as { type: string; state?: string; output?: { ok?: boolean; commitment?: unknown } };
-      if (part.type !== "tool-seller_commitment" || part.state !== "output-available" || !part.output?.ok) continue;
-      const id = commitmentOf(part.output);
-      if (id && part.output.commitment !== undefined) records.set(id, part.output.commitment);
-    }
-  }
-  const before = await withCheckedPayments(eventsFromMessages(messages), deps.runTool);
+  // The state each commitment has so far: the tool answers in the conversation and what the cards reported.
+  for (const [id, state] of statesFromMessages(messages)) states.set(id, state);
+  const before = await withCheckedPayments(eventsFromMessages(messages), deps.runTool, states);
   const last = messages[messages.length - 1];
   const cardReport = last.role === "user" && Boolean(last.metadata?.hsk);
   flow = flowState(before);

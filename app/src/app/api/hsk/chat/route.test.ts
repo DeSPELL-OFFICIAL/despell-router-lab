@@ -13,13 +13,13 @@ describe("/api/hsk/chat cards' steps (?card=1)", () => {
     expect(toolsMaxDuration).toBe(60);
   });
 
-  it("closes with the chat, refuses a body over 64 KB, and passes only the cards' own steps", async () => {
+  it("closes with the chat, refuses a body over 128 KB, and passes only the cards' own steps", async () => {
     vi.stubEnv("LLM_BASE_URL", "");
     vi.stubEnv("LLM_API_KEY", "");
     vi.stubEnv("HSK_CHAT_STUB_MODEL", "");
     expect((await card("{}")).status).toBe(503);
     vi.stubEnv("HSK_CHAT_STUB_MODEL", "1");
-    expect((await card(JSON.stringify({ action: "hsp_status", args: { pad: "x".repeat(70_000) } }))).status).toBe(413);
+    expect((await card(JSON.stringify({ action: "hsp_status", args: { pad: "x".repeat(140_000) } }))).status).toBe(413);
     expect((await card("{}", { "content-length": String(1_000_000) })).status).toBe(413);
     expect((await card(JSON.stringify({ action: "seller_commitment", args: {} }))).status).toBe(400);
     const res = await card(JSON.stringify({ action: "hsp_status", args: { commitmentId: "c_0", flowId: "f_0", payToken: "x" } }));
@@ -27,7 +27,7 @@ describe("/api/hsk/chat cards' steps (?card=1)", () => {
     expect(await res.json()).toMatchObject({ ok: false, error: "unknown_flow" });
   });
 
-  it("runs a payment step against the flow the chat opened in this server", async () => {
+  it("runs a payment step with the state the chat handed back", async () => {
     vi.stubEnv("HSK_CHAT_STUB_MODEL", "1");
     const chat = await POST(
       new Request("http://localhost/api/hsk/chat", {
@@ -37,14 +37,18 @@ describe("/api/hsk/chat cards' steps (?card=1)", () => {
       }),
     );
     const stream = await chat.text();
-    const pay = stream
+    const outputs = stream
       .split("\n")
       .filter((l) => l.startsWith("data: {"))
-      .map((l) => JSON.parse(l.slice(6)) as { type: string; output?: { card?: { kind?: string; commitmentId?: string; flowId?: string; payToken?: string } } })
-      .find((c) => c.type === "tool-output-available" && c.output?.card?.kind === "hsp_payment")?.output?.card;
+      .map((l) => JSON.parse(l.slice(6)) as { type: string; output?: { state?: Record<string, string>; card?: { kind?: string; commitmentId?: string; flowId?: string } } })
+      .filter((c) => c.type === "tool-output-available");
+    const pay = outputs.find((c) => c.output?.card?.kind === "hsp_payment")?.output?.card;
+    // The page keeps every answer's state for the commitment and sends it with the card's step.
+    const state = Object.assign({}, ...outputs.map((c) => c.output?.state ?? {})) as Record<string, string>;
     expect(pay?.flowId).toBeTruthy();
+    expect(state).toMatchObject({ c: expect.any(String), p: expect.any(String) });
     const res = await card(
-      JSON.stringify({ action: "hsp_prepare", args: { commitmentId: pay!.commitmentId, flowId: pay!.flowId, payToken: pay!.payToken, payer: "0x5E1302529840C8e48dA74f6F4043C3BAA93Ce26E" } }),
+      JSON.stringify({ action: "hsp_prepare", args: { commitmentId: pay!.commitmentId, flowId: pay!.flowId, state, payer: "0x5E1302529840C8e48dA74f6F4043C3BAA93Ce26E" } }),
       { "x-forwarded-for": "10.1.1.1" },
     );
     expect(await res.json()).toMatchObject({ ok: true });

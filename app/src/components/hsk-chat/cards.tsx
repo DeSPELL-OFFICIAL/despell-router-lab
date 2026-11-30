@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { formatUnits, recoverTypedDataAddress, size } from "viem";
 import { useConnection, usePublicClient, useSendTransaction, useSignTypedData, useSwitchChain } from "wagmi";
 import { SignCard } from "@/components/sign-card/sign-card";
@@ -14,6 +14,7 @@ import {
   checkVerdict,
   type Check,
 } from "@/lib/hsk-chat/checks";
+import { mergeState, type HskState } from "@/lib/hsk-chat/state";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import type { CommitmentCard, ComparisonCard, Hex, PaymentCard, SettleCard, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
 import { Badges, CardShell, CheckBox, Pill, Row, short, trimAmount } from "./card-parts";
@@ -41,7 +42,9 @@ export type CardContext = {
   chatBusy: boolean;
   openWallet: () => void;
   /** Tell the chat: the payment is confirmed (with the flow, so the server can check it) or the verdict is signed. */
-  report: (proof: { signature?: Hex; flowId?: string; payToken?: string | null }) => void;
+  report: (proof: { signature?: Hex; flowId?: string; state?: HskState }) => void;
+  /** This commitment's signed state so far (state.ts), sent with every card step. */
+  state?: HskState;
 };
 
 const BASESCAN = "https://basescan.org";
@@ -111,9 +114,10 @@ async function cardAction(action: string, args: Record<string, unknown>): Promis
   const res = await fetch("/api/hsk/chat?card=1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, args }) });
   const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!json || json.ok !== true) throw new Error(typeof json?.message === "string" ? json.message : "The payment step failed.");
-  // The tools answer card actions as { ok, card: {...} }; the stand-in tools answer flat. Read both the same way.
+  // The tools answer card actions as { ok, card: {...}, state }; the stand-in tools answer flat. Read both the same way,
+  // keeping the answer's signed state apart from the card's own fields.
   const card = json.card && typeof json.card === "object" ? (json.card as Record<string, unknown>) : {};
-  return { ...json, ...card };
+  return { ...json, ...card, state: json.state };
 }
 
 export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext }) {
@@ -121,12 +125,19 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
   const sign = useSignTypedData();
   const check = checkPayment(card, ctx.commitment);
   const simulated = card.mode.hsp === "simulated";
+  // The payment state (state.p) the card's own steps advance; every step sends the commitment's state with it.
+  const payState = useRef<HskState>({});
+  const step = async (action: string, args: Record<string, unknown>) => {
+    const answer = await cardAction(action, { commitmentId: card.commitmentId, flowId: card.flowId, ...args, state: { ...ctx.state, ...payState.current } });
+    payState.current = mergeState(payState.current, answer.state);
+    return answer;
+  };
 
   const prepare = async () => {
     if (!ctx.account) return ctx.openWallet();
     setPhase({ kind: "working", label: "Preparing the payment…" });
     try {
-      const prep = (await cardAction("hsp_prepare", { commitmentId: card.commitmentId, flowId: card.flowId, payToken: card.payToken, payer: ctx.account })) as unknown as Prepared;
+      const prep = (await step("hsp_prepare", { payer: ctx.account })) as unknown as Prepared;
       setPhase({ kind: "prepared", prep });
     } catch (e) {
       setPhase({ kind: "error", message: (e as Error).message });
@@ -145,7 +156,7 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
       return setPhase({ kind: "error", message: errorText(e) });
     }
     try {
-      const fin = await cardAction("hsp_finalize", { commitmentId: card.commitmentId, flowId: card.flowId, payToken: card.payToken, signature, confirmed: { payTo: prep.payTo, payer: prep.payer, amountRaw: prep.amount.raw } });
+      const fin = await step("hsp_finalize", { signature, confirmed: { payTo: prep.payTo, payer: prep.payer, amountRaw: prep.amount.raw } });
       const confirmed = fin.confirm as { payTo: Hex; payer: Hex; amountRaw: string } | undefined;
       // What HSP will be told to pay must be what the card showed and the wallet signed.
       const same =
@@ -163,14 +174,14 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
   const submit = async (confirmed: { payTo: Hex; payer: Hex; amountRaw: string }) => {
     setPhase({ kind: "working", label: "Submitting to HSP…" });
     try {
-      await cardAction("hsp_submit", { commitmentId: card.commitmentId, flowId: card.flowId, payToken: card.payToken, confirmed });
+      await step("hsp_submit", { confirmed });
       for (let i = 0; i < 60; i++) {
-        const st = await cardAction("hsp_status", { commitmentId: card.commitmentId, flowId: card.flowId, payToken: card.payToken, refresh: i > 0 });
+        const st = await step("hsp_status", { refresh: i > 0 });
         const pay = st.payment as { status?: string; attributionVerified?: boolean; txHash?: string } | undefined;
         // Paid means HSP confirmed and attributed it and the escrow order is registered (the tool's `ready`).
         if (st.ready === true && (pay?.status === "payment-safe" || pay?.status === "payment-finalized") && pay.attributionVerified === true) {
           setPhase({ kind: "paid", txHash: pay.txHash ?? null });
-          ctx.report({ flowId: card.flowId, payToken: card.payToken });
+          ctx.report({ flowId: card.flowId, state: { ...ctx.state, ...payState.current } });
           return;
         }
         if (pay?.status === "payment-failed") throw new Error("HSP reported the payment as failed.");
@@ -442,7 +453,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
       // A quote older than 30 seconds is built and simulated again before anything is sent.
       let fresh = card;
       if (Date.now() - fetchedAt > 30_000) {
-        const answer = (await cardAction("swap_card", { commitmentId: card.commitmentId, account: ctx.account })) as unknown as { card: SwapCardValues };
+        const answer = (await cardAction("swap_card", { commitmentId: card.commitmentId, account: ctx.account, state: ctx.state })) as unknown as { card: SwapCardValues };
         fresh = { ...answer.card, commitmentId: card.commitmentId };
         setCard(fresh);
         setFetchedAt(fresh.builtAt ? fresh.builtAt * 1000 : Date.now());

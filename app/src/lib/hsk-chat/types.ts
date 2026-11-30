@@ -66,8 +66,6 @@ export type PaymentCard = CardBase & {
   commitmentId: string;
   flowId: string;
   orderId: Hex;
-  /** Only in the answer that opened the payment. The card keeps it for its actions; the model never sees it. */
-  payToken: string | null;
   price: { usd: string };
   payTo: Hex;
   settlement: { chainId: number; network: string; token: Hex; decimals: number };
@@ -171,7 +169,8 @@ export type SwapCardValues = CardBase & {
 export type AnyCard = CommitmentCard | PaymentCard | ComparisonCard | VerdictCard | SettleCard | SwapCardValues;
 
 export type ToolAnswer<C = AnyCard> =
-  | ({ ok: true; card: C; commitmentId?: string; commitment?: unknown } & Record<string, unknown>)
+  /** state: signed tokens for the slots this call changed (state.ts); never shown to the model. */
+  | ({ ok: true; card: C; commitmentId?: string; state?: Record<string, string> } & Record<string, unknown>)
   | { ok: false; error: string; message: string };
 
 export type RunTool = (name: string, args: Record<string, unknown>) => Promise<ToolAnswer>;

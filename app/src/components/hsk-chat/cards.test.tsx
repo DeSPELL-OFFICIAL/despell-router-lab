@@ -36,9 +36,15 @@ async function walk(scene: Scene) {
   if (!c.ok) throw new Error(c.message);
   const commitmentId = c.commitmentId as string;
   const commitment = { ...(c.card as CommitmentCard), commitmentId };
-  const pay = await runStubTool("hsp_pay", { commitmentId });
-  const payment = (pay as { card: PaymentCard }).card;
-  const prep = (await runStubTool("hsp_prepare", { commitmentId, flowId: payment.flowId, payToken: payment.payToken, payer: payer.address })) as unknown as {
+  let state: Record<string, string> = { ...(c as { state: Record<string, string> }).state };
+  const run = async (name: string, args: Record<string, unknown>) => {
+    const a = (await runStubTool(name, { commitmentId, ...args, state })) as unknown as Record<string, unknown> & { state?: Record<string, string> };
+    state = { ...state, ...(a.state ?? {}) };
+    return a;
+  };
+  const pay = await run("hsp_pay", {});
+  const payment = (pay as unknown as { card: PaymentCard }).card;
+  const prep = (await run("hsp_prepare", { flowId: payment.flowId, payer: payer.address })) as unknown as {
     payTo: Hex;
     payer: Hex;
     amount: { raw: string; formatted: string; token: string };
@@ -46,12 +52,12 @@ async function walk(scene: Scene) {
     balanceSufficient: boolean;
   };
   const signature = await payer.signTypedData(toViemTypedData(prep.typedData));
-  const fin = (await runStubTool("hsp_finalize", { commitmentId, flowId: payment.flowId, payToken: payment.payToken, signature })) as unknown as { confirm: unknown };
-  await runStubTool("hsp_submit", { commitmentId, flowId: payment.flowId, payToken: payment.payToken, confirmed: fin.confirm });
-  await runStubTool("hsp_status", { commitmentId, flowId: payment.flowId, payToken: payment.payToken });
-  const comparison = ((await runStubTool("verify_best_execution", { commitmentId })) as { card: ComparisonCard }).card;
-  const verdict = ((await runStubTool("verdict", { commitmentId })) as { card: VerdictCard }).card;
-  const swap = ((await runStubTool("swap_card", { commitmentId, account: payer.address })) as { card: SwapCardValues }).card;
+  const fin = (await run("hsp_finalize", { flowId: payment.flowId, signature })) as unknown as { confirm: unknown };
+  await run("hsp_submit", { flowId: payment.flowId, confirmed: fin.confirm });
+  await run("hsp_status", { flowId: payment.flowId });
+  const comparison = ((await run("verify_best_execution", {})) as unknown as { card: ComparisonCard }).card;
+  const verdict = ((await run("verdict", {})) as unknown as { card: VerdictCard }).card;
+  const swap = ((await run("swap_card", { account: payer.address })) as unknown as { card: SwapCardValues }).card;
   return { payer, commitment, payment, prep, comparison, verdict, swap };
 }
 

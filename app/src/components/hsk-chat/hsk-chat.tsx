@@ -7,6 +7,7 @@ import { useConnection } from "wagmi";
 import { useWalletPicker } from "@/components/wallet/providers";
 import { flowState, type Stage } from "@/lib/hsk-chat/flow";
 import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "@/lib/hsk-chat/messages";
+import { statesFromMessages, type HskState } from "@/lib/hsk-chat/state";
 import type { AnyCard, CommitmentCard, ComparisonCard, Hex, PaymentCard, Scene, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
 import { CommitmentView, ComparisonView, PaymentView, SettleView, SwapView, VerdictView, type CardContext } from "./cards";
 
@@ -35,7 +36,7 @@ const STEPS: ReadonlyArray<{ label: string; stages: Stage[] }> = [
   { label: "Swap", stages: ["done"] },
 ];
 
-type Report = { step: "payment" | "verdict"; commitmentId: string; signature?: Hex; flowId?: string; payToken?: string | null };
+type Report = { step: "payment" | "verdict"; commitmentId: string; signature?: Hex; flowId?: string; state?: HskState };
 
 type ToolPart = { type: string; toolCallId: string; state: string; output?: ToolAnswer & { commitmentId?: string }; errorText?: string };
 
@@ -94,6 +95,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
 
   const flow = useMemo(() => flowState(eventsFromMessages(messages)), [messages]);
   const known = useMemo(() => cardsByCommitment(messages), [messages]);
+  const states = useMemo(() => statesFromMessages(messages), [messages]);
   const reported = useMemo(() => {
     const set = new Set<string>();
     for (const m of messages) if (m.role === "user" && m.metadata?.hsk) set.add(`${m.metadata.hsk.step}:${m.metadata.hsk.commitmentId}`);
@@ -111,8 +113,9 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     // Send the first report that still applies; drop stale ones on the way. The next one waits for the chat to be idle again.
     for (let next = outbox.current.shift(); next; next = outbox.current.shift()) {
       if (next.commitmentId !== flow.commitmentId || reported.has(`${next.step}:${next.commitmentId}`)) continue;
-      if (next.step === "payment" && next.flowId && next.payToken) {
-        void sendMessage({ text: "I paid the route fee on the payment card.", metadata: { hsk: { step: "payment", commitmentId: next.commitmentId, flowId: next.flowId, payToken: next.payToken } } });
+      if (next.step === "payment" && next.flowId && next.state?.p) {
+        // Only the payment slot: the server has the rest from the conversation.
+        void sendMessage({ text: "I paid the route fee on the payment card.", metadata: { hsk: { step: "payment", commitmentId: next.commitmentId, flowId: next.flowId, state: { p: next.state.p } } } });
         return;
       }
       if (next.step === "verdict" && next.signature) {
@@ -151,6 +154,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     comparison: commitmentId ? known.comparisons.get(commitmentId) : undefined,
     verdict: commitmentId ? known.verdicts.get(commitmentId) : undefined,
     payment: commitmentId ? known.payments.get(commitmentId) : undefined,
+    state: commitmentId ? states.get(commitmentId) : undefined,
     reported: Boolean(step && commitmentId && reported.has(`${step}:${commitmentId}`)),
     rejectedSig: commitmentId && commitmentId === flow.commitmentId ? flow.rejectedSig : null,
     chatBusy: busy,
