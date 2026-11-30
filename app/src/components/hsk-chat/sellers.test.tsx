@@ -97,7 +97,9 @@ describe("sellers' offers", () => {
     expect(text(c)).toContain("refund: waiting for your signature");
     const signed = text(c, new Set(["c_old"]));
     expect(signed).not.toContain("waiting for your signature");
-    expect(signed).toContain(">refunded<");
+    // Signed is all it is: the payment is simulated and no fee moved.
+    expect(signed).toContain(">refund signed<");
+    expect(signed).not.toMatch(/>refunded</);
     expect(signed).toContain("the promise was broken");
     // A renewed round leaves the refunded seller out of the offers; it is still on the card.
     const renewed = { ...c, renewed: true, offers: c.offers.filter((o) => o.sellerId !== "alder") };
