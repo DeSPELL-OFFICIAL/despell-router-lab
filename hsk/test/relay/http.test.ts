@@ -33,13 +33,13 @@ test("every route answers 401 without the shared secret, before routing and befo
 test("past the per-minute limit: 429 with Retry-After", async () => {
   const h = await startHarness({ ratePerMinute: 2 });
   try {
-    assert.equal((await call(h.url, "GET", "/v1/router")).status, 200);
-    assert.equal((await call(h.url, "GET", "/v1/router")).status, 200);
-    const limited = await call(h.url, "GET", "/v1/router");
+    assert.equal((await call(h.url, "GET", "/v1/tools")).status, 200);
+    assert.equal((await call(h.url, "GET", "/v1/tools")).status, 200);
+    const limited = await call(h.url, "GET", "/v1/tools");
     assert.equal(limited.status, 429);
     assert.ok(Number(limited.headers.get("retry-after")) >= 1);
     h.advance(61_000);
-    assert.equal((await call(h.url, "GET", "/v1/router")).status, 200);
+    assert.equal((await call(h.url, "GET", "/v1/tools")).status, 200);
   } finally {
     await h.close();
   }

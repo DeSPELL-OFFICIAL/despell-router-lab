@@ -31,8 +31,9 @@ guide (<https://dorahacks.io/hackathon/hskchainseoul/agentic-payment-guide>).
 ## HTTP API
 
 Every request needs `Authorization: Bearer <shared secret>`. Missing or wrong: **401 before anything else, and HSP is
-not called** (an unknown path is 401 too). Authenticated requests past `HSK_RELAY_RATE_PER_MINUTE` (default 120; the app's payment card asks every 3 seconds) get 429
-with `Retry-After`. Bodies are JSON, at most 64 KB (413). Answers are `{ "ok": true, ... }` or
+not called** (an unknown path is 401 too). Authenticated calls that reach HSP or the chain past `HSK_RELAY_RATE_PER_MINUTE` a minute (default 60) get 429
+with `Retry-After`; status reads (`/v1/health`, `/v1/router`, `GET /v1/orders/…`) have ten times that, since the app's
+payment card reads every 3 seconds. Bodies are JSON, at most 64 KB (413). Answers are `{ "ok": true, ... }` or
 `{ "ok": false, "error": "<code>", "message": "<our sentence>", "hsp_message": { "untrusted_text": "..." } }`. HSP's own
 text (`hsp_message`, `payment.status_reason`) is cut to 200 characters and only ever carried as `untrusted_text`; the app
 shows it and never follows it.
@@ -111,7 +112,8 @@ The two sides must agree on these settings:
   the contract opens only once; a reverted resend reads the chain again and counts an earlier landed send as
   confirmed. One register runs per flow at a time, and a status request (`?refresh=1`) is answered without waiting
   for its receipt. A ledger file that cannot be read stops the relay (exit 2) instead of starting empty.
-- Secrets come from the environment only and are never logged; error text keeps its first line with URLs blanked.
+- Secrets come from the environment only and are never logged; error text keeps its first line with URLs blanked. A
+  key that is not a usable secp256k1 key (zero, or at or above the curve order) stops the start (exit 2), by name.
 - HSP is not hammered: after a 403 nothing is sent for 5 minutes; after a failed connection or a timeout, or five 5xx
   or 429 answers in a row, for 30 seconds. Redirects are not followed; the 20-second limit covers the answer body too.
 

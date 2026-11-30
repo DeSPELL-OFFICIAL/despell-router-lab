@@ -1,7 +1,8 @@
 /*
   The relay's HTTP handler. In order: the shared secret in
   `Authorization: Bearer` (missing or wrong: 401, the service is not called),
-  the per-minute limit (429), the route, the body (64 KB cap), the service.
+  the route, its per-minute limit (429; status reads have their own, larger
+  one), the body (64 KB cap), the service.
   The routes are listed in README.md ("HTTP API").
 */
 
@@ -86,10 +87,16 @@ function readJson(req: IncomingMessage): Promise<BodyRead> {
   });
 }
 
+/** Routes that only read the ledger (a status refresh asks HSP at most once per 15 seconds per flow). */
+const READ_ROUTES: ReadonlySet<RouteName> = new Set<RouteName>(["health", "router", "getFlow", "registration"]);
+
 export function createRelayHandler(input: {
   service: RelayService;
   secret: string;
+  /** Calls that reach HSP or the chain. */
   limiter: MinuteLimiter;
+  /** Status reads, and unknown paths. */
+  readLimiter: MinuteLimiter;
   health: () => Record<string, unknown>;
   log?: (event: Record<string, unknown>) => void;
 }) {
@@ -111,13 +118,6 @@ export function createRelayHandler(input: {
       send(res, { status: 401, body: { ok: false, error: "unauthorized", message: "missing or wrong Authorization bearer token" } });
       return;
     }
-    const allowed = input.limiter.take();
-    if (!allowed.ok) {
-      req.resume();
-      log({ event: "relay_rate_limited", method, path: path.slice(0, 80) });
-      send(res, { status: 429, body: { ok: false, error: "rate_limited", message: "too many requests this minute" } }, { "retry-after": String(allowed.retryAfterSec) });
-      return;
-    }
     let matched: { name: RouteName; flowId: string } | null = null;
     let methodMismatch = false;
     for (const route of ROUTES) {
@@ -136,6 +136,13 @@ export function createRelayHandler(input: {
       }
       matched = { name: route.name, flowId };
       break;
+    }
+    const allowed = (matched && !READ_ROUTES.has(matched.name) ? input.limiter : input.readLimiter).take();
+    if (!allowed.ok) {
+      req.resume();
+      log({ event: "relay_rate_limited", method, path: path.slice(0, 80) });
+      send(res, { status: 429, body: { ok: false, error: "rate_limited", message: "too many requests this minute" } }, { "retry-after": String(allowed.retryAfterSec) });
+      return;
     }
     if (!matched || (matched.flowId !== "" && !isFlowId(matched.flowId))) {
       req.resume();

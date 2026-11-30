@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { getAddress, keccak256, toHex, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { createMinuteLimiter } from "../../relay/auth.ts";
+import { READ_RATE_FACTOR } from "../../relay/config.ts";
 import { startFakeHsp, FAKE_SEPOLIA_USDC, type FakeHsp, type FakeHspOptions } from "../../relay/fake-hsp.ts";
 import { openFlowStore, type FlowStore } from "../../relay/flow-store.ts";
 import { createRelayHandler } from "../../relay/http.ts";
@@ -117,7 +118,15 @@ export async function startHarness(
     };
   };
   const { store, service } = build();
-  const handler = createRelayHandler({ service, secret: SECRET, limiter: createMinuteLimiter(options.ratePerMinute ?? 1000, clock), health: () => ({ escrow: ESCROW }), log });
+  const rate = options.ratePerMinute ?? 1000;
+  const handler = createRelayHandler({
+    service,
+    secret: SECRET,
+    limiter: createMinuteLimiter(rate, clock),
+    readLimiter: createMinuteLimiter(rate * READ_RATE_FACTOR, clock),
+    health: () => ({ escrow: ESCROW }),
+    log,
+  });
   const server: Server = createServer((req, res) => void handler(req, res));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();

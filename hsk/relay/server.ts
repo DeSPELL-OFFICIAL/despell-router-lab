@@ -15,7 +15,7 @@
 import { createServer } from "node:http";
 import { privateKeyToAccount } from "viem/accounts";
 import { createMinuteLimiter } from "./auth.ts";
-import { RELAY_ENV, readRelayConfig } from "./config.ts";
+import { READ_RATE_FACTOR, RELAY_ENV, readRelayConfig } from "./config.ts";
 import { openFlowStore, type FlowStore } from "./flow-store.ts";
 import { missingHspTools, readChainConfig } from "./hsp-tools.ts";
 import { createRelayHandler } from "./http.ts";
@@ -79,6 +79,7 @@ async function main(): Promise<void> {
     service,
     secret: config.relaySecret,
     limiter: createMinuteLimiter(config.ratePerMinute),
+    readLimiter: createMinuteLimiter(config.ratePerMinute * READ_RATE_FACTOR),
     log,
     health: () => ({
       started_at: startedAt,
