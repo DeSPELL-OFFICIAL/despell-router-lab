@@ -273,4 +273,22 @@ describe("tool runner edges", () => {
     );
     expect(res.status).toBe(200);
   });
+
+  it("keeps the conversation going after the model called a tool that does not exist", async () => {
+    const deps = { model: makeChatModel({ kind: "stub" }), runTool: runStubTool, limits };
+    const strayDynamic = {
+      id: "a-stray",
+      role: "assistant",
+      parts: [
+        { type: "step-start" },
+        { type: "text", text: "Let me look that up." },
+        { type: "dynamic-tool", toolName: "get_price", toolCallId: "c1", state: "output-error", input: { token: "WETH" }, errorText: "Model tried to call unavailable tool 'get_price'." },
+        { type: "tool-get_price", toolCallId: "c2", state: "output-error", input: {}, errorText: "no such tool" },
+      ],
+    } as unknown as HskUIMessage;
+    const res = await handleChat({ messages: [user("What is WETH worth?"), strayDynamic, user("Buy WETH with 5 USDC on Base.")] }, deps);
+    expect(res.status).toBe(200);
+    const reply = await readAssistant(res);
+    expect(toolParts(reply)[0]?.type).toBe("tool-seller_commitment");
+  });
 });
