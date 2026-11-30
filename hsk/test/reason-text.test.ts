@@ -158,7 +158,7 @@ test("when all of the shortfall counts it is said once", async () => {
 test("a broken promise: what was promised, what the sold row gave and by how much less; the rank stays its own sentence", async () => {
   const twoPools = { ...OUTS, "LI.FI": 29_900n, KyberSwap: 29_900n, [POOLS[0]]: BEST, [POOLS[1]]: BEST };
   const short = (bps: bigint) => (out: bigint) => out - (out * bps) / 10_000n;
-  for (const [sale, shortBps, diff, judged, rank] of [
+  const cases: Array<[Parameters<typeof paidSale>, number, number, number, string]> = [
     // The buyer's own quote is 10 bps ahead, all of it allowed: not the best, and not why there is a refund.
     [[ALDER, OUTS, short(10n)], 10, 10, 0, "The sold route was 10 bps short of the best found at block 100, inside what is allowed."],
     [[ALDER, OUTS, short(25n)], 25, 25, 15, "The sold route was 25 bps short of the best found at block 100; 15 bps of that count after the allowance, more than the promised 10 bps."],
@@ -169,7 +169,8 @@ test("a broken promise: what was promised, what the sold row gave and by how muc
     [[CEDAR, { ...twoPools, KyberSwap: 30_021n }, short(18n)], 18, 25, 18, "The sold route was 25 bps short of the best found at block 100; 18 bps of that count after the allowance, more than the promised 10 bps."],
     // Less than promised, and still the most there is.
     [[CEDAR, { ...OUTS, "LI.FI": 29_900n, KyberSwap: 29_900n, [POOLS[0]]: BEST }, short(10n)], 10, 0, 0, "The sold route gave the best output found at block 100."],
-  ] as const) {
+  ];
+  for (const [sale, shortBps, diff, judged, rank] of cases) {
     const card = await verdictOf(...sale);
     const { promise, sold } = card.comparison;
     assert.deepEqual([promise.shortBps, soldRow(card).diffBps, sold.judgedDiffBps], [0 - shortBps, 0 - diff, 0 - judged], rank);
