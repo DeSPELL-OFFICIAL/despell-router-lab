@@ -214,8 +214,11 @@ describe("a slow or busy model", { timeout: 30_000 }, () => {
     const left = new AbortController();
     const res = handleChat({ messages, account: ACCOUNT }, { model: model("hang").model, runTool: run, limits: chatLimits({}), modelWaitMs: 5_000, modelTotalMs: 5_000, abortSignal: left.signal });
     setTimeout(() => left.abort(), 30);
+    const from = Date.now();
     await (await res).text();
     expect(calls).toEqual([]);
+    // At once, not when the wait for the model runs out.
+    expect(Date.now() - from).toBeLessThan(2_000);
     // Between two tools of the server's own, too.
     const s = await signed(tools().run);
     const stop = new AbortController();

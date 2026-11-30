@@ -33,7 +33,7 @@ The shared card, live on two test networks: 10 USDC to ETH on Base Sepolia (Unis
 
 ## The HSK chat (`/hsk`)
 
-A chat with a buying agent for the best-execution route market (`hsk/`). The model only talks and picks the next step: the server opens one tool at a time, every number on a card comes from the tools, and the two signatures (the HSP payment and the verdict) go from the wallet to the card and from the card to the server, never through the model.
+A chat with a buying agent for the best-execution route market (`hsk/`). The model reads the request, talks, and calls the one tool the server opened at a time. After a verdict's signature the server runs the fixed steps itself and the words are its own; after a payment it does the same when the model is slow, busy or stops half way. Every number on a card comes from the tools, and the two signatures (the HSP payment and the verdict) go from the wallet to the card and from the card to the server, never through the model.
 
 - It opens as a plain chat: one line, one input and a few things a person would type.
 - Three demo sellers, run by DeSpell, answer a swap. Before paying, each shows only how close to the best it will be at block N and the hash of its promise; the pick follows from the hash of block N, and the card counts it again. The server chooses block N, so whoever runs it could ask again until the hash suits; the code does not, but nothing outside the server proves it. The route, its source and the promised amount are opened after the fee is paid, and must hash to what was shown before.
