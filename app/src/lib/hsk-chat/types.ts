@@ -80,6 +80,8 @@ export type RowVerdict = "best" | "within_tolerance" | "worse" | "reverted";
 export type ComparisonRow = {
   label: string;
   sold?: boolean;
+  /** Who measured the route: the route sold, the seller's other routes, or the buyer's own fresh quotes. */
+  source?: "sold" | "seller" | "buyer";
   vendor: string;
   name: string;
   out: TokenAmount | null;

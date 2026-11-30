@@ -211,4 +211,13 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
     };
     expect(checkVerdict(verdict, w.commitment, comparison, w.payment)).toEqual({ ok: true, problems: [] });
   });
+
+  it("labels who measured each comparison row", async () => {
+    const w = await walk("good");
+    const rows = w.comparison.rows.map((r, i) => ({ ...r, source: r.sold ? ("sold" as const) : i === 1 ? ("seller" as const) : ("buyer" as const) }));
+    const html = renderToStaticMarkup(<ComparisonView card={{ ...w.comparison, rows }} ctx={ctx({ commitment: w.commitment })} />);
+    expect(html).toContain("Sold · ");
+    expect(html).toContain("Seller · ");
+    expect(html).toContain("Yours · ");
+  });
 });

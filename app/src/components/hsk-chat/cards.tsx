@@ -276,7 +276,7 @@ export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardC
             {card.rows.map((r) => (
               <tr key={r.label} data-sold={r.sold || undefined} data-verdict={r.verdict}>
                 <td>
-                  {r.sold ? <b>Sold · </b> : null}
+                  {r.sold ? <b>Sold · </b> : r.source === "seller" ? <span className="ds-dim">Seller · </span> : r.source === "buyer" ? <span className="ds-dim">Yours · </span> : null}
                   {r.name}
                   {r.revert ? <span className="ds-dim"> · reverted: {r.revert.untrusted_text}</span> : null}
                 </td>
