@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatUnits, recoverTypedDataAddress, size } from "viem";
 import { useConnection, usePublicClient, useSendTransaction, useSignTypedData, useSwitchChain } from "wagmi";
 import { SignCard } from "@/components/sign-card/sign-card";
@@ -9,9 +9,11 @@ import {
   checkCommitment,
   checkPayment,
   checkPaymentToSign,
+  checkRecord,
   checkSettle,
   checkSwap,
   checkVerdict,
+  HASHKEY_CHAIN_ID,
   type Check,
 } from "@/lib/hsk-chat/checks";
 import { mergeState, type HskState } from "@/lib/hsk-chat/state";
@@ -400,6 +402,105 @@ const SETTLE_TEXT: Record<string, string> = {
   waiting_settlement: "Waits for the settlement transaction",
 };
 
+type RecordSim = { kind: "idle" | "pending" | "passed" | "failed"; reason?: string };
+type RecordSend = { kind: "idle" | "sending" | "done" | "error"; hash?: Hex; message?: string };
+
+/**
+ * Sends the verdict record on HashKey Chain (177) from the person's wallet. The button turns on only when the call
+ * passes checkRecord and an eth_call of exactly that transaction from that wallet succeeds; it simulates again right
+ * before sending. It records the verdict and moves no token; the wallet pays HashKey Chain gas.
+ */
+function RecordSender({ card, ctx }: { card: SettleCard; ctx: CardContext }) {
+  const connection = useConnection();
+  const switchChain = useSwitchChain();
+  const sendTx = useSendTransaction();
+  const client = usePublicClient({ chainId: HASHKEY_CHAIN_ID });
+  const [sim, setSim] = useState<RecordSim>({ kind: "idle" });
+  const [send, setSend] = useState<RecordSend>({ kind: "idle" });
+  const check = checkRecord(card, ctx.verdict, ctx.account);
+  const tx = card.record.tx;
+
+  const simulate = useCallback(async (): Promise<boolean> => {
+    if (!client || !tx || !ctx.account) return false;
+    try {
+      await client.call({ account: ctx.account, to: tx.to, data: tx.data, value: 0n });
+      return true;
+    } catch (e) {
+      setSim({ kind: "failed", reason: e instanceof Error ? e.message.split("\n")[0] : "reverted" });
+      return false;
+    }
+  }, [client, tx, ctx.account]);
+
+  useEffect(() => {
+    if (!check.ok || sim.kind !== "idle") return;
+    let alive = true;
+    // Simulated once the card's own check passes; the result decides whether the button turns on.
+    void Promise.resolve().then(async () => {
+      if (!alive) return;
+      setSim({ kind: "pending" });
+      const ok = await simulate();
+      if (alive && ok) setSim({ kind: "passed" });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [check.ok, sim.kind, simulate]);
+
+  const onSend = async () => {
+    if (!tx || !ctx.account || send.kind === "sending") return;
+    setSend({ kind: "sending" });
+    try {
+      if (!(await simulate())) throw new Error("The record no longer passes its simulation. Nothing was sent.");
+      const hash = await sendTx.mutateAsync({ account: ctx.account, chainId: HASHKEY_CHAIN_ID, to: tx.to, data: tx.data, value: 0n });
+      setSend({ kind: "sending", hash });
+      const receipt = await client!.waitForTransactionReceipt({ hash, timeout: 120_000 });
+      if (receipt.status !== "success") throw new Error("The record transaction reverted.");
+      setSend({ kind: "done", hash });
+    } catch (e) {
+      setSend((s) => ({ kind: "error", hash: s.hash, message: e instanceof Error && !/reject|denied/i.test(e.message) ? e.message.split("\n")[0] : errorText(e) }));
+    }
+  };
+
+  const onChain = connection.chainId === HASHKEY_CHAIN_ID;
+  const enabled = check.ok && sim.kind === "passed" && onChain && send.kind !== "sending" && send.kind !== "done";
+  return (
+    <>
+      {send.kind !== "done" && (
+        <div className="ds-actions" data-row="actions">
+          {!ctx.account ? (
+            <button type="button" className="ds-btn is-lg is-primary" data-action="prerequisite" onClick={ctx.openWallet}>
+              Connect wallet
+            </button>
+          ) : check.ok && sim.kind === "passed" && !onChain ? (
+            <button type="button" className="ds-btn is-lg is-primary" data-action="prerequisite" disabled={switchChain.isPending} onClick={() => switchChain.mutate({ chainId: HASHKEY_CHAIN_ID })}>
+              Switch to HashKey Chain
+            </button>
+          ) : (
+            <button type="button" className="ds-btn is-lg is-primary" data-action="send-record" disabled={!enabled} onClick={() => void onSend()}>
+              {send.kind === "sending" ? "Recording…" : sim.kind === "pending" ? "Simulating…" : "Send record"}
+            </button>
+          )}
+        </div>
+      )}
+      {!check.ok && <p className="ds-footline hsk-error">{check.problems.join(" ")}</p>}
+      {sim.kind === "failed" && <p className="ds-footline hsk-error">The record did not pass its simulation: {sim.reason}</p>}
+      {send.message && (
+        <p className="ds-footline hsk-error" role="alert">
+          {send.message}
+        </p>
+      )}
+      {send.hash && (
+        <p className="ds-footline" role="status">
+          {send.kind === "done" ? "Recorded on HashKey Chain · " : "Sent · "}
+          <a className="ds-mono" href={`${HSK_EXPLORER}/tx/${send.hash}`} target="_blank" rel="noreferrer">
+            {short(send.hash, 10, 6)}
+          </a>
+        </p>
+      )}
+    </>
+  );
+}
+
 export function SettleView({ card, ctx }: { card: SettleCard; ctx: CardContext }) {
   const check = checkSettle(card, ctx.verdict);
   return (
@@ -430,6 +531,7 @@ export function SettleView({ card, ctx }: { card: SettleCard; ctx: CardContext }
           ["Record tx", card.record.tx ? `${card.record.tx.to} · ${card.record.tx.data.slice(0, 10)}…` : "none yet"],
         ]}
       />
+      {card.record.status === "ready" && card.record.tx && check.ok && <RecordSender card={card} ctx={ctx} />}
     </CardShell>
   );
 }

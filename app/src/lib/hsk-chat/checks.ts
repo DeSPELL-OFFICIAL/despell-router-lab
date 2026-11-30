@@ -232,3 +232,79 @@ export function checkSwap(card: SwapCardValues, commitment: CommitmentCard | und
   if (card.simulation.status !== "passed" || !card.receives) p.push("The swap did not pass its simulation.");
   return done(p);
 }
+
+const TCA_COMPONENTS = [
+  { name: "chainId", type: "uint256" },
+  { name: "blockNumber", type: "uint256" },
+  { name: "routeHash", type: "bytes32" },
+  { name: "bestRouteHash", type: "bytes32" },
+  { name: "routeOut", type: "uint256" },
+  { name: "bestOut", type: "uint256" },
+  { name: "diffBps", type: "int32" },
+] as const;
+
+/** BestExecutionEscrow.record (hsk/src/escrow.ts): writes the verdict and its TCA record on HashKey Chain, moves nothing. */
+export const RECORD_ABI = [
+  {
+    type: "function",
+    name: "record",
+    stateMutability: "nonpayable",
+    inputs: [
+      {
+        name: "verdict",
+        type: "tuple",
+        components: [
+          { name: "orderId", type: "bytes32" },
+          { name: "buyer", type: "address" },
+          { name: "promiseHash", type: "bytes32" },
+          { name: "settlementChainId", type: "uint256" },
+          { name: "escrow", type: "address" },
+          { name: "kind", type: "uint8" },
+          { name: "sellerShareBps", type: "uint16" },
+          { name: "tca", type: "tuple", components: TCA_COMPONENTS },
+        ],
+      },
+      { name: "buyerSignature", type: "bytes" },
+      { name: "settlementNetwork", type: "string" },
+      { name: "settlementTx", type: "bytes32" },
+    ],
+    outputs: [],
+  },
+] as const;
+
+export const HASHKEY_CHAIN_ID = 177;
+
+/**
+ * The record transaction the settlement card offers to send: on HashKey Chain, to the record escrow, no value, from the
+ * verdict's buyer, and carrying exactly the verdict the person signed and the settlement the card shows.
+ */
+export function checkRecord(card: SettleCard, verdict: VerdictCard | undefined, account: string | undefined): Check {
+  const p: string[] = [];
+  const r = card.record;
+  if (!verdict) return done(["No verdict for this record."]);
+  if (r.status !== "ready" || !r.tx) return done(["The record is not ready to send."]);
+  if (r.chain.id !== HASHKEY_CHAIN_ID) p.push("The record is not on HashKey Chain.");
+  if (!r.escrow || !sameAddress(r.tx.to, r.escrow)) p.push("The record does not go to the record contract.");
+  if (r.tx.value !== "0") p.push("The record sends value.");
+  if (!account || !sameAddress(account, verdict.signer)) p.push("The record must be sent from the wallet that signed the verdict.");
+  try {
+    const d = decodeFunctionData({ abi: RECORD_ABI, data: r.tx.data });
+    const [v, , network, settlementTx] = d.args;
+    const m = verdict.typedData.message;
+    const t = m.tca as Record<string, unknown>;
+    const same =
+      String(v.orderId).toLowerCase() === String(m.orderId).toLowerCase() &&
+      sameAddress(v.buyer, m.buyer) &&
+      String(v.promiseHash).toLowerCase() === String(m.promiseHash).toLowerCase() &&
+      String(v.settlementChainId) === String(m.settlementChainId) &&
+      sameAddress(v.escrow, m.escrow) &&
+      Number(v.kind) === Number(m.kind) &&
+      Number(v.sellerShareBps) === Number(m.sellerShareBps) &&
+      TCA_FIELDS.every((f) => String(v.tca[f]).toLowerCase() === String(t[f]).toLowerCase());
+    if (!same) p.push("The record carries another verdict than the one you signed.");
+    if (network !== r.settlementNetwork || String(settlementTx).toLowerCase() !== String(r.settlementTx).toLowerCase()) p.push("The record names another settlement.");
+  } catch {
+    p.push("The record transaction cannot be read.");
+  }
+  return done(p);
+}
