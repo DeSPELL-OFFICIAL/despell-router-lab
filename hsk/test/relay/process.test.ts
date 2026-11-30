@@ -145,6 +145,9 @@ test("review note 7: set-env leaves no file holding the value when it fails, and
   assert.match(readFileSync(envFile, "utf8"), /^HSK_MERCHANT_NAME=a\/b&c\\d$/mu);
   assert.equal(statSync(envFile).mode & 0o777, 0o600);
   assert.equal((good.stdout + good.stderr).includes("a/b&c"), false, "the value is never printed");
+  // Setting a value is not switching it on: the restart is named for when that is decided, not as the next step.
+  assert.match(good.stdout, /^HSK_MERCHANT_NAME: set \(7 characters\)\. The running relay keeps the old value; only when it is decided to switch this on: sudo systemctl restart despell-hsk-agent$/mu);
+  assert.doesNotMatch(good.stdout, /Apply:/u);
   assert.deepEqual(leftovers(), []);
 
   // awk writes the value and then fails (a full disk): the temporary file goes, the env file is untouched.

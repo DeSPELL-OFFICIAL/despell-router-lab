@@ -139,7 +139,8 @@ type Loaded = {
   readonly v: VerdictState | null;
 };
 
-const MESSAGES: Record<string, string> = {
+/** What a refusal says when it is given no words of its own. */
+export const MESSAGES: Readonly<Record<string, string>> = {
   invalid_arguments: "The tool arguments are not in the expected form.",
   unknown_tool: "There is no such tool.",
   promise_block_stale: "The promise is about a block that is too old or not there yet. Ask the sellers for new offers.",
@@ -147,7 +148,8 @@ const MESSAGES: Record<string, string> = {
   amount_out_of_range: "The amount must be between 1 and 100 USDC.",
   no_vendor_quotes: "No swap vendor answered with a route. Try again in a minute.",
   block_unavailable: "The node no longer has the promised block. Ask the seller for a new commitment.",
-  not_enough_candidates: "The promise was kept, but fewer than three routes (one of them the buyer's own) gave something at that block, so there is no comparison and no verdict. Without a verdict, anyone can return the fee to the buyer after the escrow's deadline.",
+  // Before paying: the sale could not be checked after paying, so it is not offered. After paying: UNCOMPARED.
+  not_enough_candidates: "The buyer could not measure enough routes of its own at that block to check a sale, so there is no offer and nothing to pay. Try again in a minute.",
   simulation_unavailable: "The Base node could not simulate the routes right now.",
   insufficient_balance: "The simulation address no longer holds enough USDC at that block.",
   state_missing: "This step needs the state of an earlier step of this commitment (args.state); it is not there.",
@@ -170,8 +172,8 @@ const MESSAGES: Record<string, string> = {
   no_more_sellers: "Every seller's sale in this conversation ended in a refund. Start again to ask them anew.",
 };
 
-/** Before paying: the sale could not be checked after paying, so it is not offered. */
-const UNCHECKABLE = "The buyer could not measure enough routes of its own at that block to check a sale, so there is no offer and nothing to pay. Try again in a minute.";
+/** not_enough_candidates after paying. */
+const UNCOMPARED = "The promise was kept, but fewer than three routes (one of them the buyer's own) gave something at that block, so there is no comparison and no verdict. Without a verdict, anyone can return the fee to the buyer after the escrow's deadline.";
 
 function refuse(error: string, extra: Record<string, unknown> = {}): ToolAnswer {
   return { ok: false, error, message: MESSAGES[error] ?? "The request was refused.", ...extra };
@@ -556,7 +558,7 @@ export function createHskTools(config: HskToolsConfig) {
     if (!result.ok) {
       // Too little to compare: what was measured, and the promise, so the page counts the same (the fee was paid).
       const u = result.uncompared;
-      return refuse(result.error satisfies BuyerFailure, u ? { uncompared: { ...revealed(loaded), blockNumber: u.blockNumber, rows: u.rows.map(rowView), promise: promiseView(u.promise) } } : {});
+      return refuse(result.error satisfies BuyerFailure, u ? { message: UNCOMPARED, uncompared: { ...revealed(loaded), blockNumber: u.blockNumber, rows: u.rows.map(rowView), promise: promiseView(u.promise) } } : {});
     }
     const token = signCheck(loaded, result.check);
     const read = signer!.read<CheckState>("k", token);
@@ -638,8 +640,8 @@ export function createHskTools(config: HskToolsConfig) {
     if (!asked.ok) return refuse(asked.error satisfies SellerFailure);
     const { round } = asked;
     const own = await sealBuyerQuotes(await quoting, sellAmount, round.blockNumber, market);
-    if (!own.ok) return refuse(own.error, own.error === "not_enough_candidates" ? { message: UNCHECKABLE } : {});
-    if (round.offers.some((o) => o.candidates.length + own.quotes.routes.length < MIN_MEASURED_ROUTES)) return refuse("not_enough_candidates", { message: UNCHECKABLE });
+    if (!own.ok) return refuse(own.error);
+    if (round.offers.some((o) => o.candidates.length + own.quotes.routes.length < MIN_MEASURED_ROUTES)) return refuse("not_enough_candidates");
     const choice = pickSeller(round.offers.map((o) => o.sellerId), round.blockHash);
     if (!choice) return refuse("no_more_sellers");
     const pick = round.offers.find((o) => o.sellerId === choice.sellerId)!;
