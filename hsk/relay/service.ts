@@ -24,7 +24,8 @@
   - An expired quote (or HSP's 30043) needs a new prepare and a new signature;
     an old signature is never sent.
   - An uncertain submit is not repeated: the same payment is queried instead,
-    and no new order is opened.
+    and no new order is opened. It is prepared again only once its signed
+    authorization can never land (authorizationDead).
   - Prepare, finalize, submit and query run one at a time per flow. Submit
     writes `submitting` to disk before calling HSP and takes no prepare after
     that. After waiting on HSP, the latest record on disk is read again and
@@ -248,6 +249,20 @@ function refusedBeforeExecution(error: unknown): boolean {
 /** Stages from the start of a submit on: no new prepare, finalize or submit; only queries. */
 const SUBMIT_STAGES: ReadonlySet<FlowStage> = new Set<FlowStage>(["submitting", "submitted", "submit-uncertain"]);
 
+/** Waited past the signed `validBefore`: clock differences, and a block just mined. */
+export const AUTHORIZATION_EXPIRY_MARGIN_SEC = 60n;
+
+/** The signed EIP-3009 authorization of a flow (who, nonce, when it stops being usable), or null if it cannot be read. */
+function signedAuthorization(flow: FlowRecord): { from: Address; nonce: Hex; deadline: bigint } | null {
+  const data = readTypedData(flow.prepared?.eip712);
+  const validBefore = data ? bigintOf(data.message.validBefore) : null;
+  const from = data?.message.from;
+  const nonce = data?.message.nonce;
+  if (validBefore === null || typeof from !== "string" || !isAddress(from, { strict: false })) return null;
+  if (typeof nonce !== "string" || !isHex(nonce, { strict: true }) || size(nonce) !== 32) return null;
+  return { from: getAddress(from), nonce, deadline: validBefore + AUTHORIZATION_EXPIRY_MARGIN_SEC };
+}
+
 /**
   Is a submitted payment still worth asking HSP about? Until a stop state, yes. At payment-safe or payment-finalized,
   until the register can be pinned: HSP may report the stop state before it fills `tx_signature` and
@@ -459,9 +474,35 @@ export function createRelayService(deps: RelayServiceDeps) {
     return queryAndStore(flow);
   }
 
+  /** Is the signed authorization past its deadline on the relay's own clock? Asked before anything is read. */
+  function authorizationLapsed(flow: FlowRecord): boolean {
+    const signed = signedAuthorization(flow);
+    return signed !== null && BigInt(Math.floor(clock() / 1000)) > signed.deadline;
+  }
+
+  /**
+    Can the signed authorization never land any more? That is what makes a new prepare safe (the payer cannot be
+    charged twice): the relay's clock and the settlement chain's latest block are both past `validBefore` plus a
+    minute, and at that block the token says the authorization was neither used nor cancelled. The chain, the escrow's
+    token and its registrar must still be this flow's. Anything that cannot be read counts as no.
+  */
+  async function authorizationDead(flow: FlowRecord): Promise<boolean> {
+    const signed = signedAuthorization(flow);
+    if (!signed || !deps.chain || !authorizationLapsed(flow)) return false;
+    const token = flow.tokenAddress as Address;
+    try {
+      if (await registrarReadiness(deps.chain, { chainId: flow.chainId, token, registrar: deps.registrarAddress })) return false;
+      const state = await deps.chain.authorization(token, signed.from, signed.nonce);
+      return state.used === false && state.blockTimestamp > signed.deadline;
+    } catch {
+      return false;
+    }
+  }
+
   /**
     Calls `query_payment` and writes the result over the latest record (only inside the flow lock). An uncertain
-    submit becomes `submitted` once the query shows anything but payment-required.
+    submit becomes `submitted` once the query shows anything but payment-required. If HSP still says payment-required
+    and the signed authorization can never land any more, it becomes `quote-expired`: a new prepare and signature.
   */
   async function queryAndStore(flow: FlowRecord): Promise<ServiceResult> {
     const flowId = flow.flowId;
@@ -477,12 +518,16 @@ export function createRelayService(deps: RelayServiceDeps) {
     const queried = readQueriedPayment(raw);
     if (queried.flowId && queried.flowId !== flow.flowId) return fail(502, "query_flow_mismatch", "query_payment answered for another flow", { flow: summary(flow) });
     const now = clock();
+    const isUncertain = (record: FlowRecord) => record.stage === "submit-uncertain" || record.stage === "submitting";
+    const dead = isUncertain(flow) && queried.status === "payment-required" ? await authorizationDead(flow) : false;
     const next = update(flowId, (latest) => {
-      const uncertain = latest.stage === "submit-uncertain" || latest.stage === "submitting";
-      const stage: FlowStage = uncertain && queried.status && queried.status !== "payment-required" ? "submitted" : latest.stage;
+      const uncertain = isUncertain(latest);
+      const lost = uncertain && dead;
+      const stage: FlowStage = lost ? "quote-expired" : uncertain && queried.status && queried.status !== "payment-required" ? "submitted" : latest.stage;
       return {
         ...latest,
         stage,
+        ...(lost ? { finalized: null, submittedAt: null } : {}),
         payment: {
           status: queried.status,
           phase: queried.phase,
@@ -496,6 +541,7 @@ export function createRelayService(deps: RelayServiceDeps) {
         },
       };
     });
+    if (next.stage === "quote-expired") log({ event: "submit_never_landed", flow_id: flowId });
     if (flow.payment?.status !== queried.status) log({ event: "payment_status", flow_id: flowId, status: queried.status, attribution_verified: queried.attributionVerified });
     return ok(200, { flow: summary(next) });
   }
@@ -635,12 +681,17 @@ export function createRelayService(deps: RelayServiceDeps) {
     async preparePayment(flowId: string, body: unknown): Promise<ServiceResult> {
       const payerRaw = asRecord(body)?.payer;
       return withFlowLock(flowId, async () => {
-        const flow = deps.store.get(flowId);
+        let flow = deps.store.get(flowId);
         if (!flow) return fail(404, "flow_not_found", "no such flow on this relay");
         const canPrepare = (record: FlowRecord) =>
           record.stage === "created" || record.stage === "prepared" || record.stage === "quote-expired" || (record.stage === "finalized" && quoteExpired(record));
         if (SUBMIT_STAGES.has(flow.stage)) {
-          return fail(409, "already_submitted", "this payment is being submitted or was submitted; it cannot be prepared again", { flow: summary(flow) });
+          // Only an uncertain submit whose authorization has lapsed is looked at again; queryAndStore decides.
+          if (flow.stage !== "submitted" && authorizationLapsed(flow)) await queryAndStore(flow);
+          flow = deps.store.get(flowId) ?? flow;
+          if (SUBMIT_STAGES.has(flow.stage)) {
+            return fail(409, "already_submitted", "this payment is being submitted or was submitted; it cannot be prepared again", { flow: summary(flow) });
+          }
         }
         if (!canPrepare(flow)) return fail(409, "wrong_stage", `cannot prepare a payment in stage ${flow.stage}`, { flow: summary(flow) });
         if (flow.protocol !== "eip3009") return fail(409, "protocol_not_supported", "the relay signs eip3009 only");

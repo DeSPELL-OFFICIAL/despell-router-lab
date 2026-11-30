@@ -5,7 +5,8 @@
   server over HTTPS through a tunnel, with `Authorization: Bearer <shared
   secret>`. The server binds to 127.0.0.1 only.
 
-    node hsk/relay/server.ts           the server (exit 2 on missing or bad settings)
+    node hsk/relay/server.ts           the server (exit 2 on missing or bad settings or an unreadable ledger,
+                                       3 when another relay is using the ledger folder)
     node hsk/relay/server.ts --probe   joins HSP once, prints the eight tools, their input
                                        schemas and get_chain_config, and ends (no secrets needed)
 
@@ -17,6 +18,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { createMinuteLimiter } from "./auth.ts";
 import { READ_RATE_FACTOR, RELAY_ENV, readRelayConfig } from "./config.ts";
 import { openFlowStore, type FlowStore } from "./flow-store.ts";
+import { acquireLedgerLock, type LedgerLock } from "./ledger-lock.ts";
 import { missingHspTools, readChainConfig } from "./hsp-tools.ts";
 import { createRelayHandler } from "./http.ts";
 import { HSP_QA_MCP_URL, HspTransportError, createHspMcpClient } from "./mcp-client.ts";
@@ -63,6 +65,20 @@ async function main(): Promise<void> {
   const config = read.config;
   const router = privateKeyToAccount(config.routerKey);
   const registrar = privateKeyToAccount(config.registrarKey);
+  // Before the ledger is read: whoever holds the folder is the only one to read and write it.
+  let lock: LedgerLock | null;
+  try {
+    lock = acquireLedgerLock(config.dataDir);
+  } catch (error) {
+    console.error(`ledger: cannot lock the folder: ${safeErrorText(error, 300)}`);
+    process.exit(2);
+  }
+  if (!lock) {
+    console.error("ledger: another relay is using the ledger folder; one relay per folder.");
+    process.exit(3);
+  }
+  const held = lock;
+  process.on("exit", () => held.release());
   let store: FlowStore;
   try {
     store = openFlowStore(config.dataDir);
@@ -117,18 +133,7 @@ async function main(): Promise<void> {
     rate_per_minute: config.ratePerMinute,
   });
 
-  // Joins HSP once at start. If blocked (before HSP allows this IP), it only logs; nothing is retried in a loop.
-  const tools = await service.listTools();
-  if (!tools.body.ok) log({ event: "hsp_unavailable_at_start", error: tools.body.error, message: tools.body.message });
-  if (chain) {
-    try {
-      const problem = await registrarReadiness(chain, { chainId: await chain.chainId(), token: await chain.escrowToken(), registrar: registrar.address });
-      log({ event: "escrow_check", ok: problem === null, problem });
-    } catch (error) {
-      log({ event: "escrow_check", ok: false, problem: safeErrorText(error, 300) });
-    }
-  }
-
+  // Before the checks below, which may wait on HSP: a stop at any moment from here on is a clean one.
   const timer = setInterval(() => {
     service.pollDue().catch((error: unknown) => log({ event: "poll_error", message: safeErrorText(error, 300) }));
   }, POLL_EVERY_MS);
@@ -146,6 +151,18 @@ async function main(): Promise<void> {
   };
   process.on("SIGTERM", () => stop("SIGTERM"));
   process.on("SIGINT", () => stop("SIGINT"));
+
+  // Joins HSP once at start. If blocked (before HSP allows this IP), it only logs; nothing is retried in a loop.
+  const tools = await service.listTools();
+  if (!tools.body.ok) log({ event: "hsp_unavailable_at_start", error: tools.body.error, message: tools.body.message });
+  if (chain) {
+    try {
+      const problem = await registrarReadiness(chain, { chainId: await chain.chainId(), token: await chain.escrowToken(), registrar: registrar.address });
+      log({ event: "escrow_check", ok: problem === null, problem });
+    } catch (error) {
+      log({ event: "escrow_check", ok: false, problem: safeErrorText(error, 300) });
+    }
+  }
 }
 
 if (process.argv.includes("--probe")) await probe();

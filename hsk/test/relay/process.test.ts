@@ -131,7 +131,7 @@ test("review note 7: set-env leaves no file holding the value when it fails, and
   assert.equal(readFileSync(envFile, "utf8"), before);
 
   // The README section and step its message names exist.
-  const named = /README\.md, "([^"]+)", step (\d+)/u.exec(readFileSync(SET_ENV, "utf8"));
+  const named = /README\.md, \\?"([^"\\]+)\\?", step (\d+)/u.exec(readFileSync(SET_ENV, "utf8"));
   assert.ok(named, "the message names a README section and step");
   const readme = readFileSync(fileURLToPath(new URL("../../relay/README.md", import.meta.url)), "utf8");
   const section = readme.slice(readme.indexOf(`## ${named[1]}`));

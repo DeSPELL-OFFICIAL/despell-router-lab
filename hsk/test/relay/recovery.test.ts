@@ -136,3 +136,18 @@ test("stays closed before the relay's own clock is past it, and once HSP has tak
     await h.close();
   }
 });
+
+test("stays closed when HSP says the payment is under way, although the chain shows no use of the authorization", async () => {
+  const h = await startHarness();
+  try {
+    const underWay = await toFinalized(h);
+    h.fake.fault("submit_payment", { kind: "http-after", status: 500 });
+    await call(h.url, "POST", `/v1/orders/${underWay.flowId}/submit`, { confirmed: underWay.confirmed });
+    h.chain.usedAuthorizations.clear();
+    h.advance(PAST_VALID_BEFORE_MS);
+    assert.equal((await call(h.url, "POST", `/v1/orders/${underWay.flowId}/prepare`, { payer: underWay.payer.address })).body.error, "already_submitted");
+    assert.equal(h.store.get(underWay.flowId)?.stage, "submitted");
+  } finally {
+    await h.close();
+  }
+});
