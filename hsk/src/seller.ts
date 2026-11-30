@@ -20,7 +20,7 @@ import { randomBytes } from "node:crypto";
 import type { Address } from "viem";
 import { BASE_CHAIN_ID, BASE_USDC, BASE_WETH, HONEST_TOLERANCE_BPS, ROUTE_FEE_RAW, SIM_TAKER } from "./constants.ts";
 import { compareRoutes, type Comparison } from "./compare.ts";
-import type { Commitment, RankingRow, Scene } from "./commitment.ts";
+import type { Commitment, CommittedRoute, RankingRow, Scene } from "./commitment.ts";
 import { promiseHash, promiseToJson, type RouterPromise } from "./promise.ts";
 import type { RpcOptions } from "./rpc.ts";
 import { measureRoute, promiseBlock, readBalance, type Measurement, type RouteLeg } from "./simulate.ts";
@@ -174,6 +174,21 @@ export async function sellerCommit(
       comparison,
       usable.map((x) => x.m),
     ),
+    candidates: [...measured]
+      .sort((a, b) => (a.out === b.out ? 0 : a.out > b.out ? -1 : 1))
+      .map(
+        (m): CommittedRoute => ({
+          label: m.route.label,
+          vendor: m.route.vendor,
+          name: m.route.name,
+          to: m.route.to,
+          data: m.route.data,
+          value: m.route.value.toString(),
+          ...(m.route.spender ? { spender: m.route.spender } : {}),
+          routeHash: routeHash({ to: m.route.to, data: m.route.data, value: m.route.value }),
+          out: m.out.toString(),
+        }),
+      ),
     feeRaw: ROUTE_FEE_RAW.toString(),
     simTaker: SIM_TAKER,
   };

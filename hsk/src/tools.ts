@@ -13,14 +13,15 @@
 */
 
 import { encodeFunctionData, getAddress, isAddress, isAddressEqual, isHex, recoverTypedDataAddress, size, type Address, type Hex } from "viem";
-import { buyerCheck, type BuyerCheck, type BuyerFailure } from "./buyer.ts";
+import { buyerCheck, soldJudgement, type BuyerCheck, type BuyerFailure } from "./buyer.ts";
 import { isCommitmentId, isScene, readCommitment, type Commitment, type Scene } from "./commitment.ts";
-import { stateBagOf, type StateBag, type StateSigner, type StateSlot } from "./state.ts";
+import { MAX_COMMITMENT_TOKEN_CHARS, stateBagOf, type StateBag, type StateSigner, type StateSlot } from "./state.ts";
 import {
   BASE_CHAIN_ID,
   BASE_USDC,
   BASE_WETH,
   chainName,
+  FRESH_QUOTE_BAND_BPS,
   HSK_CHAIN_ID,
   MAX_SELL_RAW,
   MIN_SELL_RAW,
@@ -113,6 +114,7 @@ const MESSAGES: Record<string, string> = {
   state_invalid: "The state does not check out (not signed by this server, altered, or from another commitment or payment).",
   state_expired: "The state has expired. Ask the seller for a new commitment.",
   state_secret_missing: "This server has no state secret set (HSK_STATE_SECRET), so it cannot keep the flow. Nothing was done.",
+  commitment_too_large: "The sold route's calldata is too large to carry. Ask the seller for a new commitment.",
   commitment_expired: "The promise has expired. Ask the seller for a new commitment.",
   payment_missing: "Pay the route fee first (hsp_pay): the verdict names the escrow order of that payment.",
   payment_not_confirmed: "The HSP payment is not confirmed and registered with the escrow yet.",
@@ -332,10 +334,21 @@ export function createHskTools(config: HskToolsConfig) {
     return !!value && typeof value === "object" && "ok" in value;
   }
 
-  /** Signs the slots a tool changed, for the answer's `state`. */
-  function signCommitment(commitment: Commitment): string {
-    const ttl = Number(commitment.promise.expiresAt) + LONG_TTL_SEC - nowSec();
-    return signer!.sign("c", { cid: commitment.id, commitment } satisfies CommitmentState, Math.max(60, ttl));
+  /**
+    Signs the commitment, at most MAX_COMMITMENT_TOKEN_CHARS. Too large (long vendor calldata), it leaves out the
+    seller's routes that gave the least, one at a time, never the sold route or the seller's best: those decide
+    the comparison against the seller's own routes. Null if even that does not fit.
+  */
+  function signCommitment(commitment: Commitment): string | null {
+    const ttl = Math.max(60, Number(commitment.promise.expiresAt) + LONG_TTL_SEC - nowSec());
+    let candidates = [...commitment.candidates];
+    for (;;) {
+      const token = signer!.sign("c", { cid: commitment.id, commitment: { ...commitment, candidates } } satisfies CommitmentState, ttl);
+      if (token.length <= MAX_COMMITMENT_TOKEN_CHARS) return token;
+      const drop = candidates.findLastIndex((c, i) => i > 0 && c.routeHash !== commitment.sold.routeHash);
+      if (drop < 0) return null;
+      candidates = candidates.filter((_, i) => i !== drop);
+    }
   }
   function signCheck(loaded: Loaded, check: BuyerCheck): string {
     return signer!.sign("k", { cid: loaded.commitment.id, promiseHash: loaded.commitment.promiseHash, check } satisfies CheckState, Math.max(60, loaded.cExpiresAt - nowSec()));
@@ -458,6 +471,8 @@ export function createHskTools(config: HskToolsConfig) {
       return refuse(sold.error satisfies SellerFailure, sold.vendorFailures ? { vendorFailures: sold.vendorFailures.map((f) => ({ vendor: f.vendor, reason: untrusted(f.reason) })) } : {});
     }
     const { commitment, promise } = sold;
+    const c = signCommitment(commitment);
+    if (!c) return refuse("commitment_too_large");
     const { mode, badges } = await modeAndBadges();
     return {
       ok: true,
@@ -490,7 +505,7 @@ export function createHskTools(config: HskToolsConfig) {
         mode,
         badges,
       },
-      state: { c: signCommitment(commitment) },
+      state: { c },
     };
   }
 
@@ -562,16 +577,20 @@ export function createHskTools(config: HskToolsConfig) {
 
   function reasonFor(draft: Pick<VerdictDraft, "kind" | "sellerShareBps">, check: BuyerCheck): string {
     const block = check.blockNumber;
+    const judged = Math.abs(check.sold.judgedDiffBps ?? 0);
+    // When a fresh buyer quote decided the shortfall, say how it was counted.
+    const fresh = check.sold.freshAllowance
+      ? ` (a quote fetched after block ${block} gave ${Math.abs(check.sold.diffBps ?? 0)} bps more; ${FRESH_QUOTE_BAND_BPS} bps of that are allowed for freshness)`
+      : "";
     if (draft.kind === "buy") {
-      return check.sold.noiseBand
-        ? `The sold route was ${Math.abs(check.sold.diffBps ?? 0)} bps short of the best at block ${block}, within the 2 bps noise band: counted as best.`
-        : `The sold route gave the best output at block ${block}.`;
+      if (check.sold.noiseBand) return `The sold route was ${judged} bps short of the best at block ${block}${fresh}, within the 2 bps noise band: counted as best.`;
+      return `The sold route gave the best output at block ${block}${fresh}.`;
     }
     if (draft.kind === "partial") {
-      return `The sold route was ${Math.abs(check.sold.diffBps ?? 0)} bps short of the best at block ${block}, within the promised ${check.toleranceBps} bps: the seller keeps ${draft.sellerShareBps / 100}% of the fee (10000 + diffBps x ${PARTIAL_SHARE_K}).`;
+      return `The sold route was ${judged} bps short of the best at block ${block}${fresh}, within the promised ${check.toleranceBps} bps: the seller keeps ${draft.sellerShareBps / 100}% of the fee (10000 + diffBps x ${PARTIAL_SHARE_K}).`;
     }
     if (check.sold.verdict === "reverted") return `The sold route reverted at block ${block}: full refund.`;
-    return `The sold route was ${Math.abs(check.sold.diffBps ?? 0)} bps short of the best at block ${block}, beyond the promised ${check.toleranceBps} bps: full refund.`;
+    return `The sold route was ${judged} bps short of the best at block ${block}${fresh}, beyond the promised ${check.toleranceBps} bps: full refund.`;
   }
 
   /**
@@ -608,7 +627,7 @@ export function createHskTools(config: HskToolsConfig) {
     } else {
       if (!check.tca) return refuse("no_best_route");
       const paid = flow.amountRaw ? BigInt(flow.amountRaw) : BigInt(loaded.commitment.feeRaw);
-      const draft = verdictDraft({ verdict: check.sold.verdict, diffBps: check.sold.diffBps }, paid);
+      const draft = verdictDraft(soldJudgement(check), paid);
       const message: VerdictMessageJson = {
         orderId: flow.orderId,
         buyer: flow.payer,
@@ -730,7 +749,7 @@ export function createHskTools(config: HskToolsConfig) {
       kDigest = ran.digest;
       state.k = ran.token;
     }
-    const kind = loaded.v && loaded.v.kDigest === kDigest ? loaded.v.draft.kind : verdictDraft({ verdict: check.sold.verdict, diffBps: check.sold.diffBps }, BigInt(loaded.commitment.feeRaw)).kind;
+    const kind = loaded.v && loaded.v.kDigest === kDigest ? loaded.v.draft.kind : verdictDraft(soldJudgement(check), BigInt(loaded.commitment.feeRaw)).kind;
     const built = await buildSwapCard({ check, verdict: kind, account: getAddress(a.account), sellAmount: loaded.promise.sellAmount }, market);
     if (!built.ok) return refuse(built.error);
     const { mode, badges } = await modeAndBadges();

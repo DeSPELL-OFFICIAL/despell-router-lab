@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { createStateSigner, stateBagOf } from "../src/state.ts";
 
 const A = "secret-a-0123456789abcdef0123456789";
@@ -16,7 +17,8 @@ test("a token reads back only in its own slot, unaltered, before it expires", ()
   assert.match(read.digest, /^[0-9a-f]{64}$/u);
   assert.deepEqual(signer.read("c", token), { ok: false, error: "state_invalid" }, "another slot");
   const [v, slot, payload, mac] = token.split(".");
-  const raised = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(payload!, "base64url").toString()), amount: "100000000" })).toString("base64url");
+  const body = JSON.parse(inflateRawSync(Buffer.from(payload!, "base64url")).toString());
+  const raised = deflateRawSync(Buffer.from(JSON.stringify({ ...body, amount: "100000000" }))).toString("base64url");
   assert.deepEqual(signer.read("p", [v, slot, raised, mac].join(".")), { ok: false, error: "state_invalid" }, "altered payload");
   assert.deepEqual(signer.read("p", [v, "c", payload, mac].join(".")), { ok: false, error: "state_invalid" }, "slot renamed");
   now = 1_061;

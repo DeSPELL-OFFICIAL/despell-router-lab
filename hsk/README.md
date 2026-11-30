@@ -200,12 +200,13 @@ router address), `hsp_unavailable`, `hsp_not_configured`, `quote_expired` (run `
     "basis": "WETH received at block N, eth_simulateV1, approve + swap per route",
     "toleranceBps": 10,
     "rows": [
-      { "label": "sold", "sold": true, "vendor": "KyberSwap", "name": "KyberSwap",
+      { "label": "sold", "sold": true, "source": "sold" | "seller" | "buyer", "vendor": "KyberSwap", "name": "KyberSwap",
         "out": { … } | null, "diffBps": 0 | null, "verdict": "best" | "within_tolerance" | "worse" | "reverted",
         "routeHash": "0x…", "gasUsed": 151234 | null, "revert": { "untrusted_text": "…" } }
     ],
     "best": { "label": "buyer_lifi", "routeHash": "0x…", "out": { … } },
-    "sold": { "verdict": "best", "rawVerdict": "within_tolerance", "diffBps": -1, "noiseBand": true },
+    "sold": { "verdict": "best", "rawVerdict": "within_tolerance", "diffBps": -6, "sellerDiffBps": 0,
+              "judgedDiffBps": 0, "freshAllowance": true, "noiseBand": false },
     "tca": { "message": { chainId, blockNumber, routeHash, bestRouteHash, routeOut, bestOut, diffBps }, "structHash": "0x…" },
     "vendorFailures": [ { "vendor": "OpenOcean", "reason": { "untrusted_text": "http_429" } } ],
     "checkedAt": 1764500000,
@@ -215,10 +216,24 @@ router address), `hsp_unavailable`, `hsp_not_configured`, `quote_expired` (run `
 }
 ```
 
-Rows: the sold route plus the buyer's own quotes (LI.FI, KyberSwap, OpenOcean, fetched fresh by the buyer, never
-taken from the seller). At least three rows must be measured or the tool refuses (`not_enough_candidates`).
-`diffBps = -ceil((bestOut - out) * 10000 / bestOut)`, so any shortfall is at least -1. The buyer treats a shortfall of
-1 or 2 bps as best (`noiseBand: true`): the seller and the buyer fetch quotes seconds apart.
+Rows, all measured at block N from the same address:
+- `sold`: the route sold.
+- `seller`: every other route the seller measured, with the same calldata (carried in `c`). The same calldata at the
+  same block gives exactly what it gave the seller, so this part of the comparison is deterministic.
+- `buyer`: the buyer's own quotes from LI.FI, KyberSwap and OpenOcean, fetched now and never taken from the seller.
+
+At least three rows must be measured or the tool refuses (`not_enough_candidates`).
+`diffBps = -ceil((bestOut - out) * 10000 / bestOut)`, so any shortfall is at least -1.
+
+The buyer's quotes are built on pool state after block N, so at block N they can beat every route the seller could
+have used then (in production an honest sale came out 3 to 6 bps short of a quote fetched seconds later). The verdict
+therefore uses `judgedDiffBps = min(sellerDiffBps, diffBps + 10)`:
+- `sellerDiffBps`: the sold route against the best of the seller's own routes, counted in full;
+- `diffBps`: against the best of all rows, with a 10 bps freshness allowance (`FRESH_QUOTE_BAND_BPS`). A seller that
+  hid a better route still pays for whatever it hid beyond 10 bps.
+
+A judged shortfall of 1 or 2 bps counts as best (`noiseBand: true`). The TCA record and `diffBps` keep what was
+measured; `freshAllowance: true` says the allowance changed the outcome.
 
 Errors: the state errors, `commitment_expired` (block passed: ask for a new commitment), `no_vendor_quotes`,
 `not_enough_candidates`, `block_unavailable`, `simulation_unavailable`, `insufficient_balance`.
@@ -337,7 +352,7 @@ tools refuse; on a local machine each process makes up its own.
 
 | Slot | Carries | Lives |
 | --- | --- | --- |
-| `c` | the commitment (promise, sold route calldata, seller ranking) | until the promise expires, plus a day |
+| `c` | the commitment (promise, seller ranking, and the calldata of every route the seller measured) | until the promise expires, plus a day |
 | `k` | one comparison (rows, best, sold verdict, TCA) | as `c` |
 | `p` | one payment: flow and escrow order ids, the price cap in the token's decimals, where it pays, the payer once prepared, the simulated step | a day |
 | `v` | one verdict: the EIP-712 message, its digest, and which `k` and payment it was made from | a day |
@@ -359,7 +374,11 @@ Known gap: `hsp_pay` called with `c` but without the `p` from an earlier `hsp_pa
 (that order is never paid), and every later step uses the payment in the `p` the caller holds. Simulated payments get
 the same flow id again (it is derived from the commitment).
 
-Size: `c` is 4 to 17 KB (the sold route's calldata), `k` about 3 KB, `p` and `v` 1 to 2 KB.
+Size: payloads are deflated (calldata is mostly zero bytes). `c` is at most 40 KB: if the seller's routes' calldata
+would make it larger, the routes that gave the least are left out one at a time, never the sold route or the
+seller's best (`commitment_too_large` if even that does not fit). `k` is up to about 6 KB, `p` and `v` 1 to 2 KB. So
+one commitment's whole state is at most about 50 KB; the chat and card-action routes should take request bodies of
+at least 128 KB.
 
 ### Environment
 

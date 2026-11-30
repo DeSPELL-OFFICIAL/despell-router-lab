@@ -9,8 +9,9 @@
     p  a payment (hsp_pay and the payment card's actions)
     v  a verdict (verdict)
 
-  A token is `hsk1.<slot>.<payload>.<mac>`: the payload is base64url JSON with
-  sorted keys, and the mac is HMAC-SHA256 under HSK_STATE_SECRET over
+  A token is `hsk1.<slot>.<payload>.<mac>`: the payload is base64url of
+  raw-deflated JSON with sorted keys (route calldata is mostly zero bytes and
+  shrinks several times), and the mac is HMAC-SHA256 under HSK_STATE_SECRET over
   "hsk1.<slot>.<payload>". A valid mac means "this server issued exactly this",
   so a token cannot be forged (a made-up commitment sent for the router's
   signature, a payment with a higher cap) or moved to another slot.
@@ -21,6 +22,7 @@
 */
 
 import { createHmac, createHash, timingSafeEqual } from "node:crypto";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 export const STATE_SLOTS = ["c", "k", "p", "v"] as const;
 export type StateSlot = (typeof STATE_SLOTS)[number];
@@ -32,8 +34,12 @@ export type StateError = "state_invalid" | "state_expired";
 export type StateRead<T> = { readonly ok: true; readonly value: T; readonly digest: string } | { readonly ok: false; readonly error: StateError };
 
 const VERSION = "hsk1";
-/** A token larger than this is refused unread (the commitment, the largest, is under 20 KB). */
+/** A token larger than this is refused unread. The commitment, the largest, is kept under MAX_COMMITMENT_TOKEN_CHARS. */
 export const MAX_TOKEN_CHARS = 48 * 1024;
+/** The most a commitment state token may be (tools.ts leaves out its least useful routes to fit). */
+export const MAX_COMMITMENT_TOKEN_CHARS = 40 * 1024;
+/** A payload larger than this once inflated is refused (no inflating attacker-sized data; only signed tokens get here). */
+const MAX_PAYLOAD_BYTES = 512 * 1024;
 export const MIN_SECRET_CHARS = 32;
 
 function canonical(value: unknown): unknown {
@@ -66,7 +72,7 @@ export function createStateSigner(secrets: readonly string[], nowSec: () => numb
   return {
     sign(slot, body, ttlSec) {
       const iat = nowSec();
-      const payload = Buffer.from(JSON.stringify(canonical({ ...body, iat, exp: iat + ttlSec }))).toString("base64url");
+      const payload = deflateRawSync(Buffer.from(JSON.stringify(canonical({ ...body, iat, exp: iat + ttlSec })))).toString("base64url");
       const signed = `${VERSION}.${slot}.${payload}`;
       return `${signed}.${mac(keys[0]!, signed).toString("base64url")}`;
     },
@@ -79,9 +85,10 @@ export function createStateSigner(secrets: readonly string[], nowSec: () => numb
       const given = Buffer.from(tag, "base64url");
       const signed = `${VERSION}.${slot}.${payload}`;
       if (!keys.some((key) => timingSafeEqual(mac(key, signed), given))) return { ok: false, error: "state_invalid" };
+      // Only a payload this server signed is inflated (the mac is checked first).
       let body: unknown;
       try {
-        body = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+        body = JSON.parse(inflateRawSync(Buffer.from(payload, "base64url"), { maxOutputLength: MAX_PAYLOAD_BYTES }).toString("utf8"));
       } catch {
         return { ok: false, error: "state_invalid" };
       }

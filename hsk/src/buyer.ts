@@ -1,7 +1,19 @@
 /*
-  The buyer's check. The buyer does not trust the seller's ranking: it fetches
-  its own quotes from the three vendors and measures them with the sold route at
-  the promised block N.
+  The buyer's check, at the promised block N, of three kinds of route:
+
+    sold    the route sold;
+    seller  every other route the seller measured, the same calldata again: at the
+            same block from the same address it gives exactly what it gave the
+            seller, so the sold route is judged against the seller's own choices;
+    buyer   the buyer's own quotes from the three vendors, fetched now. The buyer
+            does not trust the seller's list; but these quotes are built on pool
+            state after block N, so at block N they can beat every route that
+            existed then. They count against the seller only beyond a freshness
+            allowance (FRESH_QUOTE_BAND_BPS).
+
+  The judged shortfall is min(shortfall against seller routes, shortfall against
+  all routes + allowance); then the 1-2 bps noise band. The TCA record keeps what
+  was measured: the sold route against the best route of all three kinds.
 
   Fails closed:
   - the promise has expired: no comparison (the seller only promised until then);
@@ -11,8 +23,8 @@
   listed with the vendor failures (leaving one out can only help the seller).
 */
 
-import { BASE_USDC, BASE_WETH, SIM_TAKER } from "./constants.ts";
-import { compareRoutes, type RouteVerdict } from "./compare.ts";
+import { BASE_USDC, BASE_WETH, FRESH_QUOTE_BAND_BPS, SIM_TAKER } from "./constants.ts";
+import { compareRoutes, verdictFor, type RouteVerdict } from "./compare.ts";
 import type { Commitment } from "./commitment.ts";
 import { MIN_MEASURED_ROUTES, type MarketDeps } from "./seller.ts";
 import { measureRoute, readBalance, type Measurement, type RouteLeg } from "./simulate.ts";
@@ -23,9 +35,13 @@ import type { Hex } from "viem";
 
 export const SOLD_LABEL = "sold";
 
+export type RouteSource = "sold" | "seller" | "buyer";
+
 export type CheckRow = {
   readonly label: string;
   readonly sold: boolean;
+  /** sold: the route sold; seller: a route the seller measured, run again; buyer: the buyer's own fresh quote. */
+  readonly source: RouteSource;
   readonly vendor: Vendor;
   readonly name: string;
   readonly out: string | null;
@@ -42,7 +58,20 @@ export type BuyerCheck = {
   readonly toleranceBps: number;
   readonly rows: readonly CheckRow[];
   readonly best: { readonly label: string; readonly vendor: Vendor; readonly name: string; readonly routeHash: Hex; readonly out: string } | null;
-  readonly sold: { readonly verdict: RouteVerdict; readonly rawVerdict: RouteVerdict; readonly diffBps: number | null; readonly noiseBand: boolean };
+  readonly sold: {
+    /** The verdict the buyer acts on (from judgedDiffBps, after the noise band). */
+    readonly verdict: RouteVerdict;
+    /** The sold route against the best of all routes, as measured (the TCA's diffBps). */
+    readonly rawVerdict: RouteVerdict;
+    readonly diffBps: number | null;
+    /** Against the best of the seller's own routes only. */
+    readonly sellerDiffBps: number | null;
+    /** min(sellerDiffBps, diffBps + FRESH_QUOTE_BAND_BPS): the shortfall the verdict uses. */
+    readonly judgedDiffBps: number | null;
+    /** The freshness allowance changed the shortfall (a buyer quote beat every seller route). */
+    readonly freshAllowance: boolean;
+    readonly noiseBand: boolean;
+  };
   readonly tca: TcaRecordJson | null;
   readonly tcaHash: Hex | null;
   readonly vendorFailures: readonly VendorFailure[];
@@ -92,7 +121,12 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
     ...(commitment.sold.spender ? { spender: commitment.sold.spender } : {}),
     quotedOut: null,
   };
-  const routes = [soldRoute, ...quoted.candidates];
+  // The seller's other measured routes, exactly as committed (the sold one is already first).
+  const sellerRoutes: RouteCandidate[] = commitment.candidates
+    .filter((c) => c.routeHash !== commitment.sold.routeHash)
+    .map((c) => ({ label: c.label, vendor: c.vendor, name: c.name, to: c.to, data: c.data, value: BigInt(c.value), ...(c.spender ? { spender: c.spender } : {}), quotedOut: null }));
+  const routes = [soldRoute, ...sellerRoutes, ...quoted.candidates];
+  const sourceOf = (index: number): RouteSource => (index === 0 ? "sold" : index <= sellerRoutes.length ? "seller" : "buyer");
   const simLeg: RouteLeg = { from: SIM_TAKER, sellToken: BASE_USDC.address, buyToken: BASE_WETH.address, sellAmount };
   const measurements: Measurement[] = await Promise.all(routes.map((route) => (deps.measure ?? ((l, r, b) => measureRoute(deps.rpc, l, r, b)))(simLeg, route, block)));
   if (measurements.some((m) => m.kind === "unavailable" && m.blockUnavailable)) return { ok: false, error: "block_unavailable" };
@@ -105,7 +139,7 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
       failures.push({ vendor: route.vendor, reason: `simulation: ${m.reason.slice(0, 60)}` });
       return [];
     }
-    return [{ route, m }];
+    return [{ route, m, source: sourceOf(index) }];
   });
   if (kept.length < MIN_MEASURED_ROUTES) return { ok: false, error: "not_enough_candidates" };
 
@@ -116,9 +150,10 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
     0,
   );
   const hashes = kept.map(({ route }) => routeHash({ to: route.to, data: route.data, value: route.value }));
-  const rows: CheckRow[] = kept.map(({ route, m }, index) => ({
+  const rows: CheckRow[] = kept.map(({ route, m, source }, index) => ({
     label: route.label,
     sold: index === 0,
+    source,
     vendor: route.vendor,
     name: route.name,
     out: m.kind === "ok" ? m.out.toString() : null,
@@ -130,7 +165,19 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
   }));
 
   const soldJudgement = comparison.judgements[0]!;
-  const band = applyNoiseBand(soldJudgement);
+  // The sold route against the seller's own routes only: exact, the same calldata at the same block.
+  const sellerOnly = kept.map((k, index) => ({ k, index })).filter(({ k }) => k.source !== "buyer");
+  const sellerComparison = compareRoutes(
+    sellerOnly.map(({ k }) => (k.m.kind === "ok" ? { kind: "ok" as const, out: k.m.out } : { kind: "reverted" as const })),
+    toleranceBps,
+    0,
+  );
+  const sellerDiffBps = sellerComparison.judgements[0]!.diffBps;
+  let judgedDiffBps: number | null = null;
+  if (soldJudgement.diffBps !== null && sellerDiffBps !== null) judgedDiffBps = Math.min(sellerDiffBps, Math.min(0, soldJudgement.diffBps + FRESH_QUOTE_BAND_BPS));
+  else if (sellerDiffBps !== null) judgedDiffBps = sellerDiffBps;
+  const judgedVerdict: RouteVerdict = soldJudgement.verdict === "reverted" ? "reverted" : judgedDiffBps === null ? "worse" : verdictFor(judgedDiffBps, toleranceBps);
+  const band = applyNoiseBand({ verdict: judgedVerdict, diffBps: judgedDiffBps });
   let tca: TcaRecord | null = null;
   if (comparison.bestIndex !== null) {
     const soldMeasure = kept[0]!.m;
@@ -154,7 +201,15 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
       toleranceBps,
       rows,
       best: bestRow ? { label: bestRow.label, vendor: bestRow.vendor, name: bestRow.name, routeHash: bestRow.routeHash, out: comparison.bestOut.toString() } : null,
-      sold: { verdict: band.verdict, rawVerdict: soldJudgement.verdict, diffBps: soldJudgement.diffBps, noiseBand: band.noiseBand },
+      sold: {
+        verdict: band.verdict,
+        rawVerdict: soldJudgement.verdict,
+        diffBps: soldJudgement.diffBps,
+        sellerDiffBps,
+        judgedDiffBps,
+        freshAllowance: judgedDiffBps !== null && soldJudgement.diffBps !== null && judgedDiffBps !== soldJudgement.diffBps,
+        noiseBand: band.noiseBand,
+      },
       tca: tca ? tcaToJson(tca) : null,
       tcaHash: tca ? tcaStructHash(tca) : null,
       vendorFailures: failures,
@@ -163,10 +218,15 @@ export async function buyerCheck(commitment: Commitment, deps: MarketDeps): Prom
   };
 }
 
+/** What the verdict is drawn from: the judged verdict and shortfall (verdict.ts verdictDraft). */
+export function soldJudgement(check: BuyerCheck): { readonly verdict: RouteVerdict; readonly diffBps: number | null } {
+  return { verdict: check.sold.verdict, diffBps: check.sold.judgedDiffBps };
+}
+
 /**
   The route the swap card uses (the second choice made with the person on 2026-11-25):
-  after a buy, the route bought; after a partial or a refund, the best route among
-  the buyer's own quotes. Null if there is none.
+  after a buy, the route bought; after a partial or a refund, the best other route the
+  check measured (the seller's or the buyer's). Null if there is none.
 */
 export function swapRouteFor(check: BuyerCheck, verdict: "buy" | "partial" | "refund"): { which: "bought" | "best_found"; row: CheckRow } | null {
   if (verdict === "buy") {

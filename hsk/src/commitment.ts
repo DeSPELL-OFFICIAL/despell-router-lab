@@ -34,6 +34,12 @@ export type SoldRoute = {
   readonly routeHash: Hex;
 };
 
+/** A route the seller measured at block N, kept so the buyer can run exactly the same calldata again. */
+export type CommittedRoute = SoldRoute & {
+  /** What the seller measured it to give at block N (decimal base units). */
+  readonly out: string;
+};
+
 export type RankingRow = {
   readonly label: string;
   readonly vendor: Vendor;
@@ -56,6 +62,12 @@ export type Commitment = {
   readonly promiseHash: Hex;
   readonly sold: SoldRoute;
   readonly sellerRanking: readonly RankingRow[];
+  /**
+    The seller's measured routes with their calldata (the sold one among them), best first. The buyer re-runs them at
+    block N: same calldata, same block, same result, so the seller is judged first against its own alternatives.
+    Routes that would make the commitment state too large are left out, worst first (never the sold or the best one).
+  */
+  readonly candidates: readonly CommittedRoute[];
   /** Route fee in the settlement token's base units. */
   readonly feeRaw: string;
   /** The simulation address the seller measured from (and the buyer measures from). */
@@ -110,6 +122,31 @@ export function readCommitment(value: unknown, context: CommitmentContext): { co
   if (typeof sold.routeHash !== "string" || sold.routeHash.toLowerCase() !== computed || promise.routeHash !== computed) return null;
   if (typeof c.promiseHash !== "string" || c.promiseHash.toLowerCase() !== promiseHash(promise)) return null;
   if (!Array.isArray(c.sellerRanking) || c.sellerRanking.length > 10) return null;
+  if (!Array.isArray(c.candidates) || c.candidates.length === 0 || c.candidates.length > 8) return null;
+  const candidates: CommittedRoute[] = [];
+  for (const raw of c.candidates as unknown[]) {
+    const r = raw as Record<string, unknown> | null;
+    if (!r || typeof r.label !== "string" || !isVendor(r.vendor) || typeof r.name !== "string") return null;
+    if (typeof r.to !== "string" || !/^0x[0-9a-fA-F]{40}$/u.test(r.to)) return null;
+    if (typeof r.data !== "string" || !/^0x(?:[0-9a-fA-F]{2})+$/u.test(r.data) || r.data.length > 2 + 2 * 12 * 1024) return null;
+    if (typeof r.value !== "string" || !/^\d{1,78}$/u.test(r.value) || typeof r.out !== "string" || !/^\d{1,78}$/u.test(r.out)) return null;
+    if (r.spender !== undefined && (typeof r.spender !== "string" || !/^0x[0-9a-fA-F]{40}$/u.test(r.spender))) return null;
+    const hash = routeHash({ to: getAddress(r.to), data: r.data as Hex, value: BigInt(r.value) });
+    if (typeof r.routeHash !== "string" || r.routeHash.toLowerCase() !== hash) return null;
+    candidates.push({
+      label: r.label.slice(0, 40),
+      vendor: r.vendor,
+      name: r.name.slice(0, 60),
+      to: getAddress(r.to),
+      data: r.data.toLowerCase() as Hex,
+      value: r.value,
+      ...(typeof r.spender === "string" ? { spender: getAddress(r.spender) } : {}),
+      routeHash: hash,
+      out: r.out,
+    });
+  }
+  // The sold route must be one of the routes the seller measured.
+  if (!candidates.some((r) => r.routeHash === computed)) return null;
 
   const commitment: Commitment = {
     id: c.id,
@@ -136,6 +173,7 @@ export function readCommitment(value: unknown, context: CommitmentContext): { co
       const verdict = r.verdict === "best" || r.verdict === "within_tolerance" || r.verdict === "worse" || r.verdict === "reverted" ? r.verdict : "reverted";
       return [{ label: r.label.slice(0, 40), vendor: r.vendor, name: r.name.slice(0, 60), out, diffBps, verdict }];
     }),
+    candidates,
     feeRaw: ROUTE_FEE_RAW.toString(),
     simTaker: SIM_TAKER,
   };

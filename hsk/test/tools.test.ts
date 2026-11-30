@@ -6,6 +6,8 @@
 */
 
 import { test } from "node:test";
+import { randomBytes } from "node:crypto";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { decodeFunctionData, getAddress, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
@@ -143,12 +145,13 @@ test("partial scene end to end, every call on another server instance", async ()
   assert.equal(ok(await s.call("hsp_pay")).flowId, payment.flowId);
 
   const comparison = ok(await s.call("verify_best_execution"));
-  assert.equal(comparison.sold.diffBps, -11);
+  assert.equal(comparison.sold.diffBps, -12);
+  assert.equal(comparison.sold.judgedDiffBps, -12);
   assert.equal(comparison.fixedByVerdict, false);
 
   const verdict = ok(await s.call("verdict"));
   assert.equal(verdict.verdict, "partial");
-  assert.equal(verdict.sellerShareBps, 7800);
+  assert.equal(verdict.sellerShareBps, 7600);
   assert.equal(verdict.signer, wallet.address);
   // Asked again, on any instance: the same verdict, so a signature over it stays valid.
   assert.equal(ok(await s.call("verdict")).digest, verdict.digest);
@@ -169,7 +172,7 @@ test("partial scene end to end, every call on another server instance", async ()
   assert.equal(onChainSig, verdictSig);
   assert.equal(network, "HSP QA simulated");
   assert.equal(onChain.buyer, wallet.address);
-  assert.equal(onChain.sellerShareBps, 7800);
+  assert.equal(onChain.sellerShareBps, 7600);
 
   const swap = ok(await s.call("swap_card", { account: wallet.address }));
   assert.equal(swap.which, "best_found");
@@ -186,9 +189,9 @@ test("state from another secret, altered state, a slot in the wrong place, or an
   assert.equal(errorOf(await foreign.run("hsp_pay", { commitmentId: s.cid, state: { c } })), "state_invalid");
 
   const [v, slot, payload, mac] = c.split(".");
-  const body = JSON.parse(Buffer.from(payload!, "base64url").toString());
+  const body = JSON.parse(inflateRawSync(Buffer.from(payload!, "base64url")).toString());
   body.commitment.promise.promisedOut = "1";
-  const altered = [v, slot, Buffer.from(JSON.stringify(body)).toString("base64url"), mac].join(".");
+  const altered = [v, slot, deflateRawSync(Buffer.from(JSON.stringify(body))).toString("base64url"), mac].join(".");
   assert.equal(errorOf(await instance().run("hsp_pay", { commitmentId: s.cid, state: { c: altered } })), "state_invalid");
   assert.equal(errorOf(await instance().run("hsp_pay", { commitmentId: s.cid, state: { k: c } })), "state_missing");
   assert.equal(errorOf(await instance().run("hsp_pay", { commitmentId: s.cid, state: { c, p: c } })), "state_invalid");
@@ -439,4 +442,54 @@ test("bad and partial sales are judged against the seller's own routes, whatever
     assert.equal(partial.verdict, "partial", `edge ${edge}: ${partial.reason}`);
     assert.equal(partial.sellerShareBps, 10_000 - 17 * 200, `edge ${edge}`);
   }
+});
+
+test("a commitment with long calldata stays under the state limit, keeping the sold and the best route", async () => {
+  const leg = {
+    chainId: 8453,
+    sellToken: getAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
+    buyToken: getAddress("0x4200000000000000000000000000000000000006"),
+    sellAmount: 5_000_000n,
+    taker: getAddress("0x3304E22DDaa22bCdC5fCa2269b418046aE7b566A"),
+  };
+  // 9 KB of calldata that does not compress, per vendor route.
+  const bulky = (label: string, vendor: "LI.FI" | "KyberSwap" | "OpenOcean", to: string) => ({
+    ...uniswapDirectRoute(leg, label, 500),
+    data: `0x${randomBytes(9 * 1024).toString("hex")}` as Hex,
+    label,
+    vendor,
+    name: vendor,
+    to: getAddress(to),
+    quotedOut: 1n,
+  });
+  const outs: Record<string, bigint> = { "LI.FI": 2990n, KyberSwap: 3000n, OpenOcean: 2985n };
+  const t = instance({
+    fetch: async () => {
+      throw new Error("offline");
+    },
+    market: {
+      block: async () => 100n,
+      balance: async () => ({ ok: true, balance: 10n ** 12n }),
+      quote: async (_leg, prefix) => ({
+        candidates: [
+          bulky(`${prefix}_lifi`, "LI.FI", "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE"),
+          bulky(`${prefix}_kyber`, "KyberSwap", KYBER),
+          bulky(`${prefix}_oo`, "OpenOcean", "0x6352a56caadC4F1E25CD6c75970Fa768A3304e64"),
+        ],
+        failures: [],
+      }),
+      measure: async (_leg, r) => ({ kind: "ok", out: (outs[r.vendor] ?? 2900n) * 1_000_000_000_000n, sent: 5_000_000n, gasUsed: 1 }),
+    },
+  });
+  const s = new Session([t]);
+  ok(await s.call("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453, scene: "bad" }));
+  assert.ok(s.bag.c!.length <= 40 * 1024, `c is ${s.bag.c!.length} characters`);
+  const [, , payload] = s.bag.c!.split(".");
+  const committed = JSON.parse(inflateRawSync(Buffer.from(payload!, "base64url")).toString()).commitment;
+  const hashes = committed.candidates.map((c: { routeHash: string }) => c.routeHash);
+  assert.ok(hashes.includes(committed.sold.routeHash), "the sold route stays");
+  assert.equal(committed.candidates[0].vendor, "KyberSwap", "the seller's best stays");
+  assert.ok(committed.candidates.length < 6, "some routes were left out");
+  // The comparison still runs against what was kept.
+  assert.equal(ok(await s.call("verify_best_execution")).rows[0].sold, true);
 });
