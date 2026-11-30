@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { decodeFunctionData, getAddress, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { createSimulatedHspClient } from "../src/hsp.ts";
+import { createSimulatedHspClient, orderIdForFlow, type HspClient, type HspFlow } from "../src/hsp.ts";
 import { ESCROW_ABI } from "../src/escrow.ts";
 import type { Fetch } from "../src/rpc.ts";
 import { createHskTools, HSK_TOOLS, type ToolAnswer } from "../src/tools.ts";
@@ -23,16 +23,28 @@ const USDT_177 = getAddress("0xF1B50eD67A9e2CC94Ad3c477779E2d4cBfFf9029");
 /** HashKey Chain RPC stand-in: the record escrow is deployed there. */
 const chain177: Fetch = async (_input, init) => {
   const body = JSON.parse(String(init?.body));
+  const call = body.method === "eth_call" ? String(body.params[0].data) : "";
   const result =
-    body.method === "eth_chainId" ? "0xb1" : body.method === "eth_getCode" ? "0x6080" : body.method === "eth_call" ? `0x${"0".repeat(24)}${USDT_177.slice(2).toLowerCase()}` : null;
+    body.method === "eth_chainId"
+      ? "0xb1"
+      : body.method === "eth_getCode"
+        ? "0x6080"
+        : call.startsWith("0x1626ba7e")
+          ? call.includes("ab".repeat(200))
+            ? `0x1626ba7e${"0".repeat(56)}`
+            : `0xffffffff${"0".repeat(56)}`
+          : body.method === "eth_call"
+            ? `0x${"0".repeat(24)}${USDT_177.slice(2).toLowerCase()}`
+            : null;
   return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { status: 200 });
 };
 
-function tools(options: { record177?: boolean } = {}) {
+function tools(options: { record177?: boolean; hsp?: HspClient; maxEntries?: number } = {}) {
   const replay = replayFetch(recording);
   const t = createHskTools({
     baseRpc: { url: "https://mainnet.base.org", fetch: replay.fetch },
-    hsp: createSimulatedHspClient({ nowSec: () => recording.commitment.createdAt }),
+    hsp: options.hsp ?? createSimulatedHspClient({ nowSec: () => recording.commitment.createdAt }),
+    ...(options.maxEntries ? { maxEntries: options.maxEntries } : {}),
     settlement: { chainId: 11155111, rpc: null, escrow: null },
     record177: { rpc: { url: "https://hsk.example", fetch: chain177 }, escrow: options.record177 === false ? null : RECORD_ESCROW },
     ttlSeconds: 600,
@@ -192,6 +204,114 @@ test("live HSP: a handed-back commitment is never sent to the relay for signing"
   });
   assert.equal((await second.run("hsp_pay", { commitmentId, commitment }) as { error?: string }).error, "commitment_not_ours");
   assert.equal(orders, 0);
+  assert.equal(second.peek(commitmentId), null, "nothing is kept from a refused hand-back");
+});
+
+async function commitId(t: ReturnType<typeof tools>["t"], scene = "good"): Promise<string> {
+  const answer = await t.run("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453, scene });
+  return (answer as unknown as { commitmentId: string }).commitmentId;
+}
+
+test("one order per commitment: a failed status read is an error, not a second order, and two calls at once open one", async () => {
+  const sim = createSimulatedHspClient({ nowSec: () => recording.commitment.createdAt });
+  let orders = 0;
+  let statusFails = false;
+  const hsp: HspClient = {
+    ...sim,
+    createOrder: async (input) => (orders++, sim.createOrder(input)),
+    status: async (flowId, refresh) => (statusFails ? { ok: false, error: "hsp_unavailable", message: "down" } : sim.status(flowId, refresh)),
+  };
+  const { t } = tools({ hsp });
+  const id = await commitId(t);
+  const [a, b] = await Promise.all([t.run("hsp_pay", { commitmentId: id }), t.run("hsp_pay", { commitmentId: id })]);
+  assert.equal(orders, 1);
+  assert.equal(ok(a).flowId, ok(b).flowId);
+  assert.equal([ok(a).payToken, ok(b).payToken].filter(Boolean).length, 1, "only the opening answer carries the pay token");
+  statusFails = true;
+  assert.equal((await t.run("hsp_pay", { commitmentId: id }) as { error?: string }).error, "hsp_unavailable");
+  assert.equal(orders, 1);
+});
+
+test("a verdict, once made, is fixed: checking again does not change what the buyer signs", async () => {
+  const { t } = tools();
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  const id = await commitId(t, "partial");
+  const pay = ok(await t.run("hsp_pay", { commitmentId: id }));
+  const prepared = ok(await t.run("hsp_prepare", { commitmentId: id, flowId: pay.flowId, payToken: pay.payToken, payer: wallet.address }));
+  const typed = prepared.typedData;
+  const sig = await wallet.signTypedData({ domain: typed.domain, types: { SimulatedHspPayment: typed.types.SimulatedHspPayment }, primaryType: "SimulatedHspPayment", message: { ...typed.message, amount: BigInt(typed.message.amount) } });
+  const confirmed = { payTo: prepared.payTo, payer: prepared.payer, amountRaw: prepared.amountRaw };
+  ok(await t.run("hsp_finalize", { commitmentId: id, flowId: pay.flowId, payToken: pay.payToken, signature: sig, confirmed }));
+  ok(await t.run("hsp_submit", { commitmentId: id, flowId: pay.flowId, payToken: pay.payToken, confirmed }));
+  const first = ok(await t.run("verdict", { commitmentId: id }));
+  const again = ok(await t.run("verify_best_execution", { commitmentId: id }));
+  assert.equal(again.fixedByVerdict, true);
+  assert.equal(ok(await t.run("verdict", { commitmentId: id })).digest, first.digest);
+});
+
+test("a contract-wallet buyer's verdict signature is checked through ERC-1271", async () => {
+  const contractWallet = getAddress("0x00000000000000000000000000000000000c0de1");
+  const flow: HspFlow = {
+    flowId: "sim_contract",
+    orderId: orderIdForFlow("sim_contract"),
+    stage: "submitted",
+    payTo: getAddress("0x0000000000000000000000000000000000000000"),
+    chainId: 11155111,
+    network: "sepolia",
+    token: getAddress("0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"),
+    decimals: 6,
+    priceUsd: "0.10",
+    promiseHash: `0x${"0".repeat(64)}`,
+    promiseSignature: null,
+    routerAddress: getAddress("0x0000000000000000000000000000000000000000"),
+    payer: contractWallet,
+    amountRaw: "100000",
+    payment: { status: "payment-safe", attributionVerified: true, txHash: null, statusReason: null },
+    registered: true,
+    pendingLabel: null,
+    pollingStopped: false,
+  };
+  const sim = createSimulatedHspClient({ nowSec: () => recording.commitment.createdAt });
+  const hsp: HspClient = { ...sim, createOrder: async () => ({ ok: true, value: flow }), status: async () => ({ ok: true, value: flow }) };
+  const { t } = tools({ hsp });
+  const id = await commitId(t);
+  ok(await t.run("hsp_pay", { commitmentId: id }));
+  ok(await t.run("verdict", { commitmentId: id }));
+  // chain177 answers isValidSignature with the ERC-1271 magic value for this long signature only.
+  const longSig = `0x${"ab".repeat(200)}`;
+  const settled = ok(await t.run("settle_and_record", { commitmentId: id, verdictSig: longSig }));
+  assert.deepEqual(settled.signer, { address: contractWallet, verified: true, kind: "contract" });
+  assert.equal((await t.run("settle_and_record", { commitmentId: id, verdictSig: `0x${"cd".repeat(200)}` }) as { error?: string }).error, "bad_signature");
+});
+
+test("entries with a payment are never pushed out; without room a new commitment is refused", async () => {
+  const { t } = tools({ maxEntries: 2 });
+  const a = await commitId(t);
+  ok(await t.run("hsp_pay", { commitmentId: a }));
+  const b = await commitId(t);
+  const c = await commitId(t); // pushes out b (no payment), keeps a
+  assert.ok(t.peek(a));
+  assert.equal(t.peek(b), null);
+  ok(await t.run("hsp_pay", { commitmentId: c }));
+  const d = await t.run("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 });
+  assert.equal((d as { error?: string }).error, "server_busy");
+  assert.ok(t.peek(a) && t.peek(c));
+});
+
+test("a handed-back commitment must not be expired", async () => {
+  const first = tools();
+  const commit = await first.t.run("seller_commitment", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 });
+  const { commitmentId, commitment } = commit as unknown as { commitmentId: string; commitment: Record<string, any> };
+  const late = createHskTools({
+    baseRpc: { url: "https://mainnet.base.org", fetch: replayFetch(recording).fetch },
+    hsp: createSimulatedHspClient(),
+    settlement: { chainId: 11155111, rpc: null, escrow: null },
+    record177: { rpc: { url: "https://hsk.example", fetch: chain177 }, escrow: null },
+    ttlSeconds: 600,
+    now: () => (Number(commitment.promise.expiresAt) + 1) * 1000,
+  });
+  assert.equal((await late.run("verify_best_execution", { commitmentId, commitment }) as { error?: string }).error, "commitment_expired");
+  assert.equal(late.peek(commitmentId), null);
 });
 
 test("bad input is refused with our sentence", async () => {

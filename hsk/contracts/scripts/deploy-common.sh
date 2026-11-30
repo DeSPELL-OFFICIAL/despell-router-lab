@@ -22,11 +22,17 @@ deploy_escrow() {
   echo "chain $chain · token $token · registrar $registrar"
 
   forge build --quiet
-  forge test --match-contract BestExecutionEscrowTest -q > /dev/null && echo "unit tests pass"
+  forge test --match-contract BestExecutionEscrowTest -q > /dev/null || { echo "unit tests failed: not deploying"; return 1; }
+  echo "unit tests pass"
 
   echo "dry run (nothing is sent):"
-  forge script script/DeployBestExecution.s.sol --sig "run(address,address)" "$token" "$registrar" --rpc-url "$rpc" 2>&1 \
-    | grep -E "escrow|Estimated|gas|Error|revert" || true
+  local dry
+  dry=$(forge script script/DeployBestExecution.s.sol --sig "run(address,address)" "$token" "$registrar" --rpc-url "$rpc" 2>&1) || {
+    echo "$dry" | tail -20
+    echo "dry run failed: not deploying"
+    return 1
+  }
+  echo "$dry" | grep -E "escrow|Estimated" || true
 
   if [ "$mode" = "check" ]; then
     echo "check only: nothing was sent. To deploy, run again with --account <keystore name> (or --ledger)."

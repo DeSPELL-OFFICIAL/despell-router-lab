@@ -186,6 +186,7 @@ router address), `hsp_unavailable`, `hsp_not_configured`, `quote_expired` (run `
     "tca": { "message": { chainId, blockNumber, routeHash, bestRouteHash, routeOut, bestOut, diffBps }, "structHash": "0x…" },
     "vendorFailures": [ { "vendor": "OpenOcean", "reason": { "untrusted_text": "http_429" } } ],
     "checkedAt": 1764500000,
+    "fixedByVerdict": false,             // true once a verdict was made from this comparison (it no longer changes)
     "mode": { … }, "badges": [ … ]
   }
 }
@@ -241,7 +242,7 @@ Errors: `unknown_commitment`, `payment_missing` (run `hsp_pay` and pay first: th
   "card": {
     "kind": "settle_and_record",
     "verdict": "buy" | "partial" | "refund",
-    "signer": { "address": "0x…", "verified": true },
+    "signer": { "address": "0x…", "verified": true, "kind": "account" | "contract" },
     "settle": { "chain": { "id": 11155111, "name": "…" }, "escrow": "0x…" | null,
                 "status": "ready" | "not_deployed" | "simulated",
                 "tx": { "to": "0x…", "data": "0x…", "value": "0" } | null },
@@ -254,8 +255,9 @@ Errors: `unknown_commitment`, `payment_missing` (run `hsp_pay` and pay first: th
 }
 ```
 
-The server checks that `verdictSig` recovers to the verdict's buyer before building anything (`bad_signature`
-otherwise). Both transactions are for the person's wallet: `settle(verdict, sig)` on the settlement chain (anyone may
+The server checks that `verdictSig` is the verdict buyer's before building anything (`bad_signature` otherwise):
+an account's 65-byte signature by recovery, a contract wallet's through ERC-1271 `isValidSignature` on the settlement
+chain (HashKey Chain when no settlement RPC is set). Both transactions are for the person's wallet: `settle(verdict, sig)` on the settlement chain (anyone may
 send it; only the buyer's signature counts), then `record(verdict, sig, settlementNetwork, settlementTx)` on 177 from
 the buyer. `record` needs the settle transaction hash, so call again with `settlementTx` after settle is mined. In
 simulated HSP mode there is no settlement: `settle.status` is `simulated` and `record` uses settlement network
@@ -299,13 +301,25 @@ Errors: `unknown_commitment`, `account_invalid`, `vendor_unavailable`.
 
 ### State
 
-Commitments, comparisons and simulated HSP flows are kept in the memory of the server process for an hour. Live HSP
-flows live on the relay. If a later tool answers `unknown_commitment` (another serverless instance took the call),
-pass the `commitment` object from `seller_commitment`'s answer back as an extra argument; the server checks it again
-(route hash from the calldata, promise hash, pair, amount, seller, expiry) before using it. Such a handed-back
-commitment can be compared, judged and swapped, but in live HSP mode it is not sent to the relay for the router's
-signature (`commitment_not_ours`): that only happens for commitments this server's seller made. Simulated payments
-live in the same process memory.
+Everything is kept in the memory of the server process that ran the tool, for an hour after its last use:
+commitments, comparisons, verdicts, the payments this server opened (with their pay tokens) and simulated HSP
+payments. An entry that holds a payment or a verdict is never pushed out for a newer one; when only such entries are
+left, a new commitment is refused (`server_busy`).
+
+One payment per commitment and one verdict per commitment: `hsp_pay` never opens a second order (a failed status read
+is returned as the error), and once `verdict` has answered, it and `verify_best_execution` return that same verdict
+and comparison, so a signature over it stays valid.
+
+If a tool answers `unknown_commitment` (another server instance took the call), pass the `commitment` object from
+`seller_commitment`'s answer back in the optional `commitment` argument (every tool's schema has it). The server
+checks it again (route hash from the calldata, promise hash, pair, amount, seller) and refuses an expired one. A
+handed-back commitment can be compared and swapped, and pay a simulated fee; in live HSP mode it is never sent to the
+relay for the router's signature (`commitment_not_ours`).
+
+Known limit: a payment and its verdict belong to the instance that opened the payment. The relay keeps the live order,
+but this server refuses card actions and verdicts for a payment it did not open, so a payment cannot move to another
+instance. Run the demo on one server process (local `next start`, or one warm serverless instance); sharing this state
+across instances needs a shared store, which this demo does not have.
 
 ### Environment
 

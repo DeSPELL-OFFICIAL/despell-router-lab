@@ -122,6 +122,8 @@ function same(a: string, b: string): boolean {
 const PRICE_SLACK_BPS = 100n;
 /** The longest payment authorization window accepted. */
 export const PAYMENT_WINDOW_MAX_SEC = 30 * 60;
+/** Clock difference tolerated between HSP and this server when checking the authorization window. */
+export const CLOCK_SKEW_SEC = 60;
 
 /** USD price text ("0.10") to settlement-token base units, or null. */
 export function priceToRaw(priceUsd: string, decimals: number): bigint | null {
@@ -219,7 +221,9 @@ export function checkPaymentTypedData(
   const after = uintOf(message.validAfter);
   const before = uintOf(message.validBefore);
   const now = BigInt(expect.nowSec);
-  if (after === null || before === null || after > now || before <= now || before > now + BigInt(PAYMENT_WINDOW_MAX_SEC)) return "payment_wrong_window";
+  // HSP builds the window on its own clock; allow a minute of skew either way.
+  const skew = BigInt(CLOCK_SKEW_SEC);
+  if (after === null || before === null || after > now + skew || before <= now || before > now + BigInt(PAYMENT_WINDOW_MAX_SEC) + skew) return "payment_wrong_window";
   if (!hex32(message.nonce)) return "payment_typed_data_invalid";
   return null;
 }

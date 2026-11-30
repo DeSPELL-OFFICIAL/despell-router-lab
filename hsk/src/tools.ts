@@ -8,7 +8,7 @@
 */
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { getAddress, isAddress, isAddressEqual, isHex, recoverTypedDataAddress, size, type Address, type Hex } from "viem";
+import { encodeFunctionData, getAddress, isAddress, isAddressEqual, isHex, recoverTypedDataAddress, size, type Address, type Hex } from "viem";
 import { buyerCheck, type BuyerCheck, type BuyerFailure } from "./buyer.ts";
 import { isCommitmentId, isScene, readCommitment, type Commitment, type Scene } from "./commitment.ts";
 import {
@@ -26,7 +26,7 @@ import {
 import { readDeployment, recordTx, settleTx, type Deployment, type TxRequest } from "./escrow.ts";
 import { isFlowId, paymentReady, type HspClient, type HspError, type HspFlow } from "./hsp.ts";
 import { promiseTypedDataJson, type RouterPromise } from "./promise.ts";
-import type { RpcOptions } from "./rpc.ts";
+import { rpcCall, type RpcOptions } from "./rpc.ts";
 import { sellerCommit, type MarketDeps, type SellerFailure } from "./seller.ts";
 import { buildSwapCard } from "./swap.ts";
 import type { quoteOneVendor } from "./vendors.ts";
@@ -43,14 +43,29 @@ export type HskToolsConfig = {
   /** HashKey Chain escrow used for `record`. */
   readonly record177: { readonly rpc: RpcOptions; readonly escrow: Address | null };
   readonly ttlSeconds: number;
+  /** How many commitments this process keeps (default 500). */
+  readonly maxEntries?: number;
   /** Tests replace the network parts of the market (quotes, simulations, the swap card's own quote). */
   readonly market?: Omit<MarketDeps, "rpc"> & { readonly quoteOne?: typeof quoteOneVendor };
   /** Unix milliseconds. */
   readonly now?: () => number;
 };
 
+const ERC1271_ABI = [
+  {
+    type: "function",
+    name: "isValidSignature",
+    stateMutability: "view",
+    inputs: [
+      { name: "hash", type: "bytes32" },
+      { name: "signature", type: "bytes" },
+    ],
+    outputs: [{ name: "", type: "bytes4" }],
+  },
+] as const;
+
 const STATE_TTL_MS = 60 * 60_000;
-const MAX_ENTRIES = 500;
+const DEFAULT_MAX_ENTRIES = 500;
 const DEPLOYMENT_TTL_MS = 5 * 60_000;
 
 type VerdictState = { readonly draft: VerdictDraft; readonly message: VerdictMessageJson; readonly digest: Hex };
@@ -67,6 +82,8 @@ type Entry = {
   savedAt: number;
   check: BuyerCheck | null;
   flowId: string | null;
+  /** Set while hsp_pay is opening the order, so two calls at once do not open two. */
+  opening: Promise<ToolAnswer> | null;
   verdict: VerdictState | null;
 };
 
@@ -93,6 +110,7 @@ const MESSAGES: Record<string, string> = {
   vendor_unavailable: "The swap vendor did not answer for your address. Try again.",
   unknown_flow: "This server does not have that payment for that commitment.",
   payer_mismatch: "This payment is already being paid from another wallet.",
+  server_busy: "This server is holding too many open payments right now. Try again later.",
   commitment_not_ours: "This server did not make that commitment, so it will not ask the router to sign it. Ask the seller for a new commitment.",
 };
 
@@ -150,7 +168,7 @@ export const HSK_TOOLS = [
       description: "Open the HSP (HashKey Merchant) payment of the route fee for a commitment. Returns a payment card; the person signs the payment in their wallet from that card.",
       parameters: {
         type: "object",
-        properties: { commitmentId: { type: "string" } },
+        properties: { commitmentId: { type: "string" }, commitment: { type: "object", description: "Only if a tool answered unknown_commitment: the commitment object from seller_commitment's answer." } },
         required: ["commitmentId"],
         additionalProperties: false,
       },
@@ -164,7 +182,7 @@ export const HSK_TOOLS = [
         "As the buyer, fetch fresh quotes from public swap APIs and simulate them with the sold route at the promised block N. Returns the same-block comparison table.",
       parameters: {
         type: "object",
-        properties: { commitmentId: { type: "string" } },
+        properties: { commitmentId: { type: "string" }, commitment: { type: "object", description: "Only if a tool answered unknown_commitment: the commitment object from seller_commitment's answer." } },
         required: ["commitmentId"],
         additionalProperties: false,
       },
@@ -177,7 +195,7 @@ export const HSK_TOOLS = [
       description: "Turn the comparison into a verdict (buy, partial or refund) and the EIP-712 message the buyer signs. Needs the HSP payment to be confirmed.",
       parameters: {
         type: "object",
-        properties: { commitmentId: { type: "string" } },
+        properties: { commitmentId: { type: "string" }, commitment: { type: "object", description: "Only if a tool answered unknown_commitment: the commitment object from seller_commitment's answer." } },
         required: ["commitmentId"],
         additionalProperties: false,
       },
@@ -195,6 +213,7 @@ export const HSK_TOOLS = [
           commitmentId: { type: "string" },
           verdictSig: { type: "string", description: "65-byte hex signature of the verdict typed data." },
           settlementTx: { type: "string", description: "Hash of the mined settle transaction, once known." },
+          commitment: { type: "object", description: "Only if a tool answered unknown_commitment: the commitment object from seller_commitment's answer." },
         },
         required: ["commitmentId", "verdictSig"],
         additionalProperties: false,
@@ -209,7 +228,11 @@ export const HSK_TOOLS = [
         "Build the Base swap card for the person's wallet: after a buy the route bought, after a partial or refund the best route found. The person signs it in their wallet.",
       parameters: {
         type: "object",
-        properties: { commitmentId: { type: "string" }, account: { type: "string", description: "The person's wallet address." } },
+        properties: {
+          commitmentId: { type: "string" },
+          account: { type: "string", description: "The person's wallet address." },
+          commitment: { type: "object", description: "Only if a tool answered unknown_commitment: the commitment object from seller_commitment's answer." },
+        },
         required: ["commitmentId", "account"],
         additionalProperties: false,
       },
@@ -254,6 +277,7 @@ function paySteps(flow: HspFlow) {
 
 export function createHskTools(config: HskToolsConfig) {
   const now = config.now ?? Date.now;
+  const MAX_ENTRIES = config.maxEntries ?? DEFAULT_MAX_ENTRIES;
   const market: MarketDeps & { readonly quoteOne?: typeof quoteOneVendor } = { rpc: config.baseRpc, now, ...config.market };
   const entries = new Map<string, Entry>();
   /**
@@ -283,26 +307,48 @@ export function createHskTools(config: HskToolsConfig) {
     return { mode: { hsp: config.hsp.mode, contracts: { settlement: d.settlement.status, record177: d.record177.status } }, badges };
   }
 
-  /** Drops entries past their hour and the oldest beyond the cap, and the payments of dropped entries. */
-  function sweep() {
+  /**
+    Makes room for one more entry. Drops entries past their hour, then the least recently used entries that hold no
+    payment and no verdict. An entry with a payment or a verdict stays for its hour whatever others do; if only such
+    entries are left there is no room (false), and the new entry is refused rather than pushing one out.
+  */
+  function makeRoom(): boolean {
     const cutoff = now() - STATE_TTL_MS;
     for (const [id, entry] of entries) if (entry.savedAt < cutoff) entries.delete(id);
-    while (entries.size >= MAX_ENTRIES) entries.delete(entries.keys().next().value!);
+    if (entries.size >= MAX_ENTRIES) {
+      const evictable = [...entries.entries()].filter(([, e]) => !e.flowId && !e.verdict && !e.opening).sort((a, b) => a[1].savedAt - b[1].savedAt);
+      for (const [id] of evictable) {
+        if (entries.size < MAX_ENTRIES) break;
+        entries.delete(id);
+      }
+    }
     for (const [flowId, owner] of flows) if (!entries.has(owner.commitmentId)) flows.delete(flowId);
+    return entries.size < MAX_ENTRIES;
   }
 
-  async function entryFor(a: Record<string, unknown>): Promise<Entry | ToolAnswer> {
+  /**
+    The entry for `commitmentId`. A commitment handed back by the caller is checked (readCommitment, and not
+    expired) and kept only when `handBack` is "keep"; with "refuse" the tool will not act on one at all, and
+    nothing is saved.
+  */
+  async function entryFor(a: Record<string, unknown>, handBack: "keep" | "refuse" = "keep"): Promise<Entry | ToolAnswer> {
     const id = a.commitmentId;
     if (!isCommitmentId(id)) return refuse("invalid_arguments");
     const found = entries.get(id);
-    if (found && now() - found.savedAt < STATE_TTL_MS) return found;
-    if (a.commitment === undefined) return refuse("unknown_commitment");
+    if (found && now() - found.savedAt < STATE_TTL_MS) {
+      found.savedAt = now();
+      return found;
+    }
+    if (a.commitment === undefined || a.commitment === null) return refuse("unknown_commitment");
+    if (handBack === "refuse") return refuse("commitment_not_ours");
     const router = await config.hsp.routerAddress();
     if (!router.ok) return hspRefuse(router);
-    const read = readCommitment(a.commitment, { routerAddress: router.value, nowSec: Math.floor(now() / 1000) });
+    const nowSec = Math.floor(now() / 1000);
+    const read = readCommitment(a.commitment, { routerAddress: router.value, nowSec });
     if (!read || read.commitment.id !== id) return refuse("commitment_invalid");
-    sweep();
-    const entry: Entry = { commitment: read.commitment, promise: read.promise, origin: "handed_back", savedAt: now(), check: null, flowId: null, verdict: null };
+    if (nowSec > Number(read.promise.expiresAt)) return refuse("commitment_expired");
+    if (!makeRoom()) return refuse("server_busy");
+    const entry: Entry = { commitment: read.commitment, promise: read.promise, origin: "handed_back", savedAt: now(), check: null, flowId: null, opening: null, verdict: null };
     entries.set(id, entry);
     return entry;
   }
@@ -347,6 +393,21 @@ export function createHskTools(config: HskToolsConfig) {
     return result.check;
   }
 
+  /**
+    ERC-1271: asks the buyer's contract on the settlement chain (or HashKey Chain when there is no settlement RPC)
+    whether `signature` is valid for `digest`. False on any failure.
+  */
+  async function erc1271Valid(account: Address, digest: Hex, signature: Hex): Promise<boolean> {
+    const rpc = config.settlement.rpc ?? config.record177.rpc;
+    try {
+      const data = encodeFunctionData({ abi: ERC1271_ABI, functionName: "isValidSignature", args: [digest, signature] });
+      const result = await rpcCall<string>(rpc, "eth_call", [{ to: account, data }, "latest"]);
+      return typeof result === "string" && result.toLowerCase().startsWith("0x1626ba7e");
+    } catch {
+      return false;
+    }
+  }
+
   // ------------------------------------------------------------------ tools
 
   async function sellerCommitment(a: Record<string, unknown>): Promise<ToolAnswer> {
@@ -366,9 +427,9 @@ export function createHskTools(config: HskToolsConfig) {
     if (!sold.ok) {
       return refuse(sold.error satisfies SellerFailure, sold.vendorFailures ? { vendorFailures: sold.vendorFailures.map((f) => ({ vendor: f.vendor, reason: untrusted(f.reason) })) } : {});
     }
-    sweep();
+    if (!makeRoom()) return refuse("server_busy");
     const { commitment, promise } = sold;
-    entries.set(commitment.id, { commitment, promise, origin: "created", savedAt: now(), check: null, flowId: null, verdict: null });
+    entries.set(commitment.id, { commitment, promise, origin: "created", savedAt: now(), check: null, flowId: null, opening: null, verdict: null });
     const { mode, badges } = await modeAndBadges();
     return {
       ok: true,
@@ -429,31 +490,52 @@ export function createHskTools(config: HskToolsConfig) {
     };
   }
 
+  /**
+    One payment per commitment. Once an order is open, hsp_pay only reports it (without the pay token): a failed
+    status read is returned as the error, never answered by opening a second order the buyer might pay instead.
+  */
   async function hspPay(a: Record<string, unknown>): Promise<ToolAnswer> {
-    const entry = await entryFor(a);
+    // Live: only a commitment this server's seller made is sent for the router's signature.
+    const entry = await entryFor(a, config.hsp.mode === "live" ? "refuse" : "keep");
     if (isAnswer(entry)) return entry;
+    if (entry.opening) {
+      await entry.opening.catch(() => undefined);
+    }
     if (entry.flowId) {
       const existing = await config.hsp.status(entry.flowId, false);
-      if (existing.ok) return payCard(entry, existing.value, null);
+      return existing.ok ? payCard(entry, existing.value, null) : hspRefuse(existing);
     }
     if (Math.floor(now() / 1000) > Number(entry.promise.expiresAt)) return refuse("commitment_expired");
     if (config.hsp.mode === "live" && entry.origin !== "created") return refuse("commitment_not_ours");
-    const opened = await config.hsp.createOrder({ promise: entry.promise, priceUsd: ROUTE_FEE_USD });
-    if (!opened.ok) return hspRefuse(opened);
-    entry.flowId = opened.value.flowId;
-    entry.savedAt = now();
-    const payToken = randomBytes(16).toString("hex");
-    flows.set(opened.value.flowId, { commitmentId: entry.commitment.id, payer: null, token: payToken });
-    return payCard(entry, opened.value, payToken);
+    const open = (async (): Promise<ToolAnswer> => {
+      const opened = await config.hsp.createOrder({ promise: entry.promise, priceUsd: ROUTE_FEE_USD });
+      if (!opened.ok) return hspRefuse(opened);
+      entry.flowId = opened.value.flowId;
+      entry.savedAt = now();
+      const payToken = randomBytes(16).toString("hex");
+      flows.set(opened.value.flowId, { commitmentId: entry.commitment.id, payer: null, token: payToken });
+      return payCard(entry, opened.value, payToken);
+    })();
+    entry.opening = open;
+    try {
+      return await open;
+    } finally {
+      entry.opening = null;
+    }
   }
 
   async function verifyBestExecution(a: Record<string, unknown>): Promise<ToolAnswer> {
     const entry = await entryFor(a);
     if (isAnswer(entry)) return entry;
-    const check = await runCheck(entry);
-    if ("ok" in check) return check;
+    // Once a verdict is out, its comparison is fixed: the buyer may be signing it right now.
+    let check = entry.verdict && entry.check ? entry.check : null;
+    if (!check) {
+      const ran = await runCheck(entry);
+      if ("ok" in ran) return ran;
+      check = ran;
+    }
     const { mode, badges } = await modeAndBadges();
-    return { ok: true, card: { ...comparisonCard(check), mode, badges } };
+    return { ok: true, card: { ...comparisonCard(check), fixedByVerdict: entry.verdict !== null, mode, badges } };
   }
 
   function reasonFor(draft: VerdictDraft, check: BuyerCheck): string {
@@ -479,27 +561,31 @@ export function createHskTools(config: HskToolsConfig) {
     const flow = status.value;
     if (!paymentReady(flow) || !flow.payer) return refuse("payment_not_confirmed", { stage: flow.stage });
     let check = entry.check;
-    if (!check) {
-      const ran = await runCheck(entry);
-      if ("ok" in ran) return ran;
-      check = ran;
+    if (!entry.verdict) {
+      if (!check) {
+        const ran = await runCheck(entry);
+        if ("ok" in ran) return ran;
+        check = ran;
+      }
+      if (!check.tca) return refuse("no_best_route");
+      const paid = flow.amountRaw ? BigInt(flow.amountRaw) : BigInt(entry.commitment.feeRaw);
+      const draft = verdictDraft({ verdict: check.sold.verdict, diffBps: check.sold.diffBps }, paid);
+      const message: VerdictMessageJson = {
+        orderId: flow.orderId,
+        buyer: flow.payer,
+        promiseHash: entry.commitment.promiseHash,
+        settlementChainId: String(flow.chainId),
+        escrow: flow.payTo,
+        kind: draft.kindCode,
+        sellerShareBps: draft.sellerShareBps,
+        tca: check.tca,
+      };
+      // A verdict is made once per commitment and then only repeated, so a signature over it stays valid.
+      entry.verdict = { draft, message, digest: verdictDigest(message) };
+      entry.savedAt = now();
     }
-    if (!check.tca) return refuse("no_best_route");
-    const paid = flow.amountRaw ? BigInt(flow.amountRaw) : BigInt(entry.commitment.feeRaw);
-    const draft = verdictDraft({ verdict: check.sold.verdict, diffBps: check.sold.diffBps }, paid);
-    const message: VerdictMessageJson = {
-      orderId: flow.orderId,
-      buyer: flow.payer,
-      promiseHash: entry.commitment.promiseHash,
-      settlementChainId: String(flow.chainId),
-      escrow: flow.payTo,
-      kind: draft.kindCode,
-      sellerShareBps: draft.sellerShareBps,
-      tca: check.tca,
-    };
-    const digest = verdictDigest(message);
-    entry.verdict = { draft, message, digest };
-    entry.savedAt = now();
+    if (!check) return refuse("verdict_missing");
+    const { draft, message, digest } = entry.verdict;
     const { mode, badges } = await modeAndBadges();
     const token = { symbol: "USDC", decimals: flow.decimals };
     return {
@@ -528,15 +614,21 @@ export function createHskTools(config: HskToolsConfig) {
     if (isAnswer(entry)) return entry;
     if (!entry.verdict) return refuse("verdict_missing");
     const sig = a.verdictSig;
-    if (typeof sig !== "string" || !isHex(sig, { strict: true }) || size(sig) !== 65) return refuse("bad_signature");
-    const { message } = entry.verdict;
-    let signer: Address;
-    try {
-      signer = await recoverTypedDataAddress({ ...verdictTypedData(message), signature: sig });
-    } catch {
-      return refuse("bad_signature");
+    // 65 bytes for an account; contract wallets (ERC-1271) may return longer signatures.
+    if (typeof sig !== "string" || !isHex(sig, { strict: true }) || size(sig) < 65 || size(sig) > 4096) return refuse("bad_signature");
+    const { message, digest } = entry.verdict;
+    let signedBy: "account" | "contract" | null = null;
+    if (size(sig) === 65) {
+      try {
+        const recovered = await recoverTypedDataAddress({ ...verdictTypedData(message), signature: sig });
+        if (isAddressEqual(recovered, message.buyer)) signedBy = "account";
+      } catch {
+        signedBy = null;
+      }
     }
-    if (!isAddressEqual(signer, message.buyer)) return refuse("bad_signature");
+    if (!signedBy && (await erc1271Valid(message.buyer, digest, sig))) signedBy = "contract";
+    if (!signedBy) return refuse("bad_signature");
+    const signer = message.buyer;
     let settlementTx: Hex | null = null;
     if (a.settlementTx !== undefined && a.settlementTx !== null) {
       if (typeof a.settlementTx !== "string" || !/^0x[0-9a-fA-F]{64}$/u.test(a.settlementTx)) return refuse("invalid_arguments");
@@ -571,7 +663,7 @@ export function createHskTools(config: HskToolsConfig) {
     const { mode, badges } = await modeAndBadges();
     return {
       ok: true,
-      card: { kind: "settle_and_record", commitmentId: entry.commitment.id, verdict: entry.verdict.draft.kind, signer: { address: signer, verified: true }, settle, record, mode, badges },
+      card: { kind: "settle_and_record", commitmentId: entry.commitment.id, verdict: entry.verdict.draft.kind, signer: { address: signer, verified: true, kind: signedBy }, settle, record, mode, badges },
     };
   }
 

@@ -28,7 +28,8 @@ import { getAddress, isAddress, type Address } from "viem";
     LIFI_API_KEY                       optional, raises LI.FI's keyless limit
 
   Relay mode fails closed: without a deployed settlement escrow (its TOKEN()
-  read from the chain) every HSP call is refused rather than simulated.
+  read from the chain) every HSP call is refused rather than simulated. A
+  failed read is tried again on the next call, never kept.
 */
 
 export { HSK_TOOLS };
@@ -50,7 +51,38 @@ function refusingHsp(reason: string): HspClient {
   return { mode: "live", routerAddress: refuse, createOrder: refuse, prepare: refuse, finalize: refuse, submit: refuse, status: refuse };
 }
 
-export async function buildHskTools(env: Env = process.env): Promise<HskTools> {
+/**
+  The relay client, built on first use once the settlement escrow's TOKEN() has been read from the chain. A failed
+  read is not kept: the next call reads again, so a cold-start RPC timeout or an escrow deployed later does not leave
+  HSP off for the life of the process.
+*/
+function lazyRelayHsp(config: { url: string; secret: string; escrow: Address | null; chainId: number; rpc: { url: string } | null }): HspClient {
+  let client: HspClient | null = null;
+  async function get(): Promise<HspClient> {
+    if (client) return client;
+    const deployment = config.rpc && config.escrow ? await readDeployment(config.rpc, config.escrow, config.chainId) : null;
+    if (!deployment || deployment.status !== "deployed" || !config.escrow) {
+      return refusingHsp("HSP relay mode needs the settlement escrow deployed and its RPC set.");
+    }
+    try {
+      client = createRelayHspClient({ url: config.url, secret: config.secret, escrow: config.escrow, chainId: config.chainId, token: deployment.token });
+      return client;
+    } catch {
+      return refusingHsp("HSP relay mode needs an https relay URL and a shared secret of 32 characters or more.");
+    }
+  }
+  return {
+    mode: "live",
+    routerAddress: async () => (await get()).routerAddress(),
+    createOrder: async (input) => (await get()).createOrder(input),
+    prepare: async (flowId, payer) => (await get()).prepare(flowId, payer),
+    finalize: async (flowId, signature, confirmed) => (await get()).finalize(flowId, signature, confirmed),
+    submit: async (flowId, confirmed) => (await get()).submit(flowId, confirmed),
+    status: async (flowId, refresh) => (await get()).status(flowId, refresh),
+  };
+}
+
+export function buildHskTools(env: Env = process.env): HskTools {
   const settlementChainId = Number(env.HSK_SETTLEMENT_CHAIN_ID) || SIMULATED_SETTLEMENT.chainId;
   const settlementRpcUrl = env.HSK_SETTLEMENT_RPC_URL?.trim();
   const settlementRpc = settlementRpcUrl && /^https?:\/\//u.test(settlementRpcUrl) ? { url: settlementRpcUrl } : null;
@@ -58,18 +90,13 @@ export async function buildHskTools(env: Env = process.env): Promise<HskTools> {
 
   let hsp: HspClient;
   if (env.HSK_HSP_MODE?.trim() === "relay") {
-    const relayUrl = env.HSK_RELAY_URL?.trim() ?? "";
-    const secret = env.HSK_RELAY_SHARED_SECRET?.trim() ?? "";
-    const deployment = settlementRpc ? await readDeployment(settlementRpc, settlementEscrow, settlementChainId) : null;
-    if (!deployment || deployment.status !== "deployed" || !settlementEscrow) {
-      hsp = refusingHsp("HSP relay mode needs the settlement escrow deployed and its RPC set.");
-    } else {
-      try {
-        hsp = createRelayHspClient({ url: relayUrl, secret, escrow: settlementEscrow, chainId: settlementChainId, token: deployment.token });
-      } catch {
-        hsp = refusingHsp("HSP relay mode needs an https relay URL and a shared secret of 32 characters or more.");
-      }
-    }
+    hsp = lazyRelayHsp({
+      url: env.HSK_RELAY_URL?.trim() ?? "",
+      secret: env.HSK_RELAY_SHARED_SECRET?.trim() ?? "",
+      escrow: settlementEscrow,
+      chainId: settlementChainId,
+      rpc: settlementRpc,
+    });
   } else {
     hsp = createSimulatedHspClient({ routerAddress: address(env.HSK_ROUTER_ADDRESS) ?? undefined, payTo: settlementEscrow ?? undefined });
   }
@@ -84,17 +111,14 @@ export async function buildHskTools(env: Env = process.env): Promise<HskTools> {
   });
 }
 
-let tools: Promise<HskTools> | null = null;
+let tools: HskTools | null = null;
 
 /** One tool runner per server process (its memory holds commitments and simulated payments). */
-export function hskTools(): Promise<HskTools> {
-  tools ??= buildHskTools().catch((error) => {
-    tools = null;
-    throw error;
-  });
+export function hskTools(): HskTools {
+  tools ??= buildHskTools();
   return tools;
 }
 
-export async function runHskTool(name: string, args: unknown): Promise<ToolAnswer> {
-  return (await hskTools()).run(name, args);
+export function runHskTool(name: string, args: unknown): Promise<ToolAnswer> {
+  return hskTools().run(name, args);
 }
