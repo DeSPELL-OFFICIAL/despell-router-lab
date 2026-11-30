@@ -1,7 +1,8 @@
+import { APICallError } from "@ai-sdk/provider";
 import { readUIMessageStream, type UIMessageChunk } from "ai";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
-import { SLOW_LINE, WETH_LINE } from "./answer";
+import { LATE_LINE, SLOW_LINE, WETH_LINE } from "./answer";
 import { handleChat } from "./chat-server";
 import { flowState } from "./flow";
 import { chatLimits } from "./guard";
@@ -19,7 +20,7 @@ import type { RunTool, ToolAnswer, TypedData } from "./types";
   for or sign.
 */
 
-type Behaviour = "ok" | "hang" | "busy" | "cut" | "cut-error" | "empty";
+type Behaviour = "ok" | "hang" | "busy" | "cut" | "cut-error" | "empty" | "call-hang" | "half-call";
 const PARTIAL = "The first part is whole. This is a simulated demo, so no";
 
 /** The scripted model, but each call to it (one per step) behaves as told; the last one repeats. */
@@ -30,7 +31,18 @@ function model(...plan: Behaviour[]) {
   inner.doStream = async (o) => {
     const b = plan.length > 1 ? plan.shift()! : plan[0];
     calls.push(b);
-    if (b === "busy") throw Object.assign(new Error("Model busy, retry later"), { statusCode: 429 });
+    // As the provider's client throws it: one the SDK would try again by itself.
+    if (b === "busy") throw new APICallError({ message: "Model busy, retry later", url: "https://llm.example", requestBodyValues: {}, statusCode: 429, isRetryable: true });
+    if (b === "call-hang" || b === "half-call") {
+      // The scripted step's own call, whole or only begun, and then silence: the stream is never closed.
+      const out: unknown[] = [];
+      for await (const x of (await doStream(o)).stream as unknown as AsyncIterable<{ type: string; toolCallId?: string; toolName?: string }>) {
+        if (x.type === "finish") break;
+        if (x.type === "tool-call" && b === "half-call") out.push({ type: "tool-input-start", id: x.toolCallId, toolName: x.toolName }, { type: "tool-input-delta", id: x.toolCallId, delta: '{"sell' });
+        else out.push(x);
+      }
+      return { stream: new ReadableStream({ start: (c) => out.forEach((x) => c.enqueue(x as never)) }) };
+    }
     if (b === "hang") return { stream: new ReadableStream() };
     if (b === "empty") return { stream: new ReadableStream({ start(c) { for (const x of [{ type: "stream-start", warnings: [] }, { type: "finish", usage: { inputTokens: { total: 0 }, outputTokens: { total: 0 } }, finishReason: { unified: "stop", raw: undefined } }]) c.enqueue(x as never); c.close(); } }) };
     if (b === "cut" || b === "cut-error")
@@ -73,7 +85,7 @@ async function turn(messages: HskUIMessage[], m: never, run: RunTool, extra: Rec
   // Every answer ends on words, and on a whole sentence; nothing is left half done.
   expect(reply!.parts.at(-1)?.type).toBe("text");
   expect(textOf(reply!)).toMatch(/[.?!]$/);
-  for (const p of reply!.parts) if (p.type.startsWith("tool-")) expect((p as { state: string }).state).toBe("output-available");
+  for (const p of reply!.parts) if (p.type.startsWith("tool-")) expect(["output-available", "output-error"]).toContain((p as { state: string }).state);
   messages.push(reply!);
   return reply!;
 }
@@ -101,6 +113,24 @@ async function paid(run: RunTool) {
   await step("hsp_status", {});
   messages.push(user("I paid the route fee on the payment card.", { hsk: { step: "payment", commitmentId: id, flowId, state: { p: st.p! } } }));
   return { messages, id };
+}
+
+const said = (text: string): HskUIMessage => ({ id: `s${++n}`, role: "assistant", parts: [{ type: "text", text }] });
+
+/** Pays for a sale on its card, reports it, and takes the answer. */
+async function payFor(messages: HskUIMessage[], run: RunTool, id: string, flowId: string) {
+  let st = { ...(statesFromMessages(messages).get(id) ?? {}) } as Record<string, string>;
+  const step = async (name: string, args: Record<string, unknown>) => {
+    const a = (await runStubTool(name, { commitmentId: id, flowId, ...args, state: st })) as unknown as { state?: Record<string, string> } & Record<string, unknown>;
+    st = { ...st, ...(a.state ?? {}) };
+    return a;
+  };
+  const prep = (await step("hsp_prepare", { payer: ACCOUNT })) as unknown as { typedData: TypedData };
+  const fin = (await step("hsp_finalize", { signature: await PAYER.signTypedData(toViemTypedData(prep.typedData)) })) as unknown as { confirm: unknown };
+  await step("hsp_submit", { confirmed: fin.confirm });
+  await step("hsp_status", {});
+  messages.push(user("I paid the route fee on the payment card.", { hsk: { step: "payment", commitmentId: id, flowId, state: { p: st.p! } } }));
+  return turn(messages, ok(), run);
 }
 
 /** The same, up to the person's verdict signature. */
@@ -240,6 +270,150 @@ describe("a slow or busy model", { timeout: 30_000 }, () => {
       await turn([user("Buy WETH with 5 USDC on Base.")], model(b).model, run, { reserve: () => (u: unknown) => void used.push(u) });
       expect(used, b).toHaveLength(1);
     }
+  });
+});
+
+describe("a model that stops in the middle of a call", { timeout: 30_000 }, () => {
+  for (const b of ["call-hang", "half-call"] as const) {
+    it(`ends its first answer, and runs the call at most once (${b})`, async () => {
+      const { calls, run } = tools();
+      const reply = await turn([user("Buy WETH with 5 USDC on Base.")], model(b).model, run);
+      // Either the call was run, and the answer goes on from it, or it was not and the person is asked to send it again.
+      expect([["seller_offers", "hsp_pay"], []]).toContainEqual(calls);
+      expect(toolsOf(reply)).toEqual(calls);
+      expect(textOf(reply)).toMatch(calls.length > 0 ? /pay the route fee on it\.$/ : new RegExp(`${SLOW_LINE}$`));
+      if (b === "half-call") expect(calls).toEqual([]);
+    });
+
+    it(`goes on after a payment, each tool once (${b})`, async () => {
+      const { calls, run } = tools("partial");
+      const { messages } = await paid(run);
+      calls.length = 0;
+      const reply = await turn(messages, model(b).model, run);
+      expect(calls).toEqual(["verify_best_execution", "verdict"]);
+      expect(toolsOf(reply)).toEqual(["verify_best_execution", "verdict"]);
+      expect(textOf(reply)).toMatch(/The verdict is partial/);
+      // Nothing on screen is left running.
+      for (const p of reply.parts) if (p.type.startsWith("tool-")) expect((p as { state: string }).state).toBe("output-available");
+    });
+  }
+
+  it("waits for a call that is running however the model behaves, and takes its answer once", async () => {
+    const inner = tools("good");
+    const { messages } = await paid(inner.run);
+    inner.calls.length = 0;
+    const run: RunTool = async (name, args) => {
+      if (name === "verify_best_execution") await new Promise((r) => setTimeout(r, 300));
+      return inner.run(name, args);
+    };
+    const reply = await turn(messages, model("ok", "hang").model, run);
+    expect(inner.calls).toEqual(["verify_best_execution", "verdict"]);
+    expect(toolsOf(reply)).toEqual(["verify_best_execution", "verdict"]);
+  });
+
+  it("ends in time when a tool does not answer, and takes it up again when asked", async () => {
+    for (const m of ["ok", "hang"] as const) {
+      const inner = tools("good");
+      const { messages } = await paid(inner.run);
+      inner.calls.length = 0;
+      let stuck = true;
+      const run: RunTool = async (name, args) => (stuck && name === "verify_best_execution" ? new Promise(() => {}) : inner.run(name, args));
+      const from = Date.now();
+      const reply = await turn(messages, model(m).model, run, { answerMs: 500 });
+      expect(Date.now() - from).toBeLessThan(2_000);
+      expect(textOf(reply)).toBe(LATE_LINE);
+      // What was running is closed, not left as running.
+      for (const p of reply.parts) if (p.type.startsWith("tool-")) expect((p as { state: string }).state).toBe("output-error");
+      stuck = false;
+      messages.push(user("Check again"));
+      expect(toolsOf(await turn(messages, model("hang").model, run))).toEqual(["verify_best_execution", "verdict"]);
+    }
+    // A swap that does not answer after a purchase: what was settled is still said.
+    const s = await signed(tools("good").run);
+    const run: RunTool = async (name, args) => (name === "swap_card" ? new Promise(() => {}) : runStubTool(name, args, undefined, { outcome: "good" }));
+    const reply = await turn(s.messages, ok(), run, { answerMs: 500 });
+    expect(textOf(reply)).toMatch(/^You signed the verdict\..*Nothing was settled/);
+    expect(textOf(reply).endsWith(LATE_LINE)).toBe(true);
+    // Nothing was bought yet: the person sends it again.
+    const first = await turn([user("Buy WETH with 5 USDC on Base.")], ok(), async () => new Promise(() => {}), { answerMs: 500 });
+    expect(textOf(first).endsWith(SLOW_LINE)).toBe(true);
+  });
+
+  it("gives every call the server makes an id of its own", async () => {
+    const { run } = tools("bad");
+    const { messages } = await signed(run);
+    await turn(messages, model("hang").model, run);
+    messages.push(user("Try another seller"));
+    await turn(messages, model("hang").model, run);
+    const ids = messages.flatMap((m) => m.parts.flatMap((p) => (p.type.startsWith("tool-") ? [(p as { toolCallId: string }).toolCallId] : [])));
+    expect(ids.length).toBeGreaterThanOrEqual(7);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("says who picked the last seller as it was", async () => {
+    const { run } = tools("bad");
+    const messages = (await signed(run)).messages;
+    await turn(messages, ok(), run);
+    for (let sale = 2; sale <= 3; sale++) {
+      messages.push(user("Try another seller"));
+      const reply = await turn(messages, model("hang").model, run);
+      const rule = (outputOf(reply, "next_seller").card as { choice: { rule: string; name: string } }).choice;
+      expect(textOf(reply)).toBe(`${rule.name} ${sale === 2 ? "was picked by the block's hash" : "is the only seller left"}. The payment card is open: pay the route fee on it.`);
+      expect(rule.rule).toBe(sale === 2 ? "block_hash" : "only_one_left");
+      if (sale === 3) break;
+      // Pay for it, sign its refund, and come back to the choice.
+      const id = outputOf(reply, "next_seller").commitmentId;
+      const flowId = (outputOf(reply, "hsp_pay").card as { flowId: string }).flowId;
+      const checked = await payFor(messages, run, id, flowId);
+      const typed = (outputOf(checked, "verdict").card as { typedData: TypedData }).typedData;
+      messages.push(user("I signed the verdict.", { hsk: { step: "verdict", commitmentId: id, signature: await PAYER.signTypedData(toViemTypedData(typed)) } }));
+      await turn(messages, ok(), run);
+    }
+  });
+});
+
+describe("what the person says instead", { timeout: 30_000 }, () => {
+  it("runs nothing on the server for other words after a payment or a signature", async () => {
+    // Paid, and the check not yet run.
+    const a = tools();
+    const p = await paid(a.run);
+    a.calls.length = 0;
+    const m1 = model("hang");
+    const r1 = await turn([...p.messages, said("The check is next."), user("What is the weather?")], m1.model, a.run);
+    expect([a.calls, toolsOf(r1), m1.calls.length]).toEqual([[], [], 1]);
+    // Signed, and the settlement refused the first time.
+    const b = tools("good", (name) => (name === "settle_and_record" ? { ok: false, error: "rate_limited", message: "Too many checks right now." } : undefined));
+    const s = await signed(b.run);
+    await turn(s.messages, ok(), b.run);
+    b.calls.length = 0;
+    for (const words of ["What is the weather?", "Why?", "Is it recorded?", "Swap on the best route you found", "Try another seller"]) {
+      const m2 = model("hang");
+      const r2 = await turn([...s.messages, user(words)], m2.model, b.run);
+      expect([b.calls, toolsOf(r2), m2.calls.length], words).toEqual([[], [], 1]);
+    }
+    // Settled after a purchase, and the swap refused: only words to go on open it, and those need no model.
+    let busy = true;
+    const c = tools("good", (name) => (name === "swap_card" && busy ? { ok: false, error: "rate_limited", message: "Too many checks right now." } : undefined));
+    const t = await signed(c.run);
+    await turn(t.messages, ok(), c.run);
+    busy = false;
+    c.calls.length = 0;
+    for (const words of ["Why?", "What happened to my fee?"]) {
+      const m3 = model("hang");
+      const r3 = await turn([...t.messages, user(words)], m3.model, c.run);
+      expect([c.calls, toolsOf(r3), m3.calls.length], words).toEqual([[], [], 1]);
+    }
+    const m4 = model("hang");
+    expect([toolsOf(await turn([...t.messages, user("Try again")], m4.model, c.run)), m4.calls.length]).toEqual([["swap_card"], 0]);
+  });
+
+  it("asks a busy model once, though the client would try again by itself", async () => {
+    const { run } = tools();
+    const m = model("busy");
+    const from = Date.now();
+    await turn([user("Buy WETH with 5 USDC on Base.")], m.model, run, { modelWaitMs: 8_000, modelTotalMs: 9_000 });
+    expect(m.calls).toHaveLength(1);
+    expect(Date.now() - from).toBeLessThan(1_500);
   });
 });
 
