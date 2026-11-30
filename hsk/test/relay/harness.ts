@@ -31,11 +31,17 @@ export type FakeChain = EscrowChain & {
   payments: Map<string, { status: "success" | "reverted"; transfers: { from: Address; value: bigint }[] }>;
   onChainOrders: Map<string, { status: number; seller: Address; amount: bigint; promiseHash: Hex }>;
   sent: RegisterArgs[];
+  /** EIP-3009 authorizations used on chain, as "payer:nonce" (lower case). */
+  usedAuthorizations: Set<string>;
+  /** How far the chain's latest block lags behind the relay's clock (ms). */
+  lagMs: number;
   /** Pays as HSP's gateway would: moves `value` from the payer to the escrow in one transaction. */
-  pay(payer: Address, value: bigint): Hex;
+  pay(payer: Address, value: bigint, nonce?: Hex): Hex;
 };
 
-export function fakeChain(input: { registrar: Address; decimals?: number; chainId?: number; token?: Address }): FakeChain {
+export function fakeChain(input: { registrar: Address; decimals?: number; chainId?: number; token?: Address; clock?: () => number }): FakeChain {
+  const clock = input.clock ?? Date.now;
+  const usedAuthorizations = new Set<string>();
   const balances = new Map<string, bigint>();
   const payments: FakeChain["payments"] = new Map();
   const onChainOrders: FakeChain["onChainOrders"] = new Map();
@@ -44,13 +50,16 @@ export function fakeChain(input: { registrar: Address; decimals?: number; chainI
   let nonce = 0;
   const key = (orderId: string, buyer: string) => `${orderId.toLowerCase()}:${buyer.toLowerCase()}`;
   const nextHash = (label: string) => keccak256(toHex(`${label}:${nonce++}`));
-  return {
+  const chain: FakeChain = {
     balances,
     payments,
     onChainOrders,
     sent,
-    pay(payer, value) {
+    usedAuthorizations,
+    lagMs: 0,
+    pay(payer, value, nonce) {
       const hash = nextHash("payment");
+      if (nonce) usedAuthorizations.add(`${payer}:${nonce}`.toLowerCase());
       balances.set(payer.toLowerCase(), (balances.get(payer.toLowerCase()) ?? 0n) - value);
       payments.set(hash, { status: "success", transfers: [{ from: payer, value }] });
       return hash;
@@ -75,7 +84,12 @@ export function fakeChain(input: { registrar: Address; decimals?: number; chainI
       onChainOrders.set(key(args.orderId, args.buyer), { status: 1, seller: args.seller, amount: args.amount, promiseHash: args.promiseHash });
       return { status: "success", blockNumber: 1n, registered: true };
     },
+    authorization: async (_token, authorizer, nonce) => ({
+      used: usedAuthorizations.has(`${authorizer}:${nonce}`.toLowerCase()),
+      blockTimestamp: BigInt(Math.floor((clock() - chain.lagMs) / 1000)),
+    }),
   };
+  return chain;
 }
 
 export type Harness = {
@@ -100,11 +114,11 @@ export async function startHarness(
 ): Promise<Harness> {
   const router = privateKeyToAccount(generatePrivateKey());
   const registrar = privateKeyToAccount(generatePrivateKey());
-  const chain = fakeChain({ registrar: registrar.address, ...options.chain });
-  const fake = await startFakeHsp({ chainId: CHAIN_ID, onSubmit: async (o) => chain.pay(o.payer, BigInt(o.valueRaw)), ...options.fake });
-  const dataDir = mkdtempSync(join(tmpdir(), "hsk-relay-test-"));
   let offset = 0;
   const clock = () => Date.now() + offset;
+  const chain = fakeChain({ registrar: registrar.address, clock, ...options.chain });
+  const fake = await startFakeHsp({ chainId: CHAIN_ID, clock, onSubmit: async (o) => chain.pay(o.payer, BigInt(o.valueRaw), o.nonce), ...options.fake });
+  const dataDir = mkdtempSync(join(tmpdir(), "hsk-relay-test-"));
   const logs: Record<string, unknown>[] = [];
   const log = (event: Record<string, unknown>) => void logs.push(event);
   const build = () => {
