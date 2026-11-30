@@ -1,0 +1,40 @@
+# The HSP relay (hsk/relay/server.ts). Its own user, code folder, env file, ledger folder and loopback port, apart
+# from anything else on the server. Outside traffic reaches it through an existing cloudflared tunnel; no port is
+# opened. Install, restart and reboot checks: hsk/relay/README.md.
+
+[Unit]
+Description=DeSpell HSK relay (HSP MCP relay, router promise signer, escrow registrar)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=despell-hsk
+Group=despell-hsk
+WorkingDirectory=/opt/despell-hsk-agent/app
+EnvironmentFile=/etc/despell-hsk-agent/agent.env
+# Node 24 runs the TypeScript directly. Check the path with `command -v node`.
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning hsk/relay/server.ts
+Restart=on-failure
+RestartSec=5
+# Exit code 2 is a settings problem (a missing secret): starting again would fail the same way.
+RestartPreventExitStatus=2
+# The ledger (one register per HSP payment) lives here and survives restarts and reboots. The relay reads it
+# through STATE_DIRECTORY.
+StateDirectory=despell-hsk-agent
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
