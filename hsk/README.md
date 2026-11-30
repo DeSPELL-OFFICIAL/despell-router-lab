@@ -398,6 +398,7 @@ Errors: the state errors, `payment_missing`, `payment_not_confirmed`, `commitmen
     "why": { "promise": "The seller promised at least … the promise was kept.",
              // the difference in the rows first (sold.diffBps), then what counts of it (sold.judgedDiffBps) when that is less:
              // "… 25 bps short of the best found at block N; 15 bps of that count after the allowance, more than the promised 10 bps."
+             // A broken promise is a refund however the route ranked, so then only the difference is said.
              "bestExecution": "The sold route was 6 bps short of the best found at block 64138020, inside what is allowed." },
     "comparison": { … },                 // the same_block_comparison card this verdict used
     "signer": "0x…",                     // the payer from hsp_pay; only this address's signature is accepted

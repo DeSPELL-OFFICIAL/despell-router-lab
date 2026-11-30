@@ -824,6 +824,7 @@ export function createHskTools(config: HskToolsConfig) {
   /**
     Was it the best: the sold route against every route measured at block N. Says nothing about the fee. The first
     number is the difference in the rows (and in the TCA); what the verdict counts of it comes after, when it is less.
+    A broken promise is a refund however the route ranked, so then the rank is said and not weighed.
   */
   function bestReason(check: BuyerCheck): string {
     const { sold, blockNumber: block } = check;
@@ -831,6 +832,7 @@ export function createHskTools(config: HskToolsConfig) {
     if (sold.diffBps === null) return `The sold route gave nothing at block ${block}, nor did any other.`;
     if (sold.diffBps === 0) return `The sold route gave the best output found at block ${block}.`;
     const short = `The sold route was ${-sold.diffBps} bps short of the best found at block ${block}`;
+    if (!check.promise.kept) return `${short}.`;
     if (sold.verdict === "best") return `${short}, inside what is allowed.`;
     const counted = sold.judgedDiffBps === null || sold.judgedDiffBps === sold.diffBps ? "," : `; ${-sold.judgedDiffBps} bps of that count after the allowance,`;
     return `${short}${counted} ${sold.verdict === "within_tolerance" ? "inside" : "more than"} the promised ${check.toleranceBps} bps.`;
