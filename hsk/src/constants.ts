@@ -1,0 +1,82 @@
+/*
+  Fixed values of the demo market. One pair on one chain: Base USDC -> WETH.
+  Changing a value here changes what the seller may promise and what the buyer
+  accepts, so every reader of a commitment checks it against these.
+*/
+
+import type { Address } from "viem";
+
+export const BASE_CHAIN_ID = 8453;
+export const BASE_NAME = "Base";
+export const DEFAULT_BASE_RPC_URL = "https://mainnet.base.org";
+
+export type TokenInfo = { readonly symbol: string; readonly address: Address; readonly decimals: number };
+
+export const BASE_USDC: TokenInfo = { symbol: "USDC", address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6 };
+export const BASE_WETH: TokenInfo = { symbol: "WETH", address: "0x4200000000000000000000000000000000000006", decimals: 18 };
+
+/** Sell amount bounds, USDC base units: 1 to 100 USDC. */
+export const MIN_SELL_RAW = 1_000_000n;
+export const MAX_SELL_RAW = 100_000_000n;
+
+/**
+  The address every same-block simulation runs from. It is a public Base address
+  that holds plenty of USDC; nobody here holds its key and nothing is ever sent
+  from it. Simulating from it lets the comparison run whether or not the person's
+  own wallet holds USDC (no state override needed). Vendor calldata for the
+  comparison is built with this address as sender and recipient, so it is never
+  reused for a real swap: the swap card fetches the route again for the person's
+  own address.
+*/
+export const SIM_TAKER: Address = "0x3304E22DDaa22bCdC5fCa2269b418046aE7b566A";
+
+/** The route fee the buyer pays the seller through HSP, in the settlement token (6 decimals): 0.10. */
+export const ROUTE_FEE_RAW = 100_000n;
+export const ROUTE_FEE_USD = "0.10";
+export const ROUTE_FEE_DECIMALS = 6;
+
+/** Tolerance the seller offers on an honest sale (and on the bad one, which claims to be honest). */
+export const HONEST_TOLERANCE_BPS = 10;
+
+/** Partial verdict: sellerShareBps = 10000 + diffBps * k, clamped to 1..9999. */
+export const PARTIAL_SHARE_K = 200;
+
+/**
+  The buyer counts a shortfall of 1 or 2 bps as best. The seller and the buyer
+  fetch vendor quotes seconds apart, and the same vendor's fresh calldata is often
+  a bit better; that alone should not turn an honest sale into a partial one.
+*/
+export const NOISE_BAND_BPS = 2;
+
+/** Promise lifetime. The relay refuses a promise that expires in under 300 seconds (the HSP quote lasts 5 minutes). */
+export const DEFAULT_TTL_SECONDS = 600;
+export const MIN_TTL_SECONDS = 300;
+export const MAX_TTL_SECONDS = 3600;
+
+export function ttlSeconds(raw: string | undefined): number {
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= MIN_TTL_SECONDS && value <= MAX_TTL_SECONDS ? value : DEFAULT_TTL_SECONDS;
+}
+
+/** HashKey Chain mainnet, where the verdict and its TCA record are written. */
+export const HSK_CHAIN_ID = 177;
+export const HSK_CHAIN_NAME = "HashKey Chain";
+export const DEFAULT_HSK_RPC_URL = "https://mainnet.hsk.xyz";
+
+/** Explorer links by chain id. */
+export const EXPLORERS: Readonly<Record<number, string>> = {
+  8453: "https://basescan.org",
+  177: "https://hashkey.blockscout.com",
+  11155111: "https://sepolia.etherscan.io",
+};
+
+export const CHAIN_NAMES: Readonly<Record<number, string>> = {
+  8453: "Base",
+  177: "HashKey Chain",
+  133: "HashKey Chain Testnet",
+  11155111: "Ethereum Sepolia",
+};
+
+export function chainName(id: number): string {
+  return CHAIN_NAMES[id] ?? `Chain ${id}`;
+}

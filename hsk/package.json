@@ -1,0 +1,26 @@
+{
+  "name": "@despell-lab/hsk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HashKey Chain Seoul: a seller router's signed best-execution promise, the buyer's same-block check, and the verdict an escrow settles.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "live-check": "node scripts/live-check.ts"
+  },
+  "dependencies": {
+    "viem": "2.57.19"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3"
+  }
+}

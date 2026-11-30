@@ -112,3 +112,17 @@ jobs:
       - name: xlayer · forge test
         working-directory: xlayer/contracts
         run: forge test
+
+      - name: Cache hsk contract dependencies
+        uses: actions/cache@v4
+        with:
+          path: hsk/contracts/lib
+          key: hsk-contracts-lib-${{ hashFiles('hsk/contracts/scripts/install-deps.sh') }}
+      - name: hsk · dependencies (pinned in install-deps.sh)
+        run: hsk/contracts/scripts/install-deps.sh
+      - name: hsk · forge fmt
+        working-directory: hsk/contracts
+        run: forge fmt --check src script test
+      - name: hsk · forge test
+        working-directory: hsk/contracts
+        run: forge test
