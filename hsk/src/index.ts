@@ -16,7 +16,7 @@ export { sellerRound, offerCommitment, MIN_MEASURED_ROUTES } from "./seller.ts";
 export * from "./sellers.ts";
 export type { MarketDeps, SellerOffer, SellerResult, SellerRound } from "./seller.ts";
 export { askBuyerQuotes, buyerCheck, checkPromise, isPromiseCheck, sealBuyerQuotes, swapRouteFor, SOLD_LABEL } from "./buyer.ts";
-export type { BuyerCheck, CheckRow, BuyerResult, PromiseCheck } from "./buyer.ts";
+export type { BuyerCheck, CheckRow, BuyerResult, PromiseCheck, Uncompared } from "./buyer.ts";
 export * from "./verdict.ts";
 export * from "./hsp.ts";
 export * from "./escrow.ts";

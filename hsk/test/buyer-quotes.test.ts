@@ -215,8 +215,11 @@ test("with too few of the buyer's routes there is no offer, so nobody pays for a
       assert.equal(orders(), 0);
     }
   }
-  // One route that gives something, and enough routes in all, is a check: an offer, and after paying a comparison.
-  const { tools } = shop({ pick: 0, buyerOut: (name, _t, out) => (name === "KyberSwap" ? out : 0n) });
+  // One that gives something and two that give nothing are two routes with Alder's own: no comparison either.
+  const one = (await shop({ pick: 0, buyerOut: (name, _t, out) => (name === "KyberSwap" ? out : 0n) }).tools.run("seller_offers", OFFER)) as Answer;
+  assert.deepEqual([one.ok, one.error], [false, "not_enough_candidates"]);
+  // Two that give something are enough: an offer, and after paying a comparison.
+  const { tools } = shop({ pick: 0, buyerOut: (name, _t, out) => (name === "LI.FI" ? 0n : out) });
   const talk = new Talk(tools);
   await talk.offer();
   await talk.pay();

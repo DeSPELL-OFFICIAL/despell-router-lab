@@ -31,7 +31,7 @@ export async function readBlockHash(rpc: RpcOptions, block: bigint): Promise<Hex
 /** How many random bytes are appended to a seller's calldata. */
 export const HIDING_TAIL_BYTES = 32;
 
-/** Fewer measured routes than this is not a comparison. */
+/** Fewer routes that gave something at block N than this is not a comparison. */
 export const MIN_MEASURED_ROUTES = 3;
 
 export type MarketDeps = {

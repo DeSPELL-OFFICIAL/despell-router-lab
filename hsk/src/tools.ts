@@ -13,7 +13,7 @@
 */
 
 import { encodeFunctionData, getAddress, isAddress, isAddressEqual, isHex, recoverTypedDataAddress, size, type Address, type Hex } from "viem";
-import { askBuyerQuotes, buyerCheck, isPromiseCheck, sealBuyerQuotes, soldJudgement, type BuyerCheck, type BuyerFailure } from "./buyer.ts";
+import { askBuyerQuotes, buyerCheck, isPromiseCheck, sealBuyerQuotes, soldJudgement, type BuyerCheck, type BuyerFailure, type CheckRow, type PromiseCheck } from "./buyer.ts";
 import { isCommitmentId, readBuyerQuotes, readCommitment, type BuyerQuotes, type Commitment } from "./commitment.ts";
 import { MAX_COMMITMENT_TOKEN_CHARS, stateBagOf, type StateBag, type StateSigner, type StateSlot } from "./state.ts";
 import {
@@ -147,7 +147,7 @@ const MESSAGES: Record<string, string> = {
   amount_out_of_range: "The amount must be between 1 and 100 USDC.",
   no_vendor_quotes: "No swap vendor answered with a route. Try again in a minute.",
   block_unavailable: "The node no longer has the promised block. Ask the seller for a new commitment.",
-  not_enough_candidates: "Fewer than three routes could be measured at that block, so there is no comparison.",
+  not_enough_candidates: "The promise was kept, but fewer than three routes (one of them the buyer's own) gave something at that block, so there is no comparison and no verdict. Without a verdict, anyone can return the fee to the buyer after the escrow's deadline.",
   simulation_unavailable: "The Base node could not simulate the routes right now.",
   insufficient_balance: "The simulation address no longer holds enough USDC at that block.",
   state_missing: "This step needs the state of an earlier step of this commitment (args.state); it is not there.",
@@ -158,7 +158,7 @@ const MESSAGES: Record<string, string> = {
   commitment_expired: "The promise has expired. Ask the seller for a new commitment.",
   payment_missing: "Pay the route fee first (hsp_pay): the verdict names the escrow order of that payment.",
   payment_not_confirmed: "The HSP payment is not confirmed and registered with the escrow yet.",
-  no_best_route: "No route received anything at that block, so there is no TCA record to sign.",
+  no_best_route: "No route received anything at that block, so there is no TCA record to sign and no verdict. Without a verdict, anyone can return the fee to the buyer after the escrow's deadline.",
   verdict_missing: "Ask for the verdict first (verdict); its signature is what settles.",
   bad_signature: "The verdict signature is not from the buyer who paid.",
   account_invalid: "The account must be an EVM address.",
@@ -505,6 +505,32 @@ export function createHskTools(config: HskToolsConfig) {
     };
   }
 
+  function rowView(row: CheckRow) {
+    return {
+      label: row.label,
+      sold: row.sold,
+      source: row.source,
+      vendor: row.vendor,
+      name: row.name,
+      out: row.out === null ? null : amountView(BigInt(row.out), BASE_WETH),
+      diffBps: row.diffBps,
+      verdict: row.verdict,
+      routeHash: row.routeHash,
+      gasUsed: row.gasUsed,
+      revert: row.revert === null ? null : untrusted(row.revert),
+    };
+  }
+
+  function promiseView(promise: PromiseCheck) {
+    return {
+      promised: amountView(BigInt(promise.promisedOut), BASE_WETH),
+      measured: promise.measuredOut === null ? null : amountView(BigInt(promise.measuredOut), BASE_WETH),
+      shortBps: promise.shortBps,
+      kept: promise.kept,
+      noiseBand: promise.noiseBand,
+    };
+  }
+
   function comparisonCard(check: BuyerCheck, loaded: Loaded) {
     return {
       kind: "same_block_comparison",
@@ -514,27 +540,9 @@ export function createHskTools(config: HskToolsConfig) {
       blockNumber: check.blockNumber,
       basis: "WETH received at block N, eth_simulateV1, approve + swap per route",
       toleranceBps: check.toleranceBps,
-      rows: check.rows.map((row) => ({
-        label: row.label,
-        sold: row.sold,
-        source: row.source,
-        vendor: row.vendor,
-        name: row.name,
-        out: row.out === null ? null : amountView(BigInt(row.out), BASE_WETH),
-        diffBps: row.diffBps,
-        verdict: row.verdict,
-        routeHash: row.routeHash,
-        gasUsed: row.gasUsed,
-        revert: row.revert === null ? null : untrusted(row.revert),
-      })),
+      rows: check.rows.map(rowView),
       best: check.best ? { label: check.best.label, vendor: check.best.vendor, name: check.best.name, routeHash: check.best.routeHash, out: amountView(BigInt(check.best.out), BASE_WETH) } : null,
-      promise: {
-        promised: amountView(BigInt(check.promise.promisedOut), BASE_WETH),
-        measured: check.promise.measuredOut === null ? null : amountView(BigInt(check.promise.measuredOut), BASE_WETH),
-        shortBps: check.promise.shortBps,
-        kept: check.promise.kept,
-        noiseBand: check.promise.noiseBand,
-      },
+      promise: promiseView(check.promise),
       sold: check.sold,
       tca: check.tca ? { message: check.tca, structHash: check.tcaHash } : null,
       vendorFailures: check.vendorFailures.map((f) => ({ vendor: f.vendor, reason: untrusted(f.reason) })),
@@ -545,7 +553,11 @@ export function createHskTools(config: HskToolsConfig) {
   /** The comparison for the commitment, measured now, and its signed token. The routes in it were fixed with the offers. */
   async function runCheck(loaded: Loaded): Promise<{ check: BuyerCheck; token: string; digest: string } | ToolAnswer> {
     const result = await buyerCheck(loaded.commitment, loaded.round.buyer, market);
-    if (!result.ok) return refuse(result.error satisfies BuyerFailure);
+    if (!result.ok) {
+      // Too little to compare: what was measured, and the promise, so the page counts the same (the fee was paid).
+      const u = result.uncompared;
+      return refuse(result.error satisfies BuyerFailure, u ? { uncompared: { ...revealed(loaded), blockNumber: u.blockNumber, rows: u.rows.map(rowView), promise: promiseView(u.promise) } } : {});
+    }
     const token = signCheck(loaded, result.check);
     const read = signer!.read<CheckState>("k", token);
     return { check: result.check, token, digest: read.ok ? read.digest : "" };

@@ -30,7 +30,7 @@ const OFFER = { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 
 /** What a route gives: base units, or "revert". `paid` is true once the fee is paid (a node that answers differently). */
 type Give = (route: { readonly who: "buyer" | "seller"; readonly name: string; readonly sold: boolean; readonly paid: boolean; readonly out: bigint }) => bigint | "revert";
 
-function shop(options: { pick: number; give?: Give; buyerFails?: readonly QuoteVendor[] }) {
+function shop(options: { pick: number; give?: Give; buyerFails?: readonly QuoteVendor[]; sellerFails?: readonly QuoteVendor[] }) {
   const leg = { chainId: 8453, sellToken: BASE_USDC.address, buyToken: BASE_WETH.address, sellAmount: 5_000_000n, taker: SIM_TAKER };
   const now = { paid: false };
   const route = (prefix: string, vendor: QuoteVendor): RouteCandidate => ({ ...uniswapDirectRoute(leg, "x", 500), label: `${prefix}_${vendor.toLowerCase().replace(/[^a-z]/gu, "")}`, vendor, name: vendor, to: getAddress(CONTRACTS[vendor]), data: (prefix === "buyer" ? "0xb0b0b0b0" : "0x5e115e11") as Hex, quotedOut: 1n });
@@ -49,7 +49,7 @@ function shop(options: { pick: number; give?: Give; buyerFails?: readonly QuoteV
       blockHash: async () => `0x${options.pick.toString(16).padStart(64, "0")}`,
       balance: async () => ({ ok: true, balance: 10n ** 12n }),
       quote: async (_l, prefix, only) => {
-        const failing = prefix === "buyer" ? (options.buyerFails ?? []) : [];
+        const failing = (prefix === "buyer" ? options.buyerFails : options.sellerFails) ?? [];
         return { candidates: VENDORS.filter((v) => ((only ?? VENDORS) as readonly string[]).includes(v) && !failing.includes(v)).map((v) => route(prefix, v)), failures: failing.map((vendor) => ({ vendor, reason: "http_500" })) };
       },
       measure: async (_l, r) => {
@@ -96,6 +96,15 @@ test("before paying: routes of the buyer's that reverted or gave nothing do not 
   }
 });
 
+test("before paying: a seller with three routes of its own is not offered when none of the buyer's gave anything", async () => {
+  // Cedar alone (Alder and Birch have no quote): three routes, all the seller's.
+  for (const bad of ["revert", 0n] as const) {
+    const { call, orders } = shop({ pick: 0, sellerFails: ["LI.FI", "OpenOcean"], give: (r) => (r.who === "buyer" ? bad : r.out) });
+    const answer = await call("seller_offers", OFFER);
+    assert.deepEqual([answer.ok, answer.error, orders()], [false, "not_enough_candidates", 0], String(bad));
+  }
+});
+
 test("before paying: with enough that gave something there is an offer, and the others are named as failures after paying, not as rows", async () => {
   for (const bad of ["revert", 0n] as const) {
     for (const pick of [0, 1, 2]) {
@@ -117,12 +126,21 @@ test("after paying: a promise kept, but fewer than three routes that gave someth
   // Only a node that answers otherwise than before can do this: the same routes at the same block.
   for (const bad of ["revert", 0n] as const) {
     const s = shop({ pick: 0, give: (r) => (r.paid && r.who === "buyer" && r.name !== "KyberSwap" ? bad : r.out) });
-    assert.equal((await s.call("seller_offers", OFFER)).ok, true);
+    const offered = (await s.call("seller_offers", OFFER)).card!;
     await s.pay();
     for (const tool of ["verify_best_execution", "verdict"]) {
       const answer = await s.call(tool);
       assert.deepEqual([answer.ok, answer.error], [false, "not_enough_candidates"], `${bad} ${tool}`);
       assert.match(answer.message!, /deadline/iu, "says where the fee goes when there is no verdict");
+      // The page can count the same: the promise opened (its hash is the one shown before), the rows, and what they gave.
+      const u = (answer as Record<string, any>).uncompared;
+      assert.equal(u.promiseHash, offered.promiseHash);
+      assert.equal(u.promiseDoc.message.promisedOut, u.promise.promised.raw);
+      assert.deepEqual([u.promise.kept, u.promise.measured.raw, u.blockNumber], [true, u.promise.promised.raw, offered.blockNumber]);
+      assert.deepEqual(u.rows.map((r: any) => [r.source, r.name]), [["sold", "LI.FI"], ["buyer", "LI.FI"], ["buyer", "KyberSwap"], ["buyer", "OpenOcean"]]);
+      assert.equal(u.rows[0].routeHash, u.route.routeHash);
+      assert.deepEqual(usable(u).map((r: any) => r.name), ["LI.FI", "KyberSwap"]);
+      assert.equal("card" in answer || "state" in answer, false, "nothing to sign");
     }
   }
 });
