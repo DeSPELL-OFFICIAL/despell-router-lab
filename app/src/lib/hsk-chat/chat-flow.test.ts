@@ -506,6 +506,39 @@ describe("tool runner edges", () => {
     expect(dropStrayToolParts([u, keep, empty])).toEqual([u, keep]);
   });
 
+  it("calls a refused step once, tells the person, and calls it again only after they ask", async () => {
+    const calls: string[] = [];
+    let refuse = true;
+    const run: RunTool = async (name, args) => {
+      calls.push(name);
+      if (name === "verify_best_execution" && refuse) return { ok: false, error: "simulation_unavailable", message: "x" };
+      return runStubTool(name, args);
+    };
+    const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
+    const first = await turn(messages, run);
+    const [offers, pay] = toolParts(first);
+    const id = offers.output.commitmentId!;
+    const flowId = (pay.output as { card: { flowId: string } }).card.flowId;
+    const { p } = await payOnCard(id, flowId, stateOf(messages, id), generatePrivateKey());
+    messages.push(user("I paid.", { hsk: { step: "payment", commitmentId: id, flowId, state: { p } } }));
+    expect(toolParts(await turn(messages, run)).map((x) => x.type)).toEqual(["tool-verify_best_execution"]);
+    expect(calls.filter((c) => c === "verify_best_execution")).toHaveLength(1);
+    refuse = false;
+    messages.push(user("Check again"));
+    expect(toolParts(await turn(messages, run)).map((x) => x.type)).toEqual(["tool-verify_best_execution", "tool-verdict"]);
+  });
+
+  it("ends on refused offers without opening anything, and takes a new request", async () => {
+    let refuse = true;
+    const run: RunTool = async (name, args) => (name === "seller_offers" && refuse ? { ok: false, error: "not_enough_candidates", message: "x" } : runStubTool(name, args));
+    const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
+    expect(toolParts(await turn(messages, run)).map((x) => x.type)).toEqual(["tool-seller_offers"]);
+    expect(flowState(eventsFromMessages(messages))).toMatchObject({ stage: "start", next: ["seller_offers"], commitmentId: null });
+    refuse = false;
+    messages.push(user("Try again: buy WETH with 5 USDC on Base."));
+    expect(toolParts(await turn(messages, run)).map((x) => x.type)).toEqual(["tool-seller_offers", "tool-hsp_pay"]);
+  });
+
   it("stops the automatic step when the tools answer rate_limited, instead of calling them again", async () => {
     const calls: string[] = [];
     const run: RunTool = async (name, args) => {
