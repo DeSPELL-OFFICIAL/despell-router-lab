@@ -4,6 +4,7 @@
     sold route best (or short by 1-2 bps, the noise band)  -> buy      kind 0, sellerShareBps 10000
     sold route within tolerance                            -> partial  kind 1, 10000 + diffBps * 200, clamped to 1..9999
     sold route worse than tolerance, or reverted           -> refund   kind 2, sellerShareBps 0
+    sold route gave less than promised (over 2 bps)        -> refund   whatever the comparison says (buyer.ts soldJudgement)
 
   The escrow does not judge the comparison (it cannot see Base); it checks only
   that the order's buyer signed. So this mapping is the buyer's own rule, and the

@@ -206,6 +206,9 @@ router address), `hsp_unavailable`, `hsp_not_configured`, `quote_expired` (run `
         "routeHash": "0x…", "gasUsed": 151234 | null, "revert": { "untrusted_text": "…" } }
     ],
     "best": { "label": "buyer_lifi", "routeHash": "0x…", "out": { … } },
+    // was the promise kept: the sold route at block N against promisedOut
+    "promise": { "promised": { … }, "measured": { … } | null, "shortBps": 0 | -10 | null, "kept": true, "noiseBand": false },
+    // was it the best: the sold route against every route at block N
     "sold": { "verdict": "best", "rawVerdict": "within_tolerance", "diffBps": -6, "sellerDiffBps": 0,
               "judgedDiffBps": 0, "freshAllowance": true, "noiseBand": false },
     "tca": { "message": { chainId, blockNumber, routeHash, bestRouteHash, routeOut, bestOut, diffBps }, "structHash": "0x…" },
@@ -222,6 +225,14 @@ Rows, all measured at block N from the same address:
 - `seller`: every other route the seller measured, with the same calldata (carried in `c`). The same calldata at the
   same block gives exactly what it gave the seller, so this part of the comparison is deterministic.
 - `buyer`: the buyer's own quotes from LI.FI, KyberSwap and OpenOcean, fetched now and never taken from the seller.
+
+The seller signed two things, and the buyer answers them separately:
+
+- **Was the promise kept?** (`promise`) The sold route's output at block N against the promised output. The same calldata
+  at the same block gives exactly what it gave the seller, so an honest promise is kept to the unit. `shortBps` is 0 when
+  it gave at least what was promised; `kept` is false when it gave more than 2 bps less, or reverted (`measured: null`).
+  **A broken promise is a full refund, however the route ranks.**
+- **Was it the best?** (`sold`) The sold route against every route measured at block N, below.
 
 At least three rows must be measured or the tool refuses (`not_enough_candidates`).
 `diffBps = -ceil((bestOut - out) * 10000 / bestOut)`, so any shortfall is at least -1.
@@ -263,7 +274,10 @@ Errors: the state errors, `commitment_expired` (block passed: ask for a new comm
     "clamped": false,                    // true when the partial formula fell below 1
     "seller": { "raw": "100000", "formatted": "0.10", "token": "USDC" },
     "buyer":  { "raw": "0", "formatted": "0", "token": "USDC" },
-    "reason": "Sold route gave the best output at block 64138020.",
+    "reason": "Sold route gave the best output at block 64138020.",   // the one line that decided the verdict
+    "promiseKept": true,                 // same as comparison.promise.kept; false always means "refund"
+    "why": { "promise": "The seller promised at least … the promise was kept.",
+             "bestExecution": "The sold route gave the best output at block 64138020." },
     "comparison": { … },                 // the same_block_comparison card this verdict used
     "signer": "0x…",                     // the payer from hsp_pay; only this address's signature is accepted
     "typedData": { "domain": { "name": "DeSpellBestExecution", "version": "1" }, "types": {…}, "primaryType": "Verdict", "message": {…} },
@@ -276,6 +290,10 @@ Errors: the state errors, `commitment_expired` (block passed: ask for a new comm
 The person signs `typedData` with `eth_signTypedData_v4` from `signer`. Without `state.k`, `verdict` compares first
 and returns that comparison in `comparison` and `state.k`. The verdict follows from `k` and `p` alone, so the same
 state gives the same `digest` on any instance, any number of times.
+
+A card shows `verdict` only if it agrees with the comparison: `promiseKept` false means `refund`; otherwise `sold.verdict`
+`best` means `buy`, `within_tolerance` means `partial`, `worse` and `reverted` mean `refund`. A `k` signed before the
+promise was checked is refused (`state_invalid`): compare again.
 
 Errors: the state errors (`state_missing` for `p`: run `hsp_pay` and pay first, the verdict names the escrow order),
 `payment_not_confirmed`, plus the `verify_best_execution` errors.
