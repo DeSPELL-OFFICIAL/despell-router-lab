@@ -4,7 +4,7 @@
 # Only names listed in relay.env.example (commented defaults included) are taken.
 #
 #   from an admin machine (value on the clipboard):  pbpaste | ssh <server> 'sudo despell-hsk-set-env HSK_RELAY_SHARED_SECRET'
-#   then:                                            sudo systemctl restart despell-hsk-agent
+#   when it is decided to switch it on:              sudo systemctl restart despell-hsk-agent
 set -euo pipefail
 
 ENV_FILE=/etc/despell-hsk-agent/agent.env
@@ -28,4 +28,4 @@ chmod 600 "$TMP"
 KEY="$KEY" VALUE="$VALUE" awk 'BEGIN { k = ENVIRON["KEY"]; v = ENVIRON["VALUE"] } index($0, k "=") == 1 { print k "=" v; next } { print }' "$ENV_FILE" >"$TMP"
 chown root:root "$TMP"
 mv "$TMP" "$ENV_FILE"
-echo "$KEY: set (${#VALUE} characters). Apply: sudo systemctl restart despell-hsk-agent"
+echo "$KEY: set (${#VALUE} characters). The running relay keeps the old value; only when it is decided to switch this on: sudo systemctl restart despell-hsk-agent"
