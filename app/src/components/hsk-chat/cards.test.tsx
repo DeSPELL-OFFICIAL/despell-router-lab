@@ -236,7 +236,8 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
   });
 
   describe("record on HashKey Chain", () => {
-    const ESCROW177 = "0x321d000000000000000000000000000000000484" as Hex;
+    // The record contract deployed on HashKey Chain (hsk/README.md).
+    const ESCROW177 = "0x321dB6a8b9eB320c761a8f801FE4757e60f2484A" as Hex;
     async function readyRecord() {
       const w = await walk("good");
       const m = w.verdict.typedData.message as Record<string, unknown>;
@@ -291,6 +292,8 @@ describe("/hsk cards", { timeout: 30_000 }, () => {
       const otherVerdict: VerdictCard = { ...w.verdict, typedData: { ...w.verdict.typedData, message: { ...w.verdict.typedData.message, sellerShareBps: 1 } } };
       expect(checkRecord(card, otherVerdict, w.payer.address).ok).toBe(false);
       expect(checkRecord({ ...card, record: { ...card.record, status: "not_deployed", tx: null } }, w.verdict, w.payer.address).ok).toBe(false);
+      // The tool's own escrow field cannot vouch for the target: another contract named in both places is refused.
+      expect(checkRecord({ ...card, record: { ...card.record, escrow: other, tx: { ...card.record.tx!, to: other } } }, w.verdict, w.payer.address).ok).toBe(false);
     });
 
     it("shows Send record off until its simulation passes, and only for a ready record", async () => {
