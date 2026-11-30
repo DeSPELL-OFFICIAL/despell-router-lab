@@ -12,13 +12,14 @@ import {
 import { z } from "zod";
 import { getAddress, isAddress } from "viem";
 import { wethPending } from "./weth";
+import { closingText, isClosed, withClosing, type Result } from "./closing";
 import { refusalText } from "./refusals";
 import { verdictWords } from "./verdict-words";
 import { flowState, stageNote, type FlowEvent, type FlowState } from "./flow";
 import { mergeState, statesFromMessages, type HskState } from "./state";
 import { commitmentOf, dropStrayToolParts, eventsFromMessages, hskMetadataSchema, toolEvent, type HskUIMessage } from "./messages";
 import type { ChatLimits } from "./guard";
-import { CHAT_TOOLS, type ChatToolName, type Hex, type RunTool, type ToolAnswer, type VerdictCard } from "./types";
+import { CHAT_TOOLS, type ChatToolName, type Hex, type OffersCard, type RunTool, type ToolAnswer, type VerdictCard } from "./types";
 
 /*
   POST /api/hsk/chat, without the Next.js wrapper so tests can run it.
@@ -252,6 +253,18 @@ function latestVerdict(messages: readonly HskUIMessage[], steps: ReadonlyArray<{
   return found ? (found as { card: VerdictCard }).card : null;
 }
 
+/** The offers card this commitment was picked on: it says whether another seller is left. */
+function latestOffers(messages: readonly HskUIMessage[], commitmentId: string | null): OffersCard | null {
+  for (const m of [...messages].reverse()) {
+    if (m.role !== "assistant") continue;
+    for (const p of m.parts) {
+      const out = p.type === "tool-seller_offers" || p.type === "tool-next_seller" ? (p as { output?: { ok?: unknown; commitmentId?: unknown; card?: unknown } }).output : undefined;
+      if (out?.ok === true && commitmentId !== null && out.commitmentId === commitmentId) return out.card as OffersCard;
+    }
+  }
+  return null;
+}
+
 function sayNote(card: VerdictCard | null): string {
   const say = card ? verdictWords(card) : null;
   return say ? `\nWhen you speak of the verdict, the fee or the promise, use exactly these words and add no reason: "${say}"` : "";
@@ -303,6 +316,9 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   // They asked for ETH and have not answered to WETH yet: no tool is open in this answer.
   const askWeth = wethPending(messages);
 
+  // After the person signed the verdict, and when they chose to swap after a refund, the answer's words are ours.
+  const ownWords = last.role === "user" && ((last.metadata?.hsk?.step === "verdict" && flow.stage === "verdict_signed") || (acted && flow.stage === "settled" && flow.next.includes("swap_card")));
+
   // Everything the model is sent comes from this converted list (tool answers through their capped modelView), plus
   // the instructions and tool list and, in later steps, at most the earlier steps' output and tool views. Its size
   // bounds each step, so the reservation is an upper bound and so is the partial settlement below.
@@ -325,7 +341,13 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
     tools,
     activeTools: askWeth ? [] : flow.next,
     maxOutputTokens: MAX_OUTPUT_TOKENS,
-    stopWhen: isStepCount(MAX_STEPS),
+    stopWhen: [
+      isStepCount(MAX_STEPS),
+      ({ steps }) => {
+        const during = steps.flatMap((s) => s.toolResults.flatMap((r) => toolEvent(r.toolName, r.output) ?? []));
+        return isClosed((steps.at(-1)?.toolResults ?? []).map((r) => ({ name: r.toolName, output: r.output as ToolAnswer })), flowState([...before, ...during]).choose);
+      },
+    ],
     abortSignal: deps.abortSignal,
     prepareStep: ({ steps }) => {
       if (askWeth) {
@@ -377,6 +399,7 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
     onError: settlePartial,
   });
 
+  const close = (results: Result[]) => closingText(results, latestVerdict(messages, [], flow.commitmentId), latestOffers(messages, flow.commitmentId));
   return createUIMessageStreamResponse({
     stream: toUIMessageStream({
       stream: result.stream,
@@ -386,6 +409,6 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
       sendReasoning: false,
       sendSources: false,
       onError: () => "The model did not answer. Try again in a moment.",
-    }),
+    }).pipeThrough(withClosing(ownWords, close)),
   });
 }

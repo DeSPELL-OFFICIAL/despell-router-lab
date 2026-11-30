@@ -52,7 +52,7 @@ describe("how an answer after the signature ends", () => {
     expect(say("not_deployed", "not_deployed")).toContain("Nothing was settled: the settlement contract is not deployed.");
     // A state it does not know is not called done or ready.
     expect(say("odd", "odd")).toContain("Nothing is settled or recorded by this card alone.");
-    for (const s of ["simulated", "ready", "not_deployed", "odd"]) for (const r of ["ready", "waiting_settlement", "not_deployed", "odd"]) expect(say(s, r)).not.toMatch(/was recorded|is recorded on|came back|fee moved|has been|because/);
+    for (const s of ["simulated", "ready", "not_deployed", "odd"]) for (const r of ["ready", "waiting_settlement", "not_deployed", "odd"]) expect(say(s, r)).not.toMatch(/was recorded|(?<!Nothing )is recorded|came back|fee moved|has been|because/);
   });
 
   it("says only the swap in the answer that opens it later: what was sent since is not known here", () => {
