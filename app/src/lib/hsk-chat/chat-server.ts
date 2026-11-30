@@ -86,7 +86,11 @@ const clip = (v: unknown, n: number): string | undefined => (typeof v === "strin
  * because the page sends earlier answers back and the model must not read an unbounded copy of them.
  */
 export function modelView(answer: ToolAnswer, tool = ""): Record<string, unknown> {
-  if (!answer.ok) return { ok: false, error: clip(answer.error, 40), message: clip(refusalText(tool, answer), 240) };
+  if (!answer.ok) {
+    // Our own words are short already; a tool's are capped.
+    const text = refusalText(tool, answer);
+    return { ok: false, error: clip(answer.error, 40), message: clip(text, text === answer.message ? 240 : 420) };
+  }
   const card = answer.card as unknown as Record<string, unknown>;
   const view: Record<string, unknown> = { ok: true, card: clip(card.kind, 40), shownToPerson: true };
   // Only statuses, never amounts or addresses: enough for the model to say truthfully what happened.
