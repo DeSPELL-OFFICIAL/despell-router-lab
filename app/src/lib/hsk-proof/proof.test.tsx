@@ -1,0 +1,226 @@
+import { encodeAbiParameters, encodeEventTopics, type Address, type Hex } from "viem";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { ProofView } from "@/components/hsk-proof/proof-view";
+import receipts from "./fixtures/receipts.json";
+import { EVENTS, explorerUrl, judge, parseProof, proof, sections, units, type ProofFile, type ProofRow, type Receipt } from "./proof";
+import raw from "./proof.json";
+import { createProofCache, readProof, rowKey, type ProofReport } from "./read";
+
+// Real receipts of the listed transactions, read from the chains on 2026-11-30 (status, sender, target and logs only).
+const real = receipts as unknown as Record<string, Receipt>;
+const A = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as Address;
+const H = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
+const [deploy, approve1, swap1, , swap2] = proof.rows;
+
+type EventName = (typeof EVENTS)[number]["name"];
+
+/** A log as the contract would emit it. */
+function log(address: Address, eventName: EventName, args: Record<string, unknown>) {
+  const abi = EVENTS.find((e) => e.name === eventName)!;
+  const data = encodeAbiParameters(
+    abi.inputs.filter((i) => !("indexed" in i && i.indexed)),
+    abi.inputs.filter((i) => !("indexed" in i && i.indexed)).map((i) => args[i.name]) as never,
+  );
+  return { address, topics: encodeEventTopics({ abi: EVENTS, eventName, args } as never) as Hex[], data };
+}
+
+function receipt(tx: Hex, logs: Receipt["logs"], extra: Partial<Receipt> = {}): Receipt {
+  return { status: "0x1", blockNumber: "0x64", transactionHash: tx, from: A(1), to: A(2), contractAddress: null, logs, ...extra };
+}
+
+const withSettlement: ProofFile = {
+  ...proof,
+  settlement: { chainId: 11155111, address: A(0xe5), token: { address: A(0x7e), symbol: "USDC", decimals: 6 } },
+};
+
+describe("the listed transactions", () => {
+  it("each recorded receipt shows what its line says", () => {
+    expect(judge(proof, deploy, real[deploy.tx]).state).toBe("success");
+    expect(judge(proof, approve1, real[approve1.tx])).toEqual({ state: "success", what: "4 USDC for Uniswap v3" });
+    expect(judge(proof, swap1, real[swap1.tx])).toEqual({ state: "success", what: "4 USDC → 0.002420037 WETH on Uniswap v3" });
+    expect(judge(proof, swap2, real[swap2.tx])).toEqual({ state: "success", what: "4 USDC → 0.002421801 WETH on Uniswap v3" });
+  });
+
+  it("a receipt that shows something else never counts as success", () => {
+    expect(judge(proof, { ...approve1, tx: swap1.tx }, real[swap1.tx]).state).toBe("mismatch");
+    expect(judge(proof, { ...swap1, tx: approve1.tx }, real[approve1.tx]).state).toBe("mismatch");
+    expect(judge(proof, swap1, real[swap2.tx]).state).toBe("mismatch");
+    expect(judge(proof, swap1, { ...real[swap1.tx], status: "0x0" }).state).toBe("failed");
+    expect(judge(proof, swap1, { ...real[swap1.tx], to: A(9) }).state).toBe("mismatch");
+    expect(judge(proof, deploy, { ...real[deploy.tx], contractAddress: A(9) }).state).toBe("mismatch");
+    expect(judge(proof, { ...deploy, kind: "record" }, real[deploy.tx]).state).toBe("mismatch");
+  });
+});
+
+describe("lines that come later", () => {
+  const tx = H(0xabc);
+  const recordLogs = (kind: number, settlementTx: Hex, emitter: Address = proof.record.address) => [
+    log(emitter, "TcaRecorded", { orderId: H(1), buyer: A(3), chainId: 8453n, blockNumber: 64225034n, routeHash: H(4), bestRouteHash: H(5), routeOut: 1n, bestOut: 2n, diffBps: -105, tcaHash: H(6) }),
+    log(emitter, "Recorded", { orderId: H(1), buyer: A(3), kind, sellerShareBps: 0, promiseHash: H(7), settlementChainId: 11155111n, escrow: A(8), settlementNetwork: "HSP QA simulated", settlementTx }),
+  ];
+
+  it("a record shows the verdict, the difference and that no settlement happened, from its events", () => {
+    const row: ProofRow = { kind: "record", chainId: 177, tx };
+    const got = judge(proof, row, receipt(tx, recordLogs(2, H(0))));
+    expect(got).toEqual({ state: "success", what: "Refund · seller keeps 0% · -105 bps against the best route at Base block 64225034 · no settlement transaction (simulated payment)" });
+    expect(judge(proof, row, receipt(tx, recordLogs(2, H(0xbeef)))).what).toContain("settled by 0x");
+    // The same events from another contract are not a record.
+    expect(judge(proof, row, receipt(tx, recordLogs(2, H(0), A(9)))).state).toBe("mismatch");
+  });
+
+  it("settlement lines need the escrow's own events, and the verdict they claim", () => {
+    const s = withSettlement.settlement!;
+    const settled = (kind: number) => receipt(tx, [log(s.address, "Settled", { orderId: H(1), buyer: A(3), seller: A(4), kind, sellerShareBps: 5800, sellerAmount: 58_000n, buyerAmount: 42_000n })]);
+    const row: ProofRow = { kind: "settle", chainId: s.chainId, tx, verdict: "partial" };
+    expect(judge(withSettlement, row, settled(1))).toEqual({ state: "success", what: "Seller 0.058, buyer 0.042 USDC" });
+    expect(judge(withSettlement, row, settled(0)).state).toBe("mismatch");
+    expect(judge(proof, row, settled(1)).state).toBe("mismatch");
+
+    const pay: ProofRow = { kind: "hsp_payment", chainId: s.chainId, tx, flowId: "flow_1" };
+    const transfer = (to: Address) => receipt(tx, [log(s.token.address, "Transfer", { from: A(3), to, value: 100_000n })]);
+    expect(judge(withSettlement, pay, transfer(s.address))).toEqual({ state: "success", what: "0.1 USDC into the escrow · flow flow_1" });
+    expect(judge(withSettlement, pay, transfer(A(9))).state).toBe("mismatch");
+
+    const reg: ProofRow = { kind: "register", chainId: s.chainId, tx };
+    const registered = receipt(tx, [log(s.address, "Registered", { orderId: H(1), buyer: A(3), seller: A(4), amount: 100_000n, promiseHash: H(7), deadline: 1n })]);
+    expect(judge(withSettlement, reg, registered).state).toBe("success");
+  });
+
+  it("a none-yet line gives way to a listed row, and only to one of its kind", () => {
+    const none = (file: ProofFile) => sections(file).flatMap((s) => s.slots.filter((x) => !x.row).map((x) => x.label));
+    expect(none(proof)).toEqual([
+      "Verdict and TCA recorded",
+      "HSP payment",
+      "Settlement escrow deployed",
+      "Payment registered in the escrow",
+      "Settled: buy (the seller is paid)",
+      "Settled: partial (the fee is split)",
+      "Settled: refund (the buyer is paid back)",
+    ]);
+    const more: ProofFile = { ...withSettlement, rows: [...proof.rows, { kind: "record", chainId: 177, tx }, { kind: "settle", chainId: 11155111, tx, verdict: "refund" }] };
+    expect(none(more)).not.toContain("Verdict and TCA recorded");
+    expect(none(more)).not.toContain("Settled: refund (the buyer is paid back)");
+    expect(none(more)).toContain("Settled: buy (the seller is paid)");
+  });
+});
+
+describe("proof.json", () => {
+  it("refuses a bad line at build time", () => {
+    const add = (row: unknown) => () => parseProof({ ...raw, rows: [...raw.rows, row] });
+    expect(add({ kind: "swap", chainId: 8453, tx: "0x12" })).toThrow("bad hash");
+    expect(add({ kind: "swap", chainId: 177, tx: H(1) })).toThrow("wrong chain");
+    expect(add({ kind: "bought", chainId: 8453, tx: H(1) })).toThrow("unknown kind");
+    expect(add({ kind: "settle", chainId: 11155111, tx: H(1), verdict: "buy" })).toThrow("wrong chain");
+    expect(add(raw.rows[0])).toThrow("listed twice");
+  });
+
+  it("links only to explorers it knows", () => {
+    expect(explorerUrl(177, "tx", deploy.tx)).toBe(`https://hsk.blockscout.com/tx/${deploy.tx}`);
+    expect(explorerUrl(8453, "tx", swap1.tx)).toBe(`https://base.blockscout.com/tx/${swap1.tx}`);
+    expect(explorerUrl(999, "tx", swap1.tx)).toBeNull();
+  });
+
+  it("cuts amounts instead of rounding them up", () => {
+    expect(units(1_999_999n, 6, 2)).toBe("1.99");
+    expect(units(4_000_000n, 6)).toBe("4");
+  });
+});
+
+// ------------------------------------------------------------------ reading
+
+type Answers = { chainId?: (url: string) => string; receipt?: (hash: string) => unknown; verified?: unknown; logs?: unknown };
+
+function fakeFetch(a: Answers = {}) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/logs?topic=")) return Response.json(a.logs ?? { items: [], next_page_params: null });
+    if (url.includes("blockscout")) return Response.json(a.verified ?? { hash: proof.record.address, is_verified: true });
+    const { method, params } = JSON.parse(String(init?.body)) as { method: string; params: string[] };
+    const result: Record<string, () => unknown> = {
+      eth_chainId: () => a.chainId?.(url) ?? (url.includes("hsk") ? "0xb1" : "0x2105"),
+      eth_getTransactionReceipt: () => (a.receipt ? a.receipt(params[0]) : real[params[0]]),
+      eth_getTransactionByHash: () => null,
+      eth_getBlockByNumber: () => ({ timestamp: "0x692c0000" }),
+      eth_getCode: () => "0x6080",
+    };
+    return Response.json({ jsonrpc: "2.0", id: 1, result: result[method]() });
+  });
+}
+
+const read = (f: ReturnType<typeof fakeFetch>, env = {}) => readProof({ env, fetch: f as unknown as typeof fetch, retryMs: 0, now: () => new Date("2026-12-01T00:00:00Z") });
+const stateOf = (r: ProofReport, row: ProofRow) => r.rows[rowKey(row)].state;
+
+describe("reading the chains", () => {
+  it("reads every line and the contract", async () => {
+    const r = await read(fakeFetch());
+    expect(proof.rows.map((row) => stateOf(r, row))).toEqual(proof.rows.map(() => "success"));
+    expect(r.contract).toEqual({ hasCode: true, sourceVerified: true, records: { count: 0, more: false } });
+    expect(r.complete).toBe(true);
+  });
+
+  it("counts only this contract's Recorded events", async () => {
+    const recorded = encodeEventTopics({ abi: EVENTS, eventName: "Recorded" })[0];
+    const items = [
+      { address: { hash: proof.record.address }, topics: [recorded, H(1)] },
+      { address: { hash: A(9) }, topics: [recorded] },
+      { address: { hash: proof.record.address }, topics: [H(2)] },
+    ];
+    const r = await read(fakeFetch({ logs: { items, next_page_params: { index: 1 } } }));
+    expect(r.contract.records).toEqual({ count: 1, more: true });
+  });
+
+  it("a node on another chain, or one that does not answer, gives not read", async () => {
+    const wrong = await read(fakeFetch({ chainId: () => "0x1" }));
+    expect(proof.rows.map((row) => stateOf(wrong, row))).toEqual(proof.rows.map(() => "not_read"));
+    expect(wrong.contract).toMatchObject({ hasCode: null });
+    const down = await read(vi.fn(async () => new Response("no", { status: 503 })) as never);
+    expect(proof.rows.map((row) => stateOf(down, row))).toEqual(proof.rows.map(() => "not_read"));
+    expect(down.contract).toEqual({ hasCode: null, sourceVerified: null, records: null });
+    expect(down.complete).toBe(false);
+  });
+
+  it("a hash the chain does not know is not found", async () => {
+    const r = await read(fakeFetch({ receipt: () => null }));
+    expect(stateOf(r, swap1)).toBe("not_found");
+  });
+
+  it("another address in the explorer's answer does not count as verified", async () => {
+    const r = await read(fakeFetch({ verified: { hash: A(9), is_verified: true } }));
+    expect(r.contract.sourceVerified).toBeNull();
+  });
+
+  it("shares one report for a minute, and only ten seconds when a read failed", async () => {
+    let t = 0;
+    let complete = true;
+    const load = vi.fn(async () => ({ complete }) as ProofReport);
+    const get = createProofCache(load, () => t);
+    await Promise.all([get(), get()]);
+    t = 59_000;
+    await get();
+    expect(load).toHaveBeenCalledTimes(1);
+    complete = false;
+    t = 61_000;
+    await get();
+    t = 72_000;
+    await get();
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("the page", () => {
+  it("links every line and says none yet for what does not exist", async () => {
+    const html = renderToStaticMarkup(<ProofView file={proof} report={await read(fakeFetch())} />);
+    for (const row of proof.rows) expect(html).toContain(`href="${explorerUrl(row.chainId, "tx", row.tx)}"`);
+    expect(html.match(/>Success</gu)).toHaveLength(5);
+    expect(html.match(/data-state="none"/gu)).toHaveLength(7);
+    expect(html).toContain("4 USDC → 0.002420037 WETH on Uniswap v3");
+    expect(html).not.toMatch(/href="\/(reactive|xlayer|cmc|ethglobal|swap|card)?"/u);
+  });
+
+  it("shows no success when nothing could be read", async () => {
+    const html = renderToStaticMarkup(<ProofView file={proof} report={await read(vi.fn(async () => new Response("no", { status: 503 })) as never)} />);
+    expect(html).not.toContain(">Success<");
+    expect(html.match(/>Not read</gu)).toHaveLength(5);
+  });
+});
