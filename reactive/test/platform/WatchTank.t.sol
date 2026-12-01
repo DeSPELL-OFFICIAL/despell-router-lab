@@ -105,6 +105,124 @@ contract WatchTankTest is PlatformBase {
         }
     }
 
+    // --- the gas a deposit needs does not depend on the tank ---
+
+    function _openCall() internal view returns (bytes memory) {
+        return abi.encodeCall(OpenFeeHook.openPool, (SQRT_PRICE_1_1, FEE));
+    }
+
+    /// @dev The least gas an openPool succeeds with, as a wallet's estimate finds it.
+    function _leastGas() internal returns (uint256 hi) {
+        uint256 lo = 100_000;
+        hi = 2_000_000;
+        while (hi - lo > 1_000) {
+            uint256 mid = (lo + hi) / 2;
+            uint256 snap = vm.snapshotState();
+            vm.prank(alice);
+            (bool ok,) = address(hook).call{value: WATCH_FEE, gas: mid}(_openCall());
+            vm.revertToState(snap);
+            if (ok) hi = mid;
+            else lo = mid;
+        }
+    }
+
+    /// @dev Alice estimates while nothing is due. Then Bob's deposits make the tank due before Alice's lands: Alice's
+    ///      deposit tops up with the gas Alice's wallet estimated, instead of failing.
+    function test_aDepositThatBecomesDue_needsNoMoreGas() public {
+        _opens(1);
+        uint256 estimated = _leastGas();
+        vm.prank(bob);
+        (bool donated,) = address(tank).call{value: REFILL_AT}("");
+        assertTrue(donated);
+        vm.prank(alice);
+        (bool ok,) = address(hook).call{value: WATCH_FEE, gas: estimated}(_openCall());
+        assertTrue(ok, "the estimate covers the top-up");
+        assertEq(address(tank).balance, 0);
+        assertEq(hook.poolCount(), 2);
+    }
+
+    function test_lowGas_revertsWhetherOrNotATopUpIsDue() public {
+        vm.expectRevert(WatchTank.NeedMoreGas.selector);
+        tank.deposit{value: 1, gas: 300_000}();
+    }
+
+    /// @dev TOP_UP_GAS covers the worst top-up: both targets use every gas they get and refuse.
+    function test_topUpGas_coversTwoTargetsThatBurnEverything() public {
+        proxy.setBurning(1_000_000);
+        faucet.setBurning(1_000_000);
+        _opens(4);
+        vm.expectEmit(address(tank));
+        emit WatchTank.ToppedUp(0, 0);
+        vm.prank(alice);
+        // 2,000 for the call's own entry: what is left at the check is TOP_UP_GAS, to the gas.
+        (bool ok,) =
+            address(tank).call{value: WATCH_FEE, gas: tank.TOP_UP_GAS() + 2_000}(abi.encodeCall(WatchTank.deposit, ()));
+        assertTrue(ok, "a deposit never runs out of gas on the top-up");
+        assertEq(tank.heldForGuard(), TO_GUARD);
+        assertEq(tank.heldForReflex(), TO_REFLEX);
+        assertEq(address(tank).balance, REFILL_AT);
+    }
+
+    // --- shares ---
+
+    /// @dev A refused share waits for its own target: it is not split again, so PoolGuard keeps exactly 5%.
+    function test_heldShares_areNotSplitAgain() public {
+        proxy.setRefusing(true);
+        _opens(5);
+        assertEq(tank.heldForGuard(), TO_GUARD);
+        assertEq(tank.heldForReflex(), 0);
+        faucet.setRefusing(true);
+        _opens(5);
+        assertEq(tank.heldForGuard(), 2 * TO_GUARD);
+        assertEq(tank.heldForReflex(), TO_REFLEX);
+        proxy.setRefusing(false);
+        faucet.setRefusing(false);
+        _opens(1);
+        assertEq(address(tank).balance, 0);
+        assertEq(proxy.reserves(address(guard)), 11 * WATCH_FEE * 500 / 10_000);
+        assertEq(faucet.requested(reflex), 11 * WATCH_FEE - 11 * WATCH_FEE * 500 / 10_000);
+    }
+
+    /// @dev Reactive's faucet keeps anything above 5 ETH without giving lREACT: the rest waits for the next top-up.
+    function test_faucetCap_restWaitsForTheReflex() public {
+        vm.deal(bob, 20 ether);
+        vm.prank(bob);
+        (bool ok,) = address(tank).call{value: 12 ether}("");
+        assertTrue(ok);
+        _opens(1);
+        uint256 total = 12 ether + WATCH_FEE;
+        assertEq(faucet.requested(reflex), tank.MAX_FAUCET_REQUEST());
+        assertEq(tank.heldForReflex(), total - total * 500 / 10_000 - 5 ether);
+        assertEq(proxy.reserves(address(guard)), total * 500 / 10_000);
+        assertEq(address(tank).balance, tank.heldForReflex(), "what waits is the tank's whole balance");
+
+        _opens(1); // another 5 ETH leaves: the cap is per request
+        assertEq(faucet.requested(reflex), 10 ether);
+        _opens(1);
+        uint256 all = 12 ether + 3 * WATCH_FEE;
+        assertEq(address(tank).balance, 0);
+        assertEq(faucet.requested(reflex) + proxy.reserves(address(guard)), all);
+        assertEq(proxy.reserves(address(guard)), all * 500 / 10_000);
+    }
+
+    /// @dev A target that calls back into topUp fails, and only its own share waits. The mock re-enters once per call,
+    ///      and the revert undoes its flag, so it re-enters on every try until the test turns it off.
+    function test_topUp_cannotBeReentered() public {
+        proxy.setReenter(tank);
+        _opens(5);
+        assertEq(tank.heldForGuard(), TO_GUARD);
+        assertEq(tank.heldForReflex(), 0);
+        assertEq(faucet.requested(reflex), TO_REFLEX);
+        assertEq(address(tank).balance, TO_GUARD);
+        _opens(1); // nothing is due: the tank stays usable
+        proxy.setReenter(WatchTank(payable(0)));
+        tank.topUp();
+        assertEq(proxy.reserves(address(guard)), 6 * WATCH_FEE * 500 / 10_000);
+        assertEq(address(tank).balance, 0);
+        _opens(5); // and so do the changes after it
+        assertEq(hook.poolCount(), 11);
+    }
+
     function test_donations_countTowardsTheWatch() public {
         vm.prank(bob);
         (bool ok,) = address(tank).call{value: 1 ether}("");

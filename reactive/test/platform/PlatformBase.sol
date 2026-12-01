@@ -33,9 +33,21 @@ contract MockProxy is ICallbackProxy {
     mapping(address account => uint256) public reserves;
     mapping(address account => uint256) public debt;
     bool public refusing;
+    uint256 public burn;
+    WatchTank public reenter;
 
     function setRefusing(bool refusing_) external {
         refusing = refusing_;
+    }
+
+    /// @notice Makes `depositTo` use all the gas it is given.
+    function setBurning(uint256 loops) external {
+        burn = loops;
+    }
+
+    /// @notice Makes `depositTo` call back into the tank.
+    function setReenter(WatchTank tank) external {
+        reenter = tank;
     }
 
     function setDebt(address account, uint256 amount) external {
@@ -44,6 +56,14 @@ contract MockProxy is ICallbackProxy {
 
     function depositTo(address account) external payable {
         require(!refusing, "refused");
+        for (uint256 i; i < burn; i++) {
+            reserves[address(uint160(i + 1))] = i + 1;
+        }
+        if (address(reenter) != address(0)) {
+            WatchTank tank = reenter;
+            reenter = WatchTank(payable(0));
+            tank.topUp();
+        }
         reserves[account] += msg.value;
     }
 }

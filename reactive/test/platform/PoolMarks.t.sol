@@ -242,6 +242,59 @@ contract PoolMarksTest is Test {
         assertEq(marks.statusOf(keccak256("unknown")), 2);
     }
 
+    /// @dev Reactive's report says which change narrowed the pool. Once it comes, the placeholder gives way, so the mark
+    ///      names the real transaction; the time the pool was narrowed and the number of the change stay true.
+    function test_reportAfterTheFlag_namesTheRealChange() public {
+        marks.report(POOL, 2, 1, TX1);
+        skip(STABLE);
+        _reopenTested(1);
+        skip(10);
+        vm.prank(tester);
+        marks.markUnreported(POOL);
+        uint40 flaggedAt = marks.markOf(POOL).markedAt;
+        skip(5);
+        marks.report(POOL, 2, 2, TX2);
+
+        IPoolGuardV2.Mark memory m = marks.markOf(POOL);
+        assertEq(m.status, 2);
+        assertEq(m.change, 2);
+        assertEq(m.markedAt, flaggedAt, "narrowed when it was flagged");
+        assertEq(m.originTx, TX2);
+        assertTrue(m.reason != marks.UNREPORTED_CHANGE());
+        skip(STABLE);
+        vm.expectEmit(address(marks));
+        emit PoolMarks.Reopened(POOL, 2, 2, true, tester, TX2);
+        _reopenTested(2);
+    }
+
+    /// @dev A late report of an older change says nothing about the change that went unreported.
+    function test_lateOlderReportAfterTheFlag_keepsThePlaceholder() public {
+        marks.report(POOL, 2, 2, TX2);
+        skip(STABLE);
+        _reopenTested(2);
+        skip(10);
+        vm.prank(tester);
+        marks.markUnreported(POOL);
+        marks.report(POOL, 2, 1, TX1);
+        IPoolGuardV2.Mark memory m = marks.markOf(POOL);
+        assertEq(m.reason, marks.UNREPORTED_CHANGE());
+        assertEq(m.originTx, bytes32(0));
+        assertEq(m.change, 2);
+    }
+
+    /// @dev A report that tightens further (a blocked pool) still writes its own origin.
+    function test_tighterReportAfterTheFlag_isItsOwnMark() public {
+        marks.report(POOL, 2, 1, TX1);
+        skip(STABLE);
+        _reopenTested(1);
+        vm.prank(tester);
+        marks.markUnreported(POOL);
+        marks.report(POOL, 3, 2, TX2);
+        IPoolGuardV2.Mark memory m = marks.markOf(POOL);
+        assertEq(m.status, 3);
+        assertEq(m.originTx, TX2);
+    }
+
     // --- the operator ---
 
     function test_reopen_isTheOperatorsEmergency() public {

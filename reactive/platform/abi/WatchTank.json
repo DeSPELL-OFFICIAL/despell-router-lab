@@ -44,6 +44,19 @@
   },
   {
     "type": "function",
+    "name": "MAX_FAUCET_REQUEST",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "TARGET_GAS",
     "inputs": [],
     "outputs": [
@@ -136,6 +149,32 @@
       },
       {
         "name": "guardDebt",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "heldForGuard",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "heldForReflex",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -316,6 +355,11 @@
   {
     "type": "error",
     "name": "TargetsNotSet",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "TopUpInProgress",
     "inputs": []
   },
   {

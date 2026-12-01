@@ -220,20 +220,23 @@ export function parseEvidence(text) {
 // --- matching changes with their reports ---
 
 /**
- * One run per FeeUpdated of the pool, matched by transaction with PoolReflexV2's Reflex on Lasna and PoolGuardV2's
- * Marked or MarkKept on Base Sepolia (Reactive carries the origin transaction into both).
+ * One run per FeeUpdated of the pool, matched by transaction and change number with PoolReflexV2's Reflex on Lasna
+ * and PoolGuardV2's Marked or MarkKept on Base Sepolia (Reactive carries both into each). The change number tells
+ * apart two changes made in one transaction.
  * `baseTimes` and `lasnaTimes` map block numbers to block timestamps.
  */
 export function buildRuns({ fees, marks, reflexes, baseTimes, lasnaTimes }) {
-  const byOrigin = (logs, at) => {
+  // The change number's place in the data: Marked and MarkKept (status, status, reason, change, ...), Reflex (reason,
+  // status, change, ...).
+  const byOrigin = (logs, changeAt) => {
     const m = new Map();
     for (const l of logs) {
-      const k = l.topics[at].toLowerCase();
+      const k = `${l.topics[2].toLowerCase()}:${Number(BigInt(`0x${words(l.data)[changeAt]}`))}`;
       if (!m.has(k)) m.set(k, l);
     }
     return m;
   };
-  const markOf = byOrigin(marks, 2);
+  const markOf = byOrigin(marks, 3);
   const reflexOf = byOrigin(reflexes, 2);
   return fees
     .map((f) => {
@@ -249,18 +252,22 @@ export function buildRuns({ fees, marks, reflexes, baseTimes, lasnaTimes }) {
         feeTime: baseTimes.get(feeBlock) ?? null,
         result: "no mark",
       };
-      const r = reflexOf.get(feeTx);
+      const key = `${feeTx}:${run.change}`;
+      const r = reflexOf.get(key);
       if (r) {
         const block = Number(r.blockNumber);
         run.reactive = { tx: r.transactionHash.toLowerCase(), block, time: lasnaTimes.get(block) ?? null };
         if (run.feeTime != null && run.reactive.time != null) run.reactive.seconds = run.reactive.time - run.feeTime;
       }
-      const m = markOf.get(feeTx);
+      const m = markOf.get(key);
       if (m) {
         const md = words(m.data);
         const markBlock = Number(m.blockNumber);
-        run.result = m.topics[0].toLowerCase() === T.Marked ? "marked" : "kept";
-        run.status = num(md[1]);
+        const marked = m.topics[0].toLowerCase() === T.Marked;
+        run.result = marked ? "marked" : "kept";
+        // Marked(oldStatus, newStatus, ...) and MarkKept(status, requested, ...): the status the pool has after it.
+        run.status = num(md[marked ? 1 : 0]);
+        if (!marked) run.requested = num(md[1]);
         run.markTx = m.transactionHash.toLowerCase();
         run.markBlock = markBlock;
         run.markTime = baseTimes.get(markBlock) ?? null;

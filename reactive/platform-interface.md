@@ -123,7 +123,7 @@ struct Mark {
   uint64 change;       // newest change number Reactive reported
   uint64 originBlock;  // Base Sepolia block of the change behind the mark in force
   bytes32 reason;      // "fee_changed" or "unreported_change", as bytes32 (right-padded ASCII)
-  bytes32 originTx;    // transaction of that change; 0 for "unreported_change"
+  bytes32 originTx;    // transaction of that change; 0 for "unreported_change" until Reactive reports the change
 }
 
 // Only Reactive's callback proxy (0x476F44b11F5C942c58f4c8E3d0300E5710743585), for PoolReflexV2:
@@ -154,6 +154,9 @@ Rules:
 
 - Marks only tighten. A callback that asks for the same or a looser status emits `MarkKept` and only moves
   `lastChangeAt`. A report that arrives late (lower `change`) still tightens and never moves `change` back.
+- One exception to "only moves `lastChangeAt`": when the mark in force is an `unreported_change` and Reactive's report of
+  the newest change arrives, the mark takes that report's `reason`, `originBlock` and `originTx`. `status` and `markedAt`
+  stay. The app then names the real transaction, and `Reopened.originTx` is that transaction.
 - The first report about a pool always emits `Marked` with `oldStatus` 2, since an unreported pool reads 2.
 - `Reopened.originTx` is the change behind the cleared mark (0 if there was none, for example an emergency reopen of a
   pool never reported). `tested` is true when the tester reopened it.
@@ -253,6 +256,10 @@ function health() view returns (uint256 inTank, uint256 guardBalance, uint256 gu
 function guard() / reflex() / callbackProxy() / faucet() / owner() view returns (address)
 function refillAt() view returns (uint256)    // 0.001 ETH: every 5 changes   default
 function GUARD_BPS() view returns (uint256)   // 500: 5% to PoolGuard's callback reserves, 95% to lREACT for PoolReflexV2
+function heldForGuard() view returns (uint256)    // refused shares waiting for PoolGuard; never split again
+function heldForReflex() view returns (uint256)   // refused shares, or what the faucet cap held back, waiting for PoolReflexV2
+function MAX_FAUCET_REQUEST() view returns (uint256)   // 5 ETH: one faucet request carries no more (Reactive: above it is lost)
+function TOP_UP_GAS() view returns (uint256)  // 420,000: gas every deposit must have left
 
 event Deposited(address indexed from, uint256 amount)
 event ToppedUp(uint256 toGuard, uint256 toReflex)
@@ -260,8 +267,14 @@ event TopUpRefused(address indexed target, uint256 amount)
 
 error TargetsNotSet()
 error NothingToSend()
-error NeedMoreGas()        // a deposit that is due to top up got too little gas
+error NeedMoreGas()        // a deposit got less than TOP_UP_GAS, whether or not a top-up was due
+error TopUpInProgress()    // topUp called from inside a top-up
 ```
+
+Gas: every deposit needs `TOP_UP_GAS` left, so `setFee` needs a gas limit of about 440,000 and `openPool` about
+540,000 (measured in the unit tests), the same whether or not the deposit tops up. A wallet's `eth_estimateGas` finds
+it; the gas actually used is far less. Because the limit does not depend on the tank, a top-up that becomes due
+because someone else deposited first, between the estimate and the block, does not make the change fail.
 
 ## PoolReflexV2 (Reactive Lasna)
 
@@ -376,7 +389,10 @@ both while the contract owes anything ([economy](https://dev.reactive.network/ec
 - **Who pays.** Each `openPool` and `setFee` must carry exactly `watchFee` = 0.0002 ETH. The hook passes it to WatchTank
   in the same call. When the tank holds `refillAt` (0.001 ETH, every fifth change) or more, the deposit sends 5% to the
   callback proxy for PoolGuardV2 (`depositTo`) and 95% to the lREACT faucet for PoolReflexV2 (`request`, 100 lREACT per
-  ETH). If either refuses, the change still goes through and the money waits in the tank for `topUp()`.
+  ETH). If either refuses, the change still goes through and the money waits in the tank for `topUp()`. Only new
+  money is split: a refused share waits for its own target (`heldForGuard`, `heldForReflex`), so PoolGuardV2 keeps
+  exactly 5%. One faucet request carries at most 5 ETH, since Reactive's faucet keeps anything above it without
+  giving lREACT ([faucet](https://dev.reactive.network/reactive-mainnet)); the rest waits for the next top-up.
 - **Why a fee and no cooldown.** A change without its fee is refused, so no change exists that the watch was not paid
   for. A cooldown would not limit spending (opening more pools gets around it) and could only make a real change wait,
   so there is none. Marking comes before saving money: nothing in the watch skips a change because funds are low.
@@ -451,9 +467,12 @@ Not fixed by this design, each with the test that keeps it on record:
 - **Not marked:** a bad starting price, liquidity removal, thin liquidity. `minOut` and `PartialFill` protect the trader.
 - **ETH forced into GuardedSwap** (self-destruct) stays there; nobody can spend it, a trader neither gains nor loses
   (`test_strayMoney_paysForNobody`).
-- **Low gas cannot hide a refusal.** A deposit due to top up with too little gas reverts `NeedMoreGas` rather than
-  skipping the top-up quietly, so gas estimation never picks the path where the tank keeps the money
-  (`testFuzz_lowGas_cannotMakeATargetRefuseQuietly`).
+- **Gas does not depend on the tank.** Every deposit needs `TOP_UP_GAS` left, whether or not a top-up is due. A
+  wallet's estimate therefore covers a top-up that becomes due because someone deposited first
+  (`test_aDepositThatBecomesDue_needsNoMoreGas`), and a low gas limit reverts `NeedMoreGas` instead of letting the
+  top-up fail quietly, so gas estimation never picks the path where the tank keeps the money
+  (`testFuzz_lowGas_cannotMakeATargetRefuseQuietly`, `test_topUpGas_coversTwoTargetsThatBurnEverything`). The price is
+  a gas limit of about 440,000 for `setFee`; only the gas used is paid.
 - **The hook fills up** after about 32,700 pools (`NoPoolsLeft`). Filling it costs `watchFee` per pool.
 
 ## Values settled by default (to confirm later)
@@ -502,8 +521,8 @@ callback proxy and faucet, and runs a visitor from opening to reopening (`FOUNDR
   (`eth_call` of `swapExactIn` at a pinned block, with the revert data and the mark at that block), the tester's
   previews, reopens, tests, swaps and top-ups.
 - `deployments/platform-latency-base-sepolia.json` (`despell-platform-latency/1`): every `FeeUpdated` of the pool,
-  matched by its transaction with PoolReflexV2's `Reflex` on Lasna and PoolGuardV2's `Marked` or `MarkKept`, in seconds
-  and blocks, with the median.
+  matched by its transaction and change number with PoolReflexV2's `Reflex` on Lasna and PoolGuardV2's `Marked` or
+  `MarkKept`, in seconds and blocks, with the median. A `MarkKept` run records the status in force and the one asked for.
 
 A refused swap is recorded as an `eth_call` because a wallet does not send a transaction that its own simulation says
 will revert; a reverted transaction on chain appears only when the pool changes between the simulation and the block.
