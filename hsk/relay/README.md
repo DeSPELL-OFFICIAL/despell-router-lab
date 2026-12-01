@@ -15,8 +15,8 @@ guide (<https://dorahacks.io/hackathon/hskchainseoul/agentic-payment-guide>).
 
 > **Status:** tested end to end against a fake HSP (`fake-hsp.ts`) and an in-memory settlement chain, with the app's
 > own relay client on the other side (`test/relay/contract.test.ts`). The connection to HSP QA was checked on
-> 2026-12-01 (`server.ts --probe`: the eight tools and `get_chain_config`), and three orders were opened there the same day:
-> the first was prepared and not signed, the next two were paid, registered and settled on Ethereum Sepolia (a test network).
+> 2026-12-01 (`server.ts --probe`: the eight tools and `get_chain_config`), and four orders were opened there the same day:
+> the first was prepared and not signed, the next three were paid, registered and settled on Ethereum Sepolia (a test network).
 
 | File | What it is |
 | --- | --- |
@@ -168,7 +168,7 @@ Checked:
 5. None of the eight takes an argument its schema does not name. The relay calls six of them; `get_order` and
    `estimate_fee` are listed and not called.
 
-And by the three orders (2026-12-01; `HSP_QA_PREPARE` in `fake-hsp.ts` answers `prepare_payment` as HSP QA did for the
+And by the first three orders (2026-12-01; `HSP_QA_PREPARE` in `fake-hsp.ts` answers `prepare_payment` as HSP QA did for the
 first two):
 
 6. `create_order` took the cart with the network's `name` (`sepolia`), and the signing data that came back is for chain
@@ -176,7 +176,7 @@ first two):
 7. `prepare_payment` answers under the names the relay reads (`eip712`, `token_total_raw`, `quote_expires_at`, `cart_hash`,
    the two payment objects). The domain's chain id is 0x text (`0xaa36a7`), the message's numbers are decimal text,
    `validAfter` is 0, and `validBefore` was 3599 seconds after the prepare.
-8. `token_total_raw` was 100021, 100021 and 100031 for a price of 0.10 USD: HSP turns USD into token units itself. Why it was
+8. `token_total_raw` was 100021, 100021 and 100031 for a price of 0.10 USD, and 100021 for the fourth order: HSP turns USD into token units itself. Why it was
    not 100000 is not known here (a rate, or a fee), and the next order may get another amount. The relay and the app take up
    to 1% either way.
 9. `finalize_payment` and `submit_payment` took what the relay sent, and `query_payment`'s answer was read in the guide's
@@ -185,13 +185,13 @@ first two):
 10. The first paid order's [payment transaction](https://sepolia.etherscan.io/tx/0xb3d6725c41dfe90f76fb91686ea50e44d3a864da0f1a43ce2f85cdf834e33214)
     is one `Transfer` from the payer to the escrow, of exactly `token_total_raw`, with the token's `AuthorizationUsed` of
     the signed nonce beside it. An address that is neither the payer's nor ours called the token directly and paid the
-    gas; nothing passed through another account. The second was of the same shape
-    ([payment](https://sepolia.etherscan.io/tx/0x3d59700e4bc77dc47067e20e1becfae0564045bf7e2f19e8aa70e46347bade26)).
+    gas; nothing passed through another account. The second and the third were of the same shape
+    ([payment](https://sepolia.etherscan.io/tx/0x3d59700e4bc77dc47067e20e1becfae0564045bf7e2f19e8aa70e46347bade26), [payment](https://sepolia.etherscan.io/tx/0x9b29a049fd7e51dc82e4eb5490a25e73e2e4ed284cba1092e262faa00e92a087)).
 11. The first was mined 9 seconds after the submit, and `payment-safe` came 190 seconds after the submit, long before the
     network's own `safe` block reached it. The [register](https://sepolia.etherscan.io/tx/0x5a7c6bd92949337870d6eccfafaa803c4a7ad90478c9804c84a5e8e7b999f09f)
     was confirmed 18 seconds later.
 
-That is two payments. Still open:
+That is three payments. Still open:
 
 1. What other answers look like: `payment-failed` and its reason, an uncertain submit, a quote that HSP itself calls expired
    (`30043`), `payment-finalized`.
