@@ -169,4 +169,6 @@
   --ds-hit: 36px;
   --ds-hit-lg: 40px;
   --ds-logo-md: 22px;
+  /* Behind a logo with transparent parts, in both themes. */
+  --ds-logo-plate: #ffffff;
 }

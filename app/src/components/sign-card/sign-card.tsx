@@ -24,11 +24,10 @@ export type Amount = {
   amount: string;
   token: string;
   chain?: string;
-  /** Drawn in place of the token's letters, and before the chain. */
+  /** Drawn in place of the token's letters. */
   mark?: ReactNode;
-  chainMark?: ReactNode;
   /** Right-hand note, e.g. "≈ $100.00" or "expected ≈ $99.70 · min 0.0415". */
-  note?: string;
+  note?: ReactNode;
 };
 
 export type CostItem = { label: string; value: string };
@@ -146,7 +145,6 @@ function AmountRow({ k, amount }: { k: string; amount?: Amount | null }) {
           <span>
             {amount.amount} {amount.token}
           </span>
-          {amount.chain && amount.chainMark}
           {amount.chain && <span className="via">{amount.chain}</span>}
         </>
       }

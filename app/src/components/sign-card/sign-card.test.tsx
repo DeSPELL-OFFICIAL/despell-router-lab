@@ -131,11 +131,11 @@ describe("a card given no marks", () => {
     expect(sum(FULL)).toBe("12a4c0365c2f28c18ca3b2fd51d33650bf40afb8ee452a06ef84ebc63ce6fa8f");
   });
 
-  it("draws a given mark in the letters' place, beside the chain and before the route", () => {
+  it("draws a given mark in the letters' place and before the route", () => {
     const html = renderToStaticMarkup(
-      <SignCard {...FULL} sends={{ ...FULL.sends!, mark: <i>T</i>, chainMark: <i>C</i> }} route={{ ...FULL.route!, mark: <i>R</i> }} outcome={{ ...FULL.outcome!, received: { ...FULL.outcome!.received, mark: <i>W</i> } }} />,
+      <SignCard {...FULL} sends={{ ...FULL.sends!, mark: <i>T</i>, note: <i>N</i> }} route={{ ...FULL.route!, mark: <i>R</i> }} outcome={{ ...FULL.outcome!, received: { ...FULL.outcome!.received, mark: <i>W</i> } }} />,
     );
-    expect(html).toContain('<i>T</i><span>-100 USDC</span><i>C</i><span class="via">Base</span>');
+    expect(html).toContain('<i>T</i><span>-100 USDC</span><span class="via">Base</span></span><span class="ds-flow-u"><i>N</i></span>');
     expect(html).toContain("<i>R</i><span>Uniswap v4 · test pool</span>");
     expect(html).toContain('<i>W</i><span>+0.0418 WETH</span><span class="via">Base</span>');
     expect(html).not.toContain(">USD</span>");

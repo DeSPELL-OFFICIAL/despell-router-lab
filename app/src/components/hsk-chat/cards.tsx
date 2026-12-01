@@ -29,7 +29,7 @@ import { swapReceived } from "@/lib/hsk-chat/swap-received";
 import { EMPTY_PROGRESS, isComplete, readPendingReceipt, sendSwapSteps, type SwapProgress } from "@/lib/hsk-chat/swap-steps";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import type { ComparisonCard, Hex, OffersCard, PastSale, PaymentCard, SellerOffer, SettleCard, SwapCardValues, TxRequest, Uncompared, VerdictCard } from "@/lib/hsk-chat/types";
-import { chainLogo, routeLogo, tokenLogo, vendorLogo } from "@/lib/hsk-logos/logos";
+import { routeLogo, tokenLogo, vendorLogo } from "@/lib/hsk-logos/logos";
 import { Badges, CardShell, CheckBox, Pill, Row, short, trimAmount } from "./card-parts";
 import { Logo, NetworkName, testWord, TokenValue } from "./logo";
 
@@ -1021,7 +1021,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
         title={`${card.sends.token} → ${card.receives?.token ?? "WETH"}`}
         scope={`· ${card.chain.name}`}
         meta={<Pill accent={passed}>{card.which === "bought" ? "From the source you bought" : "From the best other source"}</Pill>}
-        sends={{ amount: `-${card.sends.formatted}`, token: card.sends.token, chain: card.chain.name, mark: sendsLogo && <Logo name={sendsLogo} />, chainMark: <Logo name={chainLogo(card.chain.id)} /> }}
+        sends={{ amount: `-${card.sends.formatted}`, token: card.sends.token, mark: sendsLogo && <Logo name={sendsLogo} />, note: <NetworkName chainId={card.chain.id} name={card.chain.name} /> }}
         receives={card.receives ? { amount: `+${trimAmount(card.receives.formatted)}`, token: card.receives.token, mark: receivesMark, note: card.minReceives ? `min ${trimAmount(card.minReceives.formatted, 6)}` : undefined } : undefined}
         route={{ label: card.route.name, note: card.route.vendor, mark: sourceLogo && <Logo name={sourceLogo} /> }}
         extraRows={card.badges.length > 0 ? <Badges badges={card.badges} /> : null}

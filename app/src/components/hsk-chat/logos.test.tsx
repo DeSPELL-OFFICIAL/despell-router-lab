@@ -71,6 +71,9 @@ describe("a token's logo", () => {
     const draw = (card: Partial<SwapCardValues>, commitment: OffersCard = w.offers) => wrap(<SwapView card={{ ...w.swap, ...card }} ctx={ctx({ commitment, comparison: w.comparison })} />);
     const html = draw({});
     expect(logos(row(html, "sends"))).toEqual(["usdc", "base"]);
+    // The network is in the right column, as on the other cards.
+    expect(row(html, "sends")).toMatch(/<span class="ds-flow-u"><span class="hsk-net">.*data-logo="base".*Base<\/span><\/span>/u);
+    expect(row(html, "sends").match(/<span class="ds-flow-v">.*?<span class="ds-flow-u">/u)?.[0]).not.toContain("Base");
     expect(logos(row(html, "receives"))).toEqual(["weth"]);
     expect(row(html, "sends")).not.toContain("USD</span>");
     const [approve, swap] = w.swap.steps;
@@ -181,6 +184,7 @@ describe("how a logo is drawn", () => {
     const all = [renderToStaticMarkup(<OffersView card={w.offers} />), wrap(<SwapView card={w.swap} ctx={ctx({ commitment: w.offers, comparison: w.comparison })} />), renderToStaticMarkup(<PromptList prompts={HOME_PROMPTS} onPick={() => {}} />)].join("");
     const imgs = all.match(/<img[^>]*>/gu) ?? [];
     expect(imgs.length).toBeGreaterThan(5);
+    expect(all.match(/<span class="hsk-logo"><img[^>]*><\/span>/gu)).toHaveLength(imgs.length);
     for (const i of imgs) {
       expect(i).toContain('alt=""');
       expect(i).toContain('width="22" height="22"');

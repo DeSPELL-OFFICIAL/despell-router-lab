@@ -18,20 +18,27 @@
 .hsk-swap { display: grid; grid-template-columns: minmax(0, var(--ds-card-w)); min-width: 0; }
 .hsk-badges { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0; }
 .hsk-badge { padding: 2px 8px; border-radius: var(--ds-r-pill); border: 1px dashed var(--ds-warn); font-size: 11px; color: var(--ds-fg); }
-/* One size, and no taller than a line: a row or a table line keeps its height with or without one. */
-.hsk-logo { flex: none; width: var(--ds-logo-md); height: var(--ds-logo-md); margin-block: -3px; vertical-align: middle; }
+/* Every logo is a circle of one size, with a thin edge so that a white one does not fade into a light card. No taller
+   than a line: a row or a table line keeps its height with or without one. */
+.hsk-logo { display: inline-block; flex: none; overflow: hidden; width: var(--ds-logo-md); height: var(--ds-logo-md); margin-block: -3px; border-radius: 50%; background: var(--ds-logo-plate); box-shadow: 0 0 0 1px var(--ds-line-4); vertical-align: middle; }
+.hsk-logo > img { display: block; width: 100%; height: 100%; }
+/* The WETH picture has empty space around its mark: only that is left out, in its own proportions (the mark is within 94 of
+   (122, 140) in its 256 x 256). */
+.hsk-logo > [data-logo="weth"] { transform: scale(1.32) translate(2.19%, -4.69%); }
 .hsk-table .hsk-logo, .hsk-source .hsk-logo { margin-right: 6px; }
 .hsk-source { white-space: nowrap; }
 .hsk-net { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; }
 .hsk-testnet { padding: 0 6px; border-radius: var(--ds-r-pill); border: 1px solid var(--ds-line-4); font-size: 11px; line-height: 1.5; }
-/* The payment's amount stays on one line; its note is beside it, or below where there is no room. */
-.hsk-card .ds-flow[data-row="amount"] { flex-wrap: wrap; }
-.hsk-card .ds-flow[data-row="amount"] .ds-flow-v { flex: 1 0 auto; }
-.hsk-card .ds-flow[data-row="amount"] .ds-flow-u { margin-left: auto; }
-/* On a narrow card a network, or the long note beside what comes back, has the line below. */
+/* One rule for every card: values start at one x, and a logo is the first thing in its value. An amount with a logo stays
+   on one line; its note is beside it, or below where there is no room. */
+.hsk-card[data-card="verdict"] .ds-flow-k { min-width: 78px; }
+.hsk-card .ds-flow:has(> .ds-flow-v > .hsk-logo) { flex-wrap: wrap; }
+.hsk-card .ds-flow > .ds-flow-v:has(> .hsk-logo) { flex: 1 0 auto; white-space: nowrap; }
+.hsk-card .ds-flow:has(> .ds-flow-v > .hsk-logo) > .ds-flow-u { margin-left: auto; }
+/* On a narrow card a network has the line below. */
 @media (max-width: 480px) {
-  .hsk-card .ds-flow:has(.hsk-net), .hsk-card .ds-flow[data-row="you get back"] { flex-wrap: wrap; }
-  .hsk-card .ds-flow:has(.hsk-net) .ds-flow-u, .hsk-card .ds-flow[data-row="you get back"] .ds-flow-u { flex: 1 0 100%; padding-bottom: 6px; }
+  .hsk-card .ds-flow:has(.hsk-net) { flex-wrap: wrap; }
+  .hsk-card .ds-flow:has(.hsk-net) .ds-flow-u { flex: 1 0 100%; padding-bottom: 6px; }
 }
 .hsk-basis { margin: 0; font-size: 12px; color: var(--ds-fg-dim); }
 .hsk-table td:nth-child(2), .hsk-table td:nth-child(3), .hsk-table th:nth-child(2), .hsk-table th:nth-child(3) { text-align: right; white-space: nowrap; }
