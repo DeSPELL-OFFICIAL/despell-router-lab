@@ -1,6 +1,6 @@
 import { encodeErrorResult } from "viem";
 import { describe, expect, it } from "vitest";
-import { guardedSwapAbi, testerAbi } from "./abi";
+import { guardedSwapAbi, tankAbi, testerAbi } from "./abi";
 import { bestQuote } from "./board";
 import { checkFor, gasLimits, simulationState, TANK_GAS_LEFT, type Shared } from "./card";
 import { cancelledLine, errorText } from "./error-text";
@@ -135,6 +135,10 @@ describe("contract refusals in words", () => {
     const failed = decodeRevert(encodeErrorResult({ abi: testerAbi, errorName: "TestFailed", args: [A.id, 7, 0n] }))!;
     expect(errorText(failed).title).toBe("The test did not pass: the trial trade did not fill: add liquidity");
     expect(errorText({ name: "Whatever", args: [] }).title).toBe("The contract refused it (Whatever)");
+  });
+  it("names the tank's gas floor as the deposit's, with what to do", () => {
+    const low = decodeRevert(encodeErrorResult({ abi: tankAbi, errorName: "NeedMoreGas" }))!;
+    expect(errorText(low)).toEqual({ title: "The gas limit was too low for the watch fee's deposit", next: "Press the button again and keep the gas limit the page gives your wallet." });
   });
 });
 

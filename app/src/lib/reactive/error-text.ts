@@ -49,7 +49,8 @@ export function errorText(error: DecodedRevert): ErrorText {
     case "OperatorOnly":
       return { title: "The pool is blocked", next: "Only PoolGuard's owner can open it." };
     case "NeedMoreGas":
-      return { title: "The gas limit was too low to top up the watch", next: "Press the button again and keep the gas limit the page asks for." };
+      // Since contracts 0b46765 every deposit into the tank needs this gas left, not only one that tops the watch up.
+      return { title: "The gas limit was too low for the watch fee's deposit", next: "Press the button again and keep the gas limit the page gives your wallet." };
     case "NoPoolsLeft":
       return { title: "The hook has no room for another pool", next: "Use a pool you already opened." };
     default:
