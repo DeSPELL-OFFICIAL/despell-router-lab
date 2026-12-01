@@ -12,7 +12,7 @@ import { isOpen } from "@/lib/open-tracks";
 import { short } from "@/lib/swap/format";
 import { swapChain } from "@/lib/swap/chains";
 
-export const metadata: Metadata = { title: "Pool judgment circuit · X Layer TapeOut" };
+export const metadata: Metadata = isOpen("xlayer") ? { title: "Pool judgment circuit · X Layer TapeOut" } : {};
 
 const hex32 = (n: number) => `0x${(n >>> 0).toString(16).padStart(7, "0")}`;
 

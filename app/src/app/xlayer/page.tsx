@@ -7,7 +7,7 @@ import { circuitPageHref } from "@/lib/circuit/links";
 import { isOpen } from "@/lib/open-tracks";
 import { GIWA_SEPOLIA } from "@/lib/swap/chains";
 
-export const metadata: Metadata = { title: "X Layer TapeOut" };
+export const metadata: Metadata = isOpen("xlayer") ? { title: "X Layer TapeOut" } : {};
 
 export default async function Page(props: PageProps<"/xlayer">) {
   if (!isOpen("xlayer")) notFound();

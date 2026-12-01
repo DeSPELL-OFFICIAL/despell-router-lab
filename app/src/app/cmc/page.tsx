@@ -8,7 +8,7 @@ import { isOpen } from "@/lib/open-tracks";
 import { WrapperList } from "./wrapper-list";
 import "./cmc.css";
 
-export const metadata: Metadata = { title: "CoinMarketCap API" };
+export const metadata: Metadata = isOpen("cmc") ? { title: "CoinMarketCap API" } : {};
 
 export default async function Page() {
   if (!isOpen("cmc")) notFound();

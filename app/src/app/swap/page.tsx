@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { SwapDemo } from "@/components/swap/swap-demo";
 import { isOpen } from "@/lib/open-tracks";
 
-export const metadata: Metadata = { title: "Test-network swap" };
+export const metadata: Metadata = isOpen("swap") ? { title: "Test-network swap" } : {};
 
 export default function SwapPage() {
   if (!isOpen("swap")) notFound();
