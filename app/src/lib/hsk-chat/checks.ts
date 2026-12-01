@@ -14,6 +14,17 @@ export type Check = { ok: boolean; problems: string[] };
 /** hsk/src/constants.ts: the buyer's own quotes, taken with the offers, count against the seller only beyond this many bps. */
 export const FRESH_QUOTE_BAND_BPS = 10;
 
+/** hsk/src/constants.ts: how far HSP's token amount for the order's price may be from the route fee, in bps either way. */
+export const FEE_SLACK_BPS = 100;
+
+/** An amount HSP may ask for: whole base units, within FEE_SLACK_BPS of the fee, both ends included. */
+export function feeInRange(amountRaw: unknown, feeRaw: string): boolean {
+  if (typeof amountRaw !== "string" || !/^\d{1,78}$/.test(amountRaw) || !/^\d{1,78}$/.test(feeRaw)) return false;
+  const fee = BigInt(feeRaw);
+  const apart = BigInt(amountRaw) - fee;
+  return (apart < 0n ? -apart : apart) * 10_000n <= fee * BigInt(FEE_SLACK_BPS);
+}
+
 /** hsk/src/constants.ts: a shortfall of at most this many bps counts as none. */
 export const NOISE_BAND_BPS = 2;
 
@@ -126,7 +137,10 @@ export function checkPaymentToSign(
   const p: string[] = [];
   if (!account || !sameAddress(prep.payer, account)) p.push(`This payment is for the wallet ${String(prep.payer).slice(0, 6)}…${String(prep.payer).slice(-4)}: switch to it.`);
   if (!sameAddress(prep.payTo, card.payTo)) p.push("The payment goes to another recipient.");
-  if (prep.amount.raw !== commitment.fee.raw) p.push("The amount is not the route fee.");
+  // A live payment is in HSP's own token amount for the price; a simulated one is the fee itself.
+  if (card.mode.hsp === "simulated" ? prep.amount.raw !== commitment.fee.raw : !feeInRange(prep.amount.raw, commitment.fee.raw)) {
+    p.push(card.mode.hsp === "simulated" ? "The amount is not the route fee." : "The amount is more than 1% away from the route fee.");
+  }
   if (!prep.balanceSufficient) p.push("The wallet holds less than the route fee there, or its balance could not be read.");
   const d = prep.typedData.domain;
   if (card.mode.hsp === "simulated") {
@@ -135,7 +149,7 @@ export function checkPaymentToSign(
   } else {
     if (Number(d.chainId) !== card.settlement.chainId || !sameAddress(d.verifyingContract, card.settlement.token)) p.push("The payment signature is for another token or network.");
     const m = prep.typedData.message;
-    if (!sameAddress(m.to, card.payTo) || String(m.value) !== commitment.fee.raw || !sameAddress(m.from, account)) p.push("The payment authorization does not match the card.");
+    if (!sameAddress(m.to, card.payTo) || String(m.value) !== prep.amount.raw || !sameAddress(m.from, account)) p.push("The payment authorization does not match the card.");
   }
   if (digestOf(prep.typedData) === null) p.push("The payment document is malformed.");
   return done(p);
@@ -313,7 +327,8 @@ export function expectedShare(kind: VerdictKind, diff: number | null): number {
 
 const KIND_CODE: Record<VerdictKind, number> = { buy: 0, partial: 1, refund: 2 };
 
-export function checkVerdict(card: VerdictCard, commitment: OffersCard | undefined, comparison: ComparisonCard | undefined, payment: PaymentCard | undefined): Check {
+/** `paidRaw`: the amount the payment card had signed, confirmed and paid. A simulated payment is the fee itself. */
+export function checkVerdict(card: VerdictCard, commitment: OffersCard | undefined, comparison: ComparisonCard | undefined, payment: PaymentCard | undefined, paidRaw?: string): Check {
   const p: string[] = [];
   if (!commitment) return done(["No promise for this verdict."]);
   if (!payment) return done(["No payment for this verdict."]);
@@ -331,7 +346,13 @@ export function checkVerdict(card: VerdictCard, commitment: OffersCard | undefin
   if (card.verdict !== kind) p.push(`The comparison says ${kind}, the verdict says ${card.verdict}.`);
   const share = expectedShare(kind, rankResult(cmp, commitment)?.judgedDiffBps ?? null);
   if (card.sellerShareBps !== share) p.push("The seller's share does not follow the rule.");
-  if ((BigInt(card.seller.raw) + BigInt(card.buyer.raw)).toString() !== commitment.fee.raw) p.push("The split does not add up to the route fee.");
+  const paid = payment.mode.hsp === "simulated" ? commitment.fee.raw : paidRaw;
+  if (!feeInRange(paid, commitment.fee.raw)) p.push("The amount that was paid is not known.");
+  // The escrow rounds the seller's share down and returns the rest (hsk/src/verdict.ts).
+  else {
+    const sellerRaw = (BigInt(paid!) * BigInt(share)) / 10_000n;
+    if (card.seller.raw !== sellerRaw.toString() || card.buyer.raw !== (BigInt(paid!) - sellerRaw).toString()) p.push("The split is not the paid amount's.");
+  }
   const t = card.typedData;
   const m = t.message;
   if (t.primaryType !== "Verdict" || t.domain.name !== "DeSpellBestExecution") p.push("The document to sign is not a verdict.");

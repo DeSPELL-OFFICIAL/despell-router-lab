@@ -47,7 +47,7 @@ function setup(answers: Record<string, Answer[]>, over: { until?: number; held?:
 
 describe("what a payment's status says comes next", () => {
   it("is paid only when ready, confirmed and attributed", () => {
-    expect(nextOf(PAID)).toEqual({ kind: "paid", txs: { payment: H(7), register: H(8) } });
+    expect(nextOf(PAID)).toEqual({ kind: "paid", txs: { payment: H(7), register: H(8) }, amountRaw: null });
     expect(nextOf({ ...PAID, ready: false }).kind).toBe("wait");
     expect(nextOf({ ...PAID, payment: { ...PAID.payment, attributionVerified: null } }).kind).toBe("wait");
     expect(nextOf({ ...PAID, payment: { ...PAID.payment, status: "payment-included" } }).kind).toBe("wait");
@@ -80,7 +80,7 @@ describe("after submitting", () => {
   it("waits through answers that are lost, and is paid once", async () => {
     const t = setup({ hsp_submit: [SUBMITTED], hsp_status: [lost(), SUBMITTED, lost(), lost(), PAID] });
     await submitPayment(t.io, t.held);
-    expect(t.last()).toEqual({ kind: "paid", txs: { payment: H(7), register: H(8) } });
+    expect(t.last()).toEqual({ kind: "paid", txs: { payment: H(7), register: H(8) }, amountRaw: "100000" });
     expect(t.told()).toBe(1);
     expect(t.actions().filter((a) => a !== "hsp_status")).toEqual(["hsp_submit"]);
   });
@@ -158,11 +158,11 @@ describe("after submitting", () => {
 describe("after signing", () => {
   it("shows the confirmation only when it is exactly what was signed", async () => {
     const t = setup({ hsp_finalize: [{ confirm: CONFIRM }] }, { held: { confirmed: null } });
-    await finalizePayment(t.io, t.held, "100000");
+    await finalizePayment(t.io, t.held);
     expect(t.last()).toEqual({ kind: "confirm", prep: PREP, confirmed: CONFIRM });
     for (const other of [{ ...CONFIRM, payTo: A(9) }, { ...CONFIRM, payer: A(9) }, { ...CONFIRM, amountRaw: "100001" }]) {
       const bad = setup({ hsp_finalize: [{ confirm: other }] }, { held: { confirmed: null } });
-      await finalizePayment(bad.io, bad.held, "100000");
+      await finalizePayment(bad.io, bad.held);
       expect(bad.last().kind).toBe("failed");
       expect(bad.held.confirmed).toBeNull();
     }
@@ -170,12 +170,12 @@ describe("after signing", () => {
 
   it("a lost answer goes on from where the payment is, with the same signature", async () => {
     const there = setup({ hsp_finalize: [lost()], hsp_status: [{ stage: "finalized", payment: null }] }, { held: { confirmed: null } });
-    await finalizePayment(there.io, there.held, "100000");
+    await finalizePayment(there.io, there.held);
     expect(there.last()).toMatchObject({ kind: "confirm", confirmed: CONFIRM });
     const not = setup({ hsp_finalize: [lost(), { confirm: CONFIRM }], hsp_status: [{ stage: "prepared", payment: null }] }, { held: { confirmed: null } });
-    await finalizePayment(not.io, not.held, "100000");
+    await finalizePayment(not.io, not.held);
     expect(not.last()).toEqual({ kind: "signed", message: "The HSP relay did not answer." });
-    await finalizePayment(not.io, not.held, "100000");
+    await finalizePayment(not.io, not.held);
     expect(not.last()).toMatchObject({ kind: "confirm" });
     expect(not.calls.filter((c) => c.action === "hsp_finalize").map((c) => c.args.signature)).toEqual([SIG, SIG]);
     for (const t of [there, not]) expect(t.actions()).not.toContain("hsp_prepare");
@@ -183,11 +183,11 @@ describe("after signing", () => {
 
   it("a refused signature is asked for anew, and so is an expired quote", async () => {
     const refused = setup({ hsp_finalize: [new StepError("signature_not_from_payer", "Not from the payer.")] }, { held: { confirmed: null } });
-    await finalizePayment(refused.io, refused.held, "100000");
+    await finalizePayment(refused.io, refused.held);
     expect(refused.last()).toEqual({ kind: "error", message: "Not from the payer." });
     expect(refused.held.signature).toBeNull();
     const expired = setup({ hsp_finalize: [new StepError("quote_expired", "The HSP quote expired.")], hsp_status: [{ stage: "quote-expired" }] }, { held: { confirmed: null } });
-    await finalizePayment(expired.io, expired.held, "100000");
+    await finalizePayment(expired.io, expired.held);
     expect(expired.last()).toEqual({ kind: "error", message: "The HSP quote expired." });
   });
 
@@ -206,7 +206,7 @@ describe("after signing", () => {
 
   it("never says where the payment is when it could not be asked", async () => {
     const t = setup({ hsp_finalize: [lost()], hsp_status: [lost()] }, { held: { confirmed: null } });
-    await finalizePayment(t.io, t.held, "100000");
+    await finalizePayment(t.io, t.held);
     expect(t.last()).toEqual({ kind: "stopped", message: "The HSP relay did not answer. Nothing is sent twice: checking again only asks about this payment.", txs: NO_TXS });
   });
 });

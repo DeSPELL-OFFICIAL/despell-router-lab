@@ -96,7 +96,7 @@ describe("the amount HSP asks to be signed", () => {
     for (const v of ["0", "98999", "101001", "1000000", "100000000000"]) expect(checkPaymentToSign(prepOf(v), card, offers, BUYER).problems.join(" "), v).toContain("more than 1% away from the route fee");
     for (const v of ["", "-100000", "0x186b5", "1e5", "100000.0", " 100000"]) {
       expect(feeInRange(v, "100000"), v).toBe(false);
-      expect(checkPaymentToSign({ ...prepOf("100000"), amount: { raw: v, formatted: "0.1", token: "USDC" } }, card, offers, BUYER).ok, v).toBe(false);
+      expect(checkPaymentToSign({ ...prepOf("100000"), amount: { raw: v } }, card, offers, BUYER).ok, v).toBe(false);
     }
   });
 

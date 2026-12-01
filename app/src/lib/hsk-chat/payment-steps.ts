@@ -35,7 +35,7 @@ export type PayPhase =
   | { kind: "waiting"; label: string; txs: Txs }
   /** The payment may be on its way: nothing is sent again, only asked about. */
   | { kind: "stopped"; message: string; txs: Txs }
-  | { kind: "paid"; txs: Txs }
+  | { kind: "paid"; txs: Txs; amountRaw: string | null }
   /** Nothing more can come of this payment. */
   | { kind: "failed"; message: string; txs: Txs }
   /** Nothing was submitted: a new request to sign can be prepared. */
@@ -63,8 +63,8 @@ export type Held = {
 export type PayIo = {
   step: (action: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
   set: (phase: PayPhase) => void;
-  /** The payment is confirmed and registered: told once. */
-  paid: () => void;
+  /** The payment is confirmed and registered, with its amount: told once. */
+  paid: (amountRaw: string | null) => void;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   /** Date.now() until which a submitted payment is asked about by itself: the promise's expiry. */
@@ -82,7 +82,7 @@ export const MIN_WAIT_MS = 180_000;
 export const MAX_MISSES = 5;
 
 export type PayNext =
-  | { kind: "paid"; txs: Txs }
+  | { kind: "paid"; txs: Txs; amountRaw: string | null }
   | { kind: "failed"; message: string; txs: Txs }
   | { kind: "wait"; label: string; txs: Txs }
   | { kind: "submit" }
@@ -91,6 +91,8 @@ export type PayNext =
 
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const hash = (v: unknown): Hex | null => (typeof v === "string" && /^0x[0-9a-f]{64}$/i.test(v) && !/^0x0+$/.test(v) ? (v as Hex) : null);
+
+const digits = (v: unknown): string | null => (typeof v === "string" && /^\d{1,78}$/.test(v) ? v : null);
 
 /** Another party's own words, shown as theirs and cut short. */
 function saying(who: string, v: unknown): string {
@@ -105,7 +107,7 @@ export function nextOf(st: Record<string, unknown>): PayNext {
   const status = payment.status;
   const txs: Txs = { payment: hash(payment.txHash), register: hash(register.txHash) };
   const attributed = (status === "payment-safe" || status === "payment-finalized") && payment.attributionVerified === true;
-  if (st.ready === true && attributed) return { kind: "paid", txs };
+  if (st.ready === true && attributed) return { kind: "paid", txs, amountRaw: digits(record(st.amount).raw) };
   if (status === "payment-failed") {
     return { kind: "failed", message: `HSP reported the payment as failed.${saying("HSP says", payment.statusReason)} This payment cannot be used: start a new chat to buy.`, txs };
   }
@@ -152,8 +154,8 @@ export async function preparePayment(io: PayIo, held: Held, payer: string): Prom
   }
 }
 
-/** Sends the held signature. `feeRaw`: what HSP will be told to pay must be what the card showed and the wallet signed. */
-export async function finalizePayment(io: PayIo, held: Held, feeRaw: string): Promise<void> {
+/** Sends the held signature. What HSP will be told to pay must be what the card showed and the wallet signed. */
+export async function finalizePayment(io: PayIo, held: Held): Promise<void> {
   const { prep, signature } = held;
   if (!prep || !signature) return;
   io.set({ kind: "working", label: "Sending your signature…" });
@@ -168,7 +170,7 @@ export async function finalizePayment(io: PayIo, held: Held, feeRaw: string): Pr
     return checkPaymentAgain(io, held, message(e));
   }
   const c = fin.confirm as Confirmed | undefined;
-  const same = c && c.payTo?.toLowerCase() === prep.payTo.toLowerCase() && c.payer?.toLowerCase() === prep.payer.toLowerCase() && c.amountRaw === feeRaw;
+  const same = c && c.payTo?.toLowerCase() === prep.payTo.toLowerCase() && c.payer?.toLowerCase() === prep.payer.toLowerCase() && c.amountRaw === prep.amount.raw;
   if (!same) return io.set({ kind: "failed", message: "The payment to submit differs from the one you signed. Nothing was submitted.", txs: NO_TXS });
   held.confirmed = c;
   io.set({ kind: "confirm", prep, confirmed: c });
@@ -202,9 +204,15 @@ async function goOn(io: PayIo, held: Held, next: PayNext, why?: string): Promise
   switch (next.kind) {
     case "wait":
       return waitForPayment(io, held, next);
-    case "paid":
-      io.set({ kind: "paid", txs: next.txs });
-      return io.paid();
+    case "paid": {
+      const signed = held.confirmed?.amountRaw ?? null;
+      if (signed && next.amountRaw && signed !== next.amountRaw) {
+        return io.set({ kind: "failed", message: "The payment was registered for another amount than the one you signed. This payment cannot be used.", txs: next.txs });
+      }
+      const amountRaw = signed ?? next.amountRaw;
+      io.set({ kind: "paid", txs: next.txs, amountRaw });
+      return io.paid(amountRaw);
+    }
     case "failed":
       return io.set({ kind: "failed", message: next.message, txs: next.txs });
     case "finalize":

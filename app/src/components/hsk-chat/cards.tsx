@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { formatUnits, recoverTypedDataAddress, size } from "viem";
+import { formatUnits, parseUnits, recoverTypedDataAddress, size } from "viem";
 import { useConnection, usePublicClient, useSendTransaction, useSignTypedData, useSwitchChain } from "wagmi";
 import { SignCard } from "@/components/sign-card/sign-card";
 import { LAB_CHAINS } from "@/components/wallet/config";
@@ -50,11 +50,13 @@ export type CardContext = {
   rejectedSig?: Hex | null;
   /** The verdict signature this conversation reported for this commitment. */
   verdictSig?: Hex | null;
+  /** The amount this commitment's payment card reported as paid. */
+  paidRaw?: string;
   /** The chat is answering: hold buttons that would report. */
   chatBusy: boolean;
   openWallet: () => void;
   /** Tell the chat: the payment is confirmed (with the flow, so the server can check it) or the verdict is signed. */
-  report: (proof: { signature?: Hex; flowId?: string; state?: HskState }) => void;
+  report: (proof: { signature?: Hex; flowId?: string; amountRaw?: string; state?: HskState }) => void;
   /** This commitment's signed state so far (state.ts), sent with every card step. */
   state?: HskState;
   /** Tell the chat a transaction was confirmed: it adds a line to the log itself, without calling the model. */
@@ -225,8 +227,22 @@ export function payButton(
   }
 }
 
+/** The settlement network's name, as the settlement card gives it. */
+export const networkName = (card: PaymentCard): string => card.settlement.name ?? card.settlement.network;
+
+/** The exact amount, from its base units; where it is not the price's own figure, whose amount it is. Exported for tests. */
+export function PaymentAmount({ card, raw, token }: { card: PaymentCard; raw: string; token: string }) {
+  const exact = /^\d{1,78}$/.test(raw) ? formatUnits(BigInt(raw), card.settlement.decimals) : null;
+  const own = exact !== null && parseUnits(card.price.usd, card.settlement.decimals).toString() === raw;
+  return (
+    <Row k="Amount" note={own || exact === null ? undefined : `HSP’s amount for ${card.price.usd} USD`}>
+      <strong className="hsk-amount">{exact === null ? "cannot be read" : `${exact} ${token}`}</strong>
+    </Row>
+  );
+}
+
 export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext }) {
-  const [phase, setPhase] = useState<PayPhase>(ctx.reported ? { kind: "paid", txs: NO_TXS } : { kind: "idle" });
+  const [phase, setPhase] = useState<PayPhase>(ctx.reported ? { kind: "paid", txs: NO_TXS, amountRaw: ctx.paidRaw ?? null } : { kind: "idle" });
   const sign = useSignTypedData();
   const connection = useConnection();
   const switchChain = useSwitchChain();
@@ -254,7 +270,7 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
     set: (p) => {
       if (alive.current) setPhase(p);
     },
-    paid: () => ctx.report({ flowId: card.flowId, state: { ...ctx.state, ...payState.current } }),
+    paid: (amountRaw) => ctx.report({ flowId: card.flowId, ...(amountRaw ? { amountRaw } : {}), state: { ...ctx.state, ...payState.current } }),
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     until: (ctx.commitment?.expiresAt ?? 0) * 1000,
@@ -272,7 +288,7 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
     } catch (e) {
       return setPhase({ kind: "error", message: errorText(e) });
     }
-    return finalizePayment(io, held.current, ctx.commitment.fee.raw);
+    return finalizePayment(io, held.current);
   };
 
   const prep = phase.kind === "prepared" ? phase.prep : null;
@@ -293,7 +309,7 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
     try {
       if (btn.do === "prepare" && ctx.account) await preparePayment(io, held.current, ctx.account);
       if (btn.do === "sign") await signPayment();
-      if (btn.do === "finalize" && ctx.commitment) await finalizePayment(io, held.current, ctx.commitment.fee.raw);
+      if (btn.do === "finalize") await finalizePayment(io, held.current);
       if (btn.do === "submit") await submitPayment(io, held.current);
       if (btn.do === "check") await checkPaymentAgain(io, held.current);
     } finally {
@@ -302,6 +318,7 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
   };
 
   const shown = phase.kind === "prepared" || phase.kind === "confirm" ? phase.prep : null;
+  const paidAmount = ctx.paidRaw ?? (phase.kind === "paid" ? phase.amountRaw : null);
   const txs = "txs" in phase ? phase.txs : NO_TXS;
   const link = (hash: Hex) => {
     const href = explorerTx(card.settlement.chainId, hash);
@@ -327,7 +344,7 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
     <CardShell title="Pay for the route" scope={`· HSP${simulated ? " (simulated)" : ""}`} kind="hsp_payment" meta={paid ? <Pill accent>Paid</Pill> : <Pill>Signature 1/2</Pill>}>
       <div className="ds-rows">
         <Row k="Price">{card.price.usd} USD</Row>
-        <Row k="Pays to" note={card.settlement.network}>
+        <Row k="Pays to" note={networkName(card)}>
           <span className="ds-mono">{short(card.payTo)}</span>
         </Row>
         <Row k="Order">
@@ -338,11 +355,10 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
             <Row k="Payer">
               <span className="ds-mono">{short(shown.payer)}</span>
             </Row>
-            <Row k="Amount">
-              {shown.amount.formatted} {shown.amount.token}
-            </Row>
+            <PaymentAmount card={card} raw={shown.amount.raw} token={shown.amount.token} />
           </>
         )}
+        {!shown && paidAmount && <PaymentAmount card={card} raw={paidAmount} token="USDC" />}
       </div>
       <Badges badges={card.badges} />
       <CheckBox check={check} okTitle="Payment matches the promise" items="· router · order" detail={[["Flow", card.flowId], ["Router", `${card.router.address} · ${card.router.status}`]]} />
@@ -494,7 +510,7 @@ export function ComparisonView({ card, ctx }: { card: ComparisonCard; ctx: CardC
 export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext }) {
   const sign = useSignTypedData();
   const [state, setState] = useState<{ kind: "idle" | "signing" | "signed" | "error"; message?: string; signature?: Hex }>(ctx.reported ? { kind: "signed" } : { kind: "idle" });
-  const check = checkVerdict(card, ctx.commitment, ctx.comparison, ctx.payment);
+  const check = checkVerdict(card, ctx.commitment, ctx.comparison, ctx.payment, ctx.paidRaw);
   const wrongWallet = Boolean(ctx.account) && ctx.account!.toLowerCase() !== card.signer.toLowerCase();
   // A signature the tools refused does not count: the card offers to sign again.
   const signed = ctx.reported || (state.kind === "signed" && Boolean(state.signature) && state.signature !== ctx.rejectedSig);

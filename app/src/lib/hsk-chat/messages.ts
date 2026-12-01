@@ -18,7 +18,14 @@ export const hskMetadataSchema = z
     hsk: z
       .discriminatedUnion("step", [
         // The card's latest payment state (state.p, from its own steps) rides along so the server can check the payment.
-        z.object({ step: z.literal("payment"), commitmentId: z.string().max(80), flowId: z.string().max(128), state: z.record(z.string(), z.string().max(MAX_TOKEN_CHARS)) }),
+        z.object({
+          step: z.literal("payment"),
+          commitmentId: z.string().max(80),
+          flowId: z.string().max(128),
+          state: z.record(z.string(), z.string().max(MAX_TOKEN_CHARS)),
+          // The amount signed and paid, for the page's own check of the split. The server takes it from the state.
+          amountRaw: z.string().regex(/^\d{1,78}$/).optional(),
+        }),
         z.object({ step: z.literal("verdict"), commitmentId: z.string().max(80), signature: z.string().regex(HEX_SIG) }),
       ])
       .optional(),

@@ -94,7 +94,7 @@ export type PaymentCard = CardBase & {
   orderId: Hex;
   price: { usd: string };
   payTo: Hex;
-  settlement: { chainId: number; network: string; token: Hex; decimals: number };
+  settlement: { chainId: number; name?: string; network: string; token: Hex; decimals: number };
   router: { address: Hex; signature: Hex | null; status: string };
   stage: string;
   steps: PaymentStep[];
