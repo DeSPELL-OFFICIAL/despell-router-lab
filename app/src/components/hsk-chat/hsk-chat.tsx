@@ -25,7 +25,7 @@ import { ComparisonView, explorerTx, OffersView, PaymentView, SettleView, SwapVi
 
 /** A confirmed transaction, as one line in the chat log. Written by the page; never sent to the model. */
 export function ConfirmedLine({ line }: { line: ConfirmedLineData }) {
-  const what = line.kind === "swap" ? "Swap confirmed on Base" : "Verdict recorded on HashKey Chain";
+  const what = line.kind === "swap" ? "Swap confirmed on Base" : line.kind === "record" ? "Verdict recorded on HashKey Chain" : "Fee settled";
   const href = explorerTx(line.chainId, line.hash);
   const label = `${line.hash.slice(0, 10)}…${line.hash.slice(-6)}`;
   return (

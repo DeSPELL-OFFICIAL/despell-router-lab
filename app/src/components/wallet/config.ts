@@ -1,5 +1,5 @@
-import { createConfig, http } from "wagmi";
-import { base, baseSepolia, giwaSepolia, hashkey } from "wagmi/chains";
+import { createConfig, fallback, http } from "wagmi";
+import { base, baseSepolia, giwaSepolia, hashkey, sepolia } from "wagmi/chains";
 import { injected } from "wagmi/connectors";
 
 /*
@@ -12,10 +12,11 @@ import { injected } from "wagmi/connectors";
 */
 
 /*
-  Base and HashKey Chain are for /hsk: the swap card on Base and the verdict
-  record on HashKey Chain (177) are sent from the person's wallet.
+  Base, HashKey Chain and Ethereum Sepolia are for /hsk: the swap card on Base,
+  the verdict record on HashKey Chain (177), and the HSP payment's signature
+  and settlement on Sepolia, HSP QA's network.
 */
-export const LAB_CHAINS = [baseSepolia, giwaSepolia, base, hashkey] as const;
+export const LAB_CHAINS = [baseSepolia, giwaSepolia, base, hashkey, sepolia] as const;
 
 export function makeWagmiConfig() {
   return createConfig({
@@ -28,6 +29,7 @@ export function makeWagmiConfig() {
       [giwaSepolia.id]: http(),
       [base.id]: http(),
       [hashkey.id]: http(),
+      [sepolia.id]: fallback([http("https://ethereum-sepolia-rpc.publicnode.com"), http()]),
     },
   });
 }

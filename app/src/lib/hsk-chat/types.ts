@@ -19,7 +19,8 @@ export type CardActionName = (typeof CARD_ACTIONS)[number];
 
 export type TokenAmount = { raw: string; formatted: string; token: string };
 export type Untrusted = { untrusted_text: string };
-export type ContractMode = "deployed" | "not_deployed";
+/** unknown: it could not be read just now, which says nothing about whether it is there. */
+export type ContractMode = "deployed" | "not_deployed" | "unknown";
 export type CardMode = { hsp: "live" | "simulated"; contracts: { settlement: ContractMode; record177: ContractMode } };
 
 type CardBase = {
@@ -200,13 +201,16 @@ export type SettleCard = CardBase & {
   kind: "settle_and_record";
   commitmentId?: string;
   signer: { address: Hex; verified: boolean };
-  settle: { chain: { id: number; name: string }; escrow: Hex | null; status: "ready" | "not_deployed" | "simulated"; tx: TxRequest | null };
+  settle: { chain: { id: number; name: string }; escrow: Hex | null; status: "ready" | "not_deployed" | "simulated" | "unknown"; tx: TxRequest | null };
   record: {
     chain: { id: number; name: string };
     escrow: Hex | null;
-    status: "ready" | "waiting_settlement" | "not_deployed";
+    status: "ready" | "waiting_settlement" | "not_deployed" | "unknown";
     settlementNetwork: string;
-    settlementTx: Hex;
+    /** The settlement the tools checked on its chain; null before one. Zero for a simulated payment. */
+    settlementTx: Hex | null;
+    /** Why a settlement given to the tools was not taken. */
+    reason?: string | null;
     tx: TxRequest | null;
   };
 };

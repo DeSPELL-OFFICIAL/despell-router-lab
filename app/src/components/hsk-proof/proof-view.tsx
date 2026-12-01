@@ -70,7 +70,7 @@ function answer(value: boolean | null, yes: string, no: string): string {
   return value === null ? "not read" : value ? yes : no;
 }
 
-export function ProofView({ file, report }: { file: ProofFile; report: ProofReport }) {
+export function ProofView({ file, report, hspLive }: { file: ProofFile; report: ProofReport; hspLive: boolean }) {
   const { contract } = report;
   return (
     <main className={`lab-main ${styles.page}`}>
@@ -105,7 +105,7 @@ export function ProofView({ file, report }: { file: ProofFile; report: ProofRepo
           </div>
         </dl>
       </div>
-      {sections(file).map((section) => (
+      {sections(file, hspLive).map((section) => (
         <section key={section.id} className={styles.section} aria-labelledby={`proof-${section.id}`}>
           <h2 id={`proof-${section.id}`} className={styles.h2}>
             {section.title}

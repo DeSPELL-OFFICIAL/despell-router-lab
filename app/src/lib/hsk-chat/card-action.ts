@@ -4,13 +4,14 @@ import { CARD_ACTIONS } from "./types";
 
 /*
   The cards' own steps: the payment card's hsp_prepare, hsp_finalize,
-  hsp_submit and hsp_status, and the swap card's swap_card refresh (a quote
-  older than 30 seconds is built and simulated again before sending). The
-  cards call them, never the model.
+  hsp_submit and hsp_status, the swap card's swap_card refresh (a quote
+  older than 30 seconds is built and simulated again before sending), and the
+  settlement card's second settle_and_record, which names the settlement's
+  transaction to get the record. The cards call them, never the model.
 
   They are served by the chat's own route (POST /api/hsk/chat?card=1) and
   carry the commitment's signed state (args.state, state.ts): the tools keep
-  nothing between calls, so any instance can answer. Only these five names pass.
+  nothing between calls, so any instance can answer. Only these six names pass.
 */
 
 const take = createChatGate();
@@ -35,9 +36,11 @@ export async function handleCardAction(req: Request): Promise<Response> {
   } catch {
     return refuse(400, "bad_request", "Malformed request.");
   }
-  const action = typeof body?.action === "string" && [...CARD_ACTIONS, "swap_card"].includes(body.action) ? body.action : null;
+  const action = typeof body?.action === "string" && [...CARD_ACTIONS, "swap_card", "settle_and_record"].includes(body.action) ? body.action : null;
   const args = body?.args && typeof body.args === "object" && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : null;
   if (!action || !args) return refuse(400, "bad_request", "Unknown payment step.");
+  // The first settle_and_record is the chat's, after the verdict's signature; the card's only follows a settlement.
+  if (action === "settle_and_record" && !(typeof args.settlementTx === "string" && /^0x[0-9a-f]{64}$/i.test(args.settlementTx))) return refuse(400, "bad_request", "Unknown payment step.");
   if (action === "swap_card" && !takeMeasuring(callerAddress(req.headers), MEASURING)) return refuse(429, "rate_limited", "Too many requests just now.");
   return Response.json(await runTool(action, args));
 }

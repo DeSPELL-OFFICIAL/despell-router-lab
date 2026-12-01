@@ -14,11 +14,13 @@ export type Result = { name: string; output: ToolAnswer };
 const SETTLE: Record<string, string> = {
   simulated: "Nothing was settled: the payment is simulated.",
   not_deployed: "Nothing was settled: the settlement contract is not deployed.",
+  unknown: "Nothing is settled yet: the settlement contract could not be read just now.",
   ready: "Nothing is settled yet: the settlement is ready for you to send.",
 };
 const RECORD: Record<string, string> = {
   ready: "Nothing is recorded on HashKey Chain yet: the record is ready for you to send from its card.",
   waiting_settlement: "Nothing is recorded on HashKey Chain yet: the record waits for the settlement.",
+  unknown: "Nothing is recorded on HashKey Chain yet: the record contract could not be read just now.",
   not_deployed: "Nothing is recorded on HashKey Chain: the record contract is not deployed.",
 };
 

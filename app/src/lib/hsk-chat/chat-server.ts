@@ -96,9 +96,9 @@ const clip = (v: unknown, n: number): string | undefined => (typeof v === "strin
 function modeWords(card: Record<string, unknown>): string | null {
   const mode = card.mode as CardMode | undefined;
   const { settlement, record177 } = mode?.contracts ?? {};
-  const states = ["deployed", "not_deployed"];
+  const states = ["deployed", "not_deployed", "unknown"];
   if ((mode?.hsp !== "live" && mode?.hsp !== "simulated") || !states.includes(settlement as string) || !states.includes(record177 as string)) return null;
-  const is = (s: unknown) => (s === "deployed" ? "is deployed" : "is not deployed yet");
+  const is = (s: unknown) => (s === "deployed" ? "is deployed" : s === "unknown" ? "could not be read just now" : "is not deployed yet");
   const parts = [
     ...(mode.hsp === "simulated" ? ["the HSP payment is simulated"] : []),
     `the settlement escrow ${is(settlement)}`,
@@ -149,7 +149,7 @@ export function modelView(answer: ToolAnswer, tool = "", sealed = false): Record
     // This card only builds what the person may send: at this point neither has happened, whatever its status.
     view.feeSettled = false;
     view.recorded = false;
-    view.note = view.settlement === "ready" ? "a transaction is ready to send, by the person; nothing has been sent yet" : "nothing was settled: the fee did not move";
+    view.note = view.settlement === "ready" ? "a transaction is ready to send, by the person; nothing has been sent yet" : view.settlement === "simulated" ? "nothing was settled: the payment is simulated, so no fee moved" : "nothing was settled yet";
   }
   if (card.kind === "swap_card") {
     view.simulation = clip((card.simulation as { status?: unknown } | undefined)?.status, 20);
