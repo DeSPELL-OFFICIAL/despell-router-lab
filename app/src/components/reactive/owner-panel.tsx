@@ -155,7 +155,14 @@ export function OwnerPanel() {
           <ChangeTrace platform={platform} poolId={pool.id} originTx={null} />
         </section>
       ) : null}
-      {at.kind === "step" && at.step === "refuse" && pool ? <Refuse pool={pool} run={refuseRun} onSeen={() => setSeenAt(String(pool.change))} /> : null}
+      {at.kind === "step" && at.step === "refuse" && pool ? <Refuse
+          pool={pool}
+          run={refuseRun}
+          onSeen={() => {
+            setSeenAt(String(pool.change));
+            refuseRun.reset();
+          }}
+        /> : null}
       {showCard && model ? (
         <SignCard
           title={model.title}
@@ -292,7 +299,7 @@ function Refuse({ pool, run, onSeen }: { pool: Pool; run: ReturnType<typeof useR
         }
         sends={model.sends}
         receives={model.receives}
-        route={{ label: `${poolName(pool.index)} only · through GuardedSwap`, note: "a trader's swap, forced through your marked pool" }}
+        route={{ label: `${poolName(pool.index)} only · through GuardedSwap`, note: "a trader's swap" }}
         cost={model.cost}
         check={check}
         signLabel="Swap"
@@ -307,7 +314,8 @@ function Refuse({ pool, run, onSeen }: { pool: Pool; run: ReturnType<typeof useR
       />
       {phase.kind === "idle" && refused && prepared ? (
         <div className={styles.actions}>
-          <button type="button" className="ds-btn is-secondary" onClick={() => void run.sendAnyway(prepared, (ph) => (ph.kind === "reverted" || ph.kind === "done" ? onSeen() : undefined))}>
+          {/* The path moves on only from [Next: set the fee back], so the chain's refusal stays on screen until then. */}
+          <button type="button" className="ds-btn is-secondary" onClick={() => void run.sendAnyway(prepared)}>
             Send it anyway: see the chain refuse it (network fee only)
           </button>
           <button type="button" className="ds-btn" onClick={onSeen}>

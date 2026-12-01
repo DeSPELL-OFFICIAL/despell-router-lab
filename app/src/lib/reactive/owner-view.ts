@@ -122,8 +122,10 @@ function wordsFor(s: OwnerState): Words {
   switch (action.do) {
     case "open": {
       const from = priceSource(s.board);
-      const start = from ? price(from.sqrtPriceX96) : "—";
-      return { title: "Open your pool", sign: "Open the pool", ok: `· OpenFeeHook · watch fee ${fee} ETH · yours`, sends: watch, receives: { amount: "ETH/USDC pool", token: "", note: "yours, starts Narrowed" }, routeNote: `starts at ${start}` };
+      const start = from ? usdcPerEth(from.sqrtPriceX96) : null;
+      // Route notes do not wrap: kept short enough for a phone. The full price is in the details.
+      const routeNote = start === null ? "no starting price" : `start ${start.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC/ETH`;
+      return { title: "Open your pool", sign: "Open the pool", ok: `· OpenFeeHook · watch fee ${fee} ETH · yours`, sends: watch, receives: { amount: "ETH/USDC pool", token: "", note: "yours, starts Narrowed" }, routeNote };
     }
     case "fee":
       return {
@@ -148,7 +150,7 @@ function wordsFor(s: OwnerState): Words {
         ok: `· PoolTester · ${name} · the test passes on this block`,
         sends: { amount: "0", token: "ETH", note: "network fee only" },
         receives: { amount: `${name} opens`, token: "", note: "if the trial passes" },
-        routeNote: params ? `trial of ${fmtUsdc(params.trialUsdc)} USDC, at most ${params.maxLossBps / 100}% lost, fee at most ${fmtFee(params.maxFee)}` : undefined,
+        routeNote: params ? `trial ${fmtUsdc(params.trialUsdc)} USDC` : undefined,
       };
     case "withdraw": {
       const sim = s.prepared?.sim;
@@ -180,6 +182,9 @@ export function ownerCard(s: OwnerState): OwnerCardModel {
         ["Sends", `${fmtEth(d.sendsEth)} ETH`],
         ...(facts.action === "open" ? ([["Starting price", price(facts.sqrtPriceX96)], ["Starting fee", fmtFee(facts.fee)]] as const) : []),
         ...(facts.action === "fee" ? ([["Fee", `${fmtFee(facts.oldFee)} → ${fmtFee(facts.fee)}`]] as const) : []),
+        ...(facts.action === "test" && s.params
+          ? ([["Passes if", `a ${fmtUsdc(s.params.trialUsdc)} USDC trial loses at most ${s.params.maxLossBps / 100}%, and the fee is at most ${fmtFee(s.params.maxFee)}`]] as const)
+          : []),
         ...(facts.action === "liquidity" ? ([["Range", `ticks ${facts.tickLower} to ${facts.tickUpper}, above the price: ETH only`]] as const) : []),
         ...(facts.action === "withdraw" ? ([["Positions", facts.tokenIds.join(", ")]] as const) : []),
         ...(d.recipient ? ([["Recipient", d.recipient]] as const) : []),

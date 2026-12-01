@@ -20,7 +20,8 @@
 
 /* two columns */
 .grid { display: grid; grid-template-columns: minmax(0, var(--ds-card-w)) minmax(0, 1fr); gap: 24px; align-items: start; }
-.col { display: grid; gap: 12px; min-width: 0; }
+/* One track that may shrink: an auto track would grow to the 480px card and push the page sideways on a phone. */
+.col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
 
 .tabs { display: flex; gap: 4px; padding: 4px; border-radius: var(--ds-r-lg); border: 1px solid var(--ds-line-3); background: var(--ds-tint-1); }
 .tab { flex: 1; min-height: 36px; border: 0; border-radius: var(--ds-r-md); background: transparent; color: var(--ds-fg-dim); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }

@@ -77,7 +77,19 @@ describe("the owner's cards", () => {
     const card = ownerCard({ platform: PLATFORM, board: b, params: PARAMS, action: { do: "open" }, pool: null, phase: { kind: "idle" }, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan: open, sim: passed(open) }, prepError: null, stale: false });
     expect(card.sends).toMatchObject({ amount: "-0.0002", token: "ETH", note: "watch fee, to WatchTank" });
     expect(card.check).toMatchObject({ tone: "ok" });
-    expect(card.route?.note).toBe("starts at 1,650.83 USDC per ETH");
+    expect(card.route?.note).toBe("start 1,650.83 USDC/ETH");
+  });
+  it("keeps every route note short enough not to push a phone's page sideways (the note does not wrap)", () => {
+    const actions = [{ do: "open" }, { do: "liquidity" }, { do: "fee", fee: 100_000 }, { do: "test" }] as const;
+    for (const action of actions) {
+      const plan = buildOwnerPlan(PLATFORM, OWNER, action, action.do === "open" ? null : A, { board: b, params: PARAMS }, T);
+      const card = ownerCard({ platform: PLATFORM, board: b, params: PARAMS, action, pool: action.do === "open" ? null : A, phase: { kind: "idle" }, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan, sim: passed(plan) }, prepError: null, stale: false });
+      expect(card.route?.note?.length ?? 0, action.do).toBeLessThanOrEqual(24);
+    }
+    const test = buildOwnerPlan(PLATFORM, OWNER, { do: "test" }, A, { board: b, params: PARAMS }, T);
+    const card = ownerCard({ platform: PLATFORM, board: b, params: PARAMS, action: { do: "test" }, pool: A, phase: { kind: "idle" }, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan: test, sim: passed(test) }, prepError: null, stale: false });
+    expect(card.route?.note).toBe("trial 1 USDC");
+    expect(JSON.stringify(card.check)).toContain("loses at most 2.5%, and the fee is at most 1%");
   });
   it("open: without a readable starting price there is nothing to sign", () => {
     expect(() => buildOwnerPlan(PLATFORM, OWNER, { do: "open" }, null, { board: board([]), params: PARAMS }, T)).toThrow(/starting price/u);
