@@ -7,8 +7,9 @@ import { WagmiProvider } from "wagmi";
 import { PromptList } from "@/components/landing/chat-landing";
 import { makeWagmiConfig } from "@/components/wallet/config";
 import { runStubTool } from "@/lib/hsk-chat/stub-tools";
+import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import { SEPOLIA_USDC } from "@/lib/hsk-logos/logos";
-import type { ComparisonCard, Hex, OffersCard, PaymentCard, SettleCard, SwapCardValues, VerdictCard } from "@/lib/hsk-chat/types";
+import type { ComparisonCard, Hex, OffersCard, PaymentCard, SettleCard, SwapCardValues, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
 import { ComparisonView, OffersView, PaymentAmount, PaymentView, settleNote, SettleView, SwapView, VerdictView, type CardContext } from "./cards";
 import { HOME_PROMPTS } from "./hsk-chat";
 
@@ -18,7 +19,8 @@ import { HOME_PROMPTS } from "./hsk-chat";
 */
 
 const FAKE = "0x00000000000000000000000000000000000000aa" as Hex;
-const payer = privateKeyToAccount(generatePrivateKey()).address;
+const wallet = privateKeyToAccount(generatePrivateKey());
+const payer = wallet.address;
 const ctx = (over: Partial<CardContext> = {}): CardContext => ({ reported: false, chatBusy: false, openWallet: () => {}, report: () => {}, account: payer, ...over });
 const wrap = (node: ReactNode) =>
   renderToStaticMarkup(
@@ -43,13 +45,15 @@ beforeAll(async () => {
     return a;
   };
   const payment = (await run("hsp_pay")).card as PaymentCard;
-  await run("hsp_prepare", { flowId: payment.flowId, payer });
-  const fin = await run("hsp_finalize", { flowId: payment.flowId, signature: `0x${"11".repeat(65)}` });
+  const prep = (await run("hsp_prepare", { flowId: payment.flowId, payer })) as { typedData: TypedData };
+  const fin = await run("hsp_finalize", { flowId: payment.flowId, signature: await wallet.signTypedData(toViemTypedData(prep.typedData)) });
   await run("hsp_submit", { flowId: payment.flowId, confirmed: fin.confirm });
   await run("hsp_status", { flowId: payment.flowId });
   const comparison = (await run("verify_best_execution")).card as ComparisonCard;
   const verdict = (await run("verdict")).card as VerdictCard;
   const swap = (await run("swap_card", { account: payer })).card as SwapCardValues;
+  expect(comparison?.kind, "the walk").toBe("same_block_comparison");
+  expect(verdict?.kind, "the walk").toBe("verdict");
   w = { offers: { ...(c.card as OffersCard), commitmentId }, payment, comparison, verdict, swap };
 }, 30_000);
 

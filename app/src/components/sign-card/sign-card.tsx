@@ -24,6 +24,9 @@ export type Amount = {
   amount: string;
   token: string;
   chain?: string;
+  /** Drawn in place of the token's letters, and before the chain. */
+  mark?: ReactNode;
+  chainMark?: ReactNode;
   /** Right-hand note, e.g. "≈ $100.00" or "expected ≈ $99.70 · min 0.0415". */
   note?: string;
 };
@@ -71,7 +74,8 @@ export type SignCardProps = {
   meta?: ReactNode;
   sends?: Amount;
   receives?: Amount;
-  route?: { label: ReactNode; note?: string };
+  /** `mark` is drawn before the label. */
+  route?: { label: ReactNode; note?: string; mark?: ReactNode };
   cost?: { total: string; items?: ReadonlyArray<CostItem> };
   /** Contest-specific rows, rendered after the cost row. */
   extraRows?: ReactNode;
@@ -138,10 +142,11 @@ function AmountRow({ k, amount }: { k: string; amount?: Amount | null }) {
       k={k}
       value={
         <>
-          <Mark token={amount.token} />
+          {amount.mark ?? <Mark token={amount.token} />}
           <span>
             {amount.amount} {amount.token}
           </span>
+          {amount.chain && amount.chainMark}
           {amount.chain && <span className="via">{amount.chain}</span>}
         </>
       }
@@ -301,7 +306,20 @@ export function SignCard(props: SignCardProps) {
       <div className="ds-rows">
         <AmountRow k="Sends" amount={sends} />
         <AmountRow k="Receives" amount={receives} />
-        <FlowRow k="Route" value={route?.label} note={route?.note} />
+        <FlowRow
+          k="Route"
+          value={
+            route?.mark ? (
+              <>
+                {route.mark}
+                <span>{route.label}</span>
+              </>
+            ) : (
+              route?.label
+            )
+          }
+          note={route?.note}
+        />
         <CostFold cost={cost} />
         {extraRows}
         {outcome && <OutcomeRows outcome={outcome} />}

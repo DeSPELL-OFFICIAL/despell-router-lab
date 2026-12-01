@@ -6,6 +6,7 @@ import { useConnection, usePublicClient, useSendTransaction, useSignTypedData, u
 import { SignCard } from "@/components/sign-card/sign-card";
 import { LAB_CHAINS } from "@/components/wallet/config";
 import {
+  BASE_WETH,
   checkComparison,
   checkOffers,
   checkPayment,
@@ -28,7 +29,9 @@ import { swapReceived } from "@/lib/hsk-chat/swap-received";
 import { EMPTY_PROGRESS, isComplete, readPendingReceipt, sendSwapSteps, type SwapProgress } from "@/lib/hsk-chat/swap-steps";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import type { ComparisonCard, Hex, OffersCard, PastSale, PaymentCard, SellerOffer, SettleCard, SwapCardValues, TxRequest, Uncompared, VerdictCard } from "@/lib/hsk-chat/types";
+import { chainLogo, routeLogo, tokenLogo, vendorLogo } from "@/lib/hsk-logos/logos";
 import { Badges, CardShell, CheckBox, Pill, Row, short, trimAmount } from "./card-parts";
+import { Logo, NetworkName, testWord, TokenValue } from "./logo";
 
 /*
   The six cards of the /hsk chat. Each one is drawn from its tool answer only
@@ -136,7 +139,9 @@ export function OffersView({ card, signed = new Set() }: { card: OffersCard; sig
       </div>
       <div className="ds-rows">
         <Row k="Sends" note="for WETH">
-          {card.sell.formatted} {card.sell.token}
+          <TokenValue chainId={card.chain.id} address={card.sell.address}>
+            {card.sell.formatted} {card.sell.token}
+          </TokenValue>
         </Row>
         <Row k="Pick">
           {card.choice.name}: {card.choice.reason}
@@ -237,7 +242,8 @@ export function PaymentAmount({ card, raw, token }: { card: PaymentCard; raw: st
   const own = exact !== null && parseUnits(card.price.usd, card.settlement.decimals).toString() === raw;
   return (
     <Row k="Amount" note={own || exact === null ? undefined : `HSP’s amount for ${card.price.usd} USD`}>
-      <strong className="hsk-amount">{exact === null ? "cannot be read" : `${exact} ${token}`}</strong>
+      <Logo name={tokenLogo(card.settlement.chainId, card.settlement.token)} />
+      <strong className="hsk-amount">{exact === null ? "cannot be read" : `${exact} ${testWord(card.settlement.chainId)}${token}`}</strong>
     </Row>
   );
 }
@@ -345,7 +351,7 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
     <CardShell title="Pay for the route" scope={`· HSP${simulated ? " (simulated)" : ""}`} kind="hsp_payment" meta={paid ? <Pill accent>Paid</Pill> : <Pill>Signature 1/2</Pill>}>
       <div className="ds-rows">
         <Row k="Price">{card.price.usd} USD</Row>
-        <Row k="Pays to" note={networkName(card)}>
+        <Row k="Pays to" note={<NetworkName chainId={card.settlement.chainId} name={networkName(card)} />}>
           <span className="ds-mono">{short(card.payTo)}</span>
         </Row>
         <Row k="Order">
@@ -381,7 +387,8 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
       )}
       {phase.kind === "confirm" && (
         <p className="ds-footline">
-          Check once more: {formatUnits(BigInt(phase.confirmed.amountRaw), card.settlement.decimals)} {phase.prep.amount.token} from {short(phase.confirmed.payer)} to{" "}
+          Check once more: {formatUnits(BigInt(phase.confirmed.amountRaw), card.settlement.decimals)} {testWord(card.settlement.chainId)}
+          {phase.prep.amount.token} from {short(phase.confirmed.payer)} to{" "}
           {short(phase.confirmed.payTo)}.
         </p>
       )}
@@ -424,7 +431,10 @@ function Opened({ card, promise }: { card: Uncompared; promise: ReturnType<typeo
         {card.seller && (
           <div className="ds-rows">
             <Row k="Seller" note="opened after payment">
-              {card.seller.name}, routes through {card.seller.source}
+              <span>
+                {card.seller.name}, routes through <Logo name={routeLogo(card.seller.source, card.route?.to)} />
+                {card.seller.source}
+              </span>
             </Row>
           </div>
         )}
@@ -442,6 +452,7 @@ function Opened({ card, promise }: { card: Uncompared; promise: ReturnType<typeo
                 <tr key={r.label} data-sold={r.sold || undefined} data-verdict={r.verdict}>
                   <td>
                     {r.sold ? <b>Sold · </b> : r.source === "seller" ? <span className="ds-dim">Seller · </span> : r.source === "buyer" ? <span className="ds-dim">Yours · </span> : null}
+                    <Logo name={r.sold ? routeLogo(r.vendor, card.route?.to) : vendorLogo(r.vendor)} />
                     {r.name}
                     {r.revert ? <span className="ds-dim"> · reverted: {r.revert.untrusted_text}</span> : null}
                   </td>
@@ -536,15 +547,23 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
     }
   };
 
+  // The split is in what the fee was paid in.
+  const paid = ctx.payment?.settlement;
   const title = card.verdict === "buy" ? "Verdict: buy" : card.verdict === "partial" ? "Verdict: partial" : "Verdict: refund";
   return (
     <CardShell title={title} scope="· your signature decides the fee" kind="verdict" meta={signed ? <Pill accent>Signed</Pill> : <Pill>Signature 2/2</Pill>}>
       <div className="ds-rows">
         <Row k="Seller gets" note={`${card.sellerShareBps / 100}% of the fee`}>
-          {card.seller.formatted} {card.seller.token}
+          <TokenValue chainId={paid?.chainId} address={paid?.token}>
+            {card.seller.formatted} {testWord(paid?.chainId)}
+            {card.seller.token}
+          </TokenValue>
         </Row>
         <Row k="You get back" note={card.verdict === "refund" && !signed ? "refund: waiting for your signature" : undefined}>
-          {card.buyer.formatted} {card.buyer.token}
+          <TokenValue chainId={paid?.chainId} address={paid?.token}>
+            {card.buyer.formatted} {testWord(paid?.chainId)}
+            {card.buyer.token}
+          </TokenValue>
         </Row>
         <Row k="Promise">{card.why?.promise ?? "—"}</Row>
         <Row k="Route">{card.why?.bestExecution ?? "—"}</Row>
@@ -633,7 +652,8 @@ export function recordNote(card: SettleCard): string {
 
 /** What sending the settlement does, from the verdict the person signed. Exported for tests. */
 export function settleNote(card: SettleCard, verdict: VerdictCard | undefined): string {
-  const split = verdict ? `Pays ${verdict.seller.formatted} ${verdict.seller.token} to the seller and ${verdict.buyer.formatted} ${verdict.buyer.token} back to you, as your verdict says. ` : "";
+  const test = testWord(card.settle.chain.id);
+  const split = verdict ? `Pays ${verdict.seller.formatted} ${test}${verdict.seller.token} to the seller and ${verdict.buyer.formatted} ${test}${verdict.buyer.token} back to you, as your verdict says. ` : "";
   return `${split}Costs ${card.settle.chain.name} gas from your wallet; an order settles once.`;
 }
 
@@ -797,10 +817,10 @@ export function SettleView({ card: given, ctx }: { card: SettleCard; ctx: CardCo
   return (
     <CardShell title="Settle and record" scope="· HashKey Chain 177" kind="settle_and_record" meta={<Pill accent={card.signer.verified}>{card.signer.verified ? "Signature verified" : "Not verified"}</Pill>}>
       <div className="ds-rows">
-        <Row k="Settle" note={card.settle.chain.name}>
+        <Row k="Settle" note={<NetworkName chainId={card.settle.chain.id} name={card.settle.chain.name} />}>
           {ask.kind === "idle" ? SETTLE_TEXT[card.settle.status] : "Settled"}
         </Row>
-        <Row k="Record" note={card.record.chain.name}>
+        <Row k="Record" note={<NetworkName chainId={card.record.chain.id} name={card.record.chain.name} />}>
           {SETTLE_TEXT[card.record.status]}
         </Row>
         {card.record.escrow && (
@@ -984,6 +1004,12 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
     else setSend({ kind: "unconfirmed", hashes, message: `Still not confirmed. ${UNCONFIRMED}` });
   };
 
+  // Logos by what the swap itself names: the token it approves, the token that was promised, the contract it goes to.
+  const sendsLogo = approve ? tokenLogo(card.chain.id, approve.tx.to) : null;
+  const buy = ctx.commitment?.buy;
+  const receivesLogo = buy && card.receives?.token === buy.token ? tokenLogo(card.chain.id, buy.address) : null;
+  const receivesMark = receivesLogo && <Logo name={receivesLogo} />;
+  const sourceLogo = routeLogo(card.route.vendor, card.steps.find((s) => s.kind === "swap")?.tx.to);
   const onBase = connection.chainId === card.chain.id;
   const gate = swapPrerequisite({ hasAccount: Boolean(ctx.account), onBase, passed, unconfirmed: Boolean(progress.pending) && send.kind !== "sending" });
   return (
@@ -991,10 +1017,10 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
       <SignCard
         title={`${card.sends.token} → ${card.receives?.token ?? "WETH"}`}
         scope={`· ${card.chain.name}`}
-        meta={<Pill accent={passed}>{card.which === "bought" ? "Route you bought" : "Best other route found"}</Pill>}
-        sends={{ amount: `-${card.sends.formatted}`, token: card.sends.token, chain: card.chain.name }}
-        receives={card.receives ? { amount: `+${trimAmount(card.receives.formatted)}`, token: card.receives.token, note: card.minReceives ? `min ${trimAmount(card.minReceives.formatted, 6)}` : undefined } : undefined}
-        route={{ label: card.route.name, note: card.route.vendor }}
+        meta={<Pill accent={passed}>{card.which === "bought" ? "From the source you bought" : "From the best other source"}</Pill>}
+        sends={{ amount: `-${card.sends.formatted}`, token: card.sends.token, chain: card.chain.name, mark: sendsLogo && <Logo name={sendsLogo} />, chainMark: <Logo name={chainLogo(card.chain.id)} /> }}
+        receives={card.receives ? { amount: `+${trimAmount(card.receives.formatted)}`, token: card.receives.token, mark: receivesMark, note: card.minReceives ? `min ${trimAmount(card.minReceives.formatted, 6)}` : undefined } : undefined}
+        route={{ label: card.route.name, note: card.route.vendor, mark: sourceLogo && <Logo name={sourceLogo} /> }}
         extraRows={card.badges.length > 0 ? <Badges badges={card.badges} /> : null}
         check={{
           tone: check.ok ? "ok" : "stop",
@@ -1021,9 +1047,9 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
         outcome={(() => {
           if (!isComplete(progress, card.steps.length)) return undefined;
           const swapHash = progress.confirmed.find((c) => c.step === card.steps.length - 1)!.hash;
-          const received = got === null ? null : { amount: `+${trimAmount(formatUnits(got, 18))}`, token: "WETH" };
+          const received = got === null ? null : { amount: `+${trimAmount(formatUnits(got, 18))}`, token: "WETH", mark: <Logo name={tokenLogo(8453, BASE_WETH)} /> };
           return {
-            received: received ?? { amount: card.receives ? `+${trimAmount(card.receives.formatted)}` : "—", token: card.receives?.token ?? "WETH", note: "as simulated" },
+            received: received ?? { amount: card.receives ? `+${trimAmount(card.receives.formatted)}` : "—", token: card.receives?.token ?? "WETH", mark: receivesMark, note: "as simulated" },
             expected: !received,
             tx: { hash: swapHash, href: explorerTx(8453, swapHash) ?? "" },
           };

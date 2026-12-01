@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
   same way as typed ones, so this adds no power of its own.
 */
 
-export type LandingPrompt = { text: string; /** Short mark before the line, e.g. a token symbol. */ mark: string };
+export type LandingPrompt = { text: string; /** Short mark before the line, e.g. a token symbol. */ mark: string; /** Drawn in the mark's place. */ logo?: ReactNode };
 
 /** The lines themselves, for a first screen or wherever a chat offers the person ways on. */
 export function PromptList({ prompts, onPick, disabled = false }: { prompts: readonly LandingPrompt[]; onPick: (text: string) => void; disabled?: boolean }) {
@@ -15,9 +15,15 @@ export function PromptList({ prompts, onPick, disabled = false }: { prompts: rea
       {prompts.map((p) => (
         <li key={p.text}>
           <button type="button" className="landing-prompt" data-prompt={p.mark} disabled={disabled} onClick={() => onPick(p.text)}>
-            <span className="landing-token" aria-hidden="true">
-              {p.mark}
-            </span>
+            {p.logo ? (
+              <span className="landing-logo" aria-hidden="true">
+                {p.logo}
+              </span>
+            ) : (
+              <span className="landing-token" aria-hidden="true">
+                {p.mark}
+              </span>
+            )}
             <span className="landing-text">{p.text}</span>
             <span className="landing-arrow" aria-hidden="true">
               ↖

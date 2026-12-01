@@ -11,5 +11,6 @@
 .landing-prompt:focus-visible { outline: 2px solid var(--ds-accent-ink); outline-offset: -2px; }
 .landing-prompt:disabled { opacity: 0.5; cursor: default; background: transparent; }
 .landing-token { display: grid; place-items: center; width: 30px; height: 22px; border-radius: 11px; background: var(--ds-surface-track); box-shadow: 0 0 0 1px var(--ds-line-4); color: var(--ds-fg-chip); font-size: 8px; font-weight: 700; }
+.landing-logo { display: grid; place-items: center; width: 30px; height: 22px; }
 .landing-arrow { color: var(--ds-fg-dim); }
 @media (max-width: 640px) { .landing { gap: 16px; } .landing-hero { font-size: 24px; } }

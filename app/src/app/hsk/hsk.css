@@ -18,6 +18,11 @@
 .hsk-swap { display: grid; grid-template-columns: minmax(0, var(--ds-card-w)); min-width: 0; }
 .hsk-badges { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0; }
 .hsk-badge { padding: 2px 8px; border-radius: var(--ds-r-pill); border: 1px dashed var(--ds-warn); font-size: 11px; color: var(--ds-fg); }
+/* One size, and no taller than a line: a row or a table line keeps its height with or without one. */
+.hsk-logo { flex: none; width: var(--ds-logo-md); height: var(--ds-logo-md); margin-block: -3px; vertical-align: middle; }
+.hsk-table .hsk-logo, .ds-flow-v span > .hsk-logo { margin-right: 6px; }
+.hsk-net { display: inline-flex; align-items: center; gap: 6px; }
+.hsk-testnet { padding: 0 6px; border-radius: var(--ds-r-pill); border: 1px solid var(--ds-line-4); font-size: 11px; line-height: 1.5; }
 .hsk-basis { margin: 0; font-size: 12px; color: var(--ds-fg-dim); }
 .hsk-table td:nth-child(2), .hsk-table td:nth-child(3), .hsk-table th:nth-child(2), .hsk-table th:nth-child(3) { text-align: right; white-space: nowrap; }
 .hsk-table tr[data-sold] td { color: var(--ds-fg-bright); }
