@@ -2,6 +2,7 @@ import { createUIMessageStream, createUIMessageStreamResponse, generateText, isS
 import { z } from "zod";
 import type { ChatLimits } from "@/lib/hsk-chat/guard";
 import { generalProblems } from "./general";
+import { askOf, type Intent } from "./intent";
 import { compose, langOf, words, type Lang } from "./reply";
 import { SCRIPTED_HELP } from "./scripted";
 import { isWant, no, NOT_READ, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool, type Card, type ToolContext, type ToolName, type ToolResult } from "./tools";
@@ -14,8 +15,9 @@ import { isWant, no, NOT_READ, ownerTool, poolsTool, swapTool, whyPoolTool, whyT
   server from the values read (reply.ts): what was found, why, and the next
   step, in Korean or English as the person wrote. The model is not asked to
   word it, so no state, outcome, number or time in such an answer comes from
-  the model. Only when no tool was needed are the model's words the answer:
-  a general one, checked before it is shown (general.ts), and marked on the
+  the model. When the model picked no tool but the person's words ask for a
+  read (intent.ts), the server runs that tool itself. Only when no read was
+  asked for are the model's words the answer: a general one, checked before it is shown (general.ts), and marked on the
   page as not read from the chain. Each tool has its time and the model its
   own, so an answer always comes, and it comes whole. With the answer go what
   the tools read (data-reads), or the mark of a general answer
@@ -53,7 +55,8 @@ const bodySchema = z.object({
   recentTx: z.string().regex(HEX_HASH).optional(),
 });
 
-export type Reads = { results: ToolResult[] };
+/** What the tools read, and who picked them: the model, or the server from the person's words when the model picked none. */
+export type Reads = { results: ToolResult[]; picked: "model" | "server" };
 /** A general answer: no tool read the chain for it. `replaced`: the model's words did not pass, so the page says what it can do. */
 export type General = { replaced: boolean };
 export type ReactiveUIMessage = UIMessage<never, { reads: Reads; general: General; card: Card }>;
@@ -106,6 +109,7 @@ export function buildTools(ctx: ToolContext, ran: ToolResult[], toolMs = TOOL_TI
       return r;
     });
   };
+  let swapAsked = false;
   return {
     pools: tool({
       description: "Read every pool on the watched hook: its state (Open, Narrowed, ...), fee and what it pays for an amount of USDC, and the best open pool.",
@@ -116,7 +120,12 @@ export function buildTools(ctx: ToolContext, ran: ToolResult[], toolMs = TOOL_TI
     swap_card: tool({
       description: "For a swap of test USDC to ETH: read the quote and the pools left out, and show the swap card for the person to sign.",
       inputSchema: z.object({ amountUsdc: z.string().max(20).describe("USDC amount as a decimal string"), buyToken: z.string().max(10).optional().describe("ETH") }),
-      execute: (input) => keep("swap_card", () => swapTool(ctx, input)),
+      // One swap card in one answer: the first asked for, so the words and the card name the same amount.
+      execute: async (input) => {
+        if (swapAsked) return no("swap_card", ctx, words("One swap card at a time.", "스왑 카드는 한 번에 하나예요."));
+        swapAsked = true;
+        return keep("swap_card", () => swapTool(ctx, input));
+      },
       toModelOutput: seen,
     }),
     my_pool: tool({
@@ -145,16 +154,19 @@ const textOf = (m: z.infer<typeof messageSchema>) => m.parts.map((p) => (p.type 
 
 /**
   The words sent. When a tool ran: the tools' answer, written on the server (reply.ts), whatever the model said. With no tool: the
-  model's words if they pass as a general answer, or what the chat can do. On a fork they always start by saying it is simulated.
+  model's words if they pass as a general answer, or what the chat can do (always that with `helpOnly`). On a fork they always start by saying it is simulated.
 */
-export function finalText(modelText: string, results: readonly ToolResult[], rehearsal: boolean, lang: Lang): { text: string; general: General | null } {
+export function finalText(modelText: string, results: readonly ToolResult[], rehearsal: boolean, lang: Lang, helpOnly = false): { text: string; general: General | null } {
   let text: string;
   let general: General | null = null;
   if (results.length > 0) {
     text = compose(results, lang);
   } else {
     const clean = modelText.trim();
-    if (clean === "") text = SLOW_LINE[lang];
+    if (helpOnly) {
+      text = HELP[lang];
+      general = { replaced: true };
+    } else if (clean === "") text = SLOW_LINE[lang];
     else if (clean === HELP.en || clean === HELP.ko) {
       // What the chat can do, in the person's language.
       text = HELP[lang];
@@ -172,6 +184,11 @@ export function finalText(modelText: string, results: readonly ToolResult[], reh
 
 /** The loop stops once a step has run a tool: the server answers from it, and the model is not asked again. */
 const toolRan: StopCondition<ToolSet> = ({ steps }) => steps.some((s) => s.toolResults.length > 0);
+
+/** The tool the person's words ask for, run by the server: the model answered and picked none. */
+async function runAsked(tools: ToolSet, ask: Intent): Promise<void> {
+  await tools[ask.tool].execute?.(ask.input, { toolCallId: "server", messages: [], context: undefined });
+}
 
 export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise<Response> {
   const parsed = bodySchema.safeParse(body);
@@ -208,6 +225,8 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
   const ctx: ToolContext = { ...deps.tools, account: (parsed.data.account as `0x${string}` | undefined) ?? null, recentTx: (parsed.data.recentTx as `0x${string}` | undefined) ?? null };
   const tools = buildTools(ctx, ran, deps.toolTimeoutMs);
   let modelText = "";
+  let helpOnly = false;
+  let picked: Reads["picked"] = "model";
   const timeout = AbortSignal.timeout(deps.timeoutMs ?? TIMEOUT_MS);
   try {
     const asked = generateText({
@@ -229,17 +248,25 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
     const result = await Promise.race([asked, late]);
     modelText = result.text;
     settle({ inputTokens: result.totalUsage.inputTokens, outputTokens: result.totalUsage.outputTokens });
+    if (ran.length === 0) {
+      const ask = askOf(textOf(last));
+      if (ask === "short") helpOnly = true;
+      else if (ask) {
+        picked = "server";
+        await runAsked(tools, ask);
+      }
+    }
   } catch {
     // Failed or too slow: the reservation stands, and the tools' sentences (if any ran) are the answer.
   }
 
   // What had come back by now: a tool that answers later is not in this answer.
   const done = [...ran];
-  const { text, general } = finalText(modelText, done, deps.tools.rehearsal !== null, langOf(textOf(last)));
+  const { text, general } = finalText(modelText, done, deps.tools.rehearsal !== null, langOf(textOf(last)), helpOnly);
   const card = done.findLast((r) => r.card)?.card;
   const stream = createUIMessageStream<ReactiveUIMessage>({
     execute: ({ writer }) => {
-      if (done.length > 0) writer.write({ type: "data-reads", data: { results: done } });
+      if (done.length > 0) writer.write({ type: "data-reads", data: { results: done, picked } });
       if (general) writer.write({ type: "data-general", data: general });
       writer.write({ type: "text-start", id: "t" });
       writer.write({ type: "text-delta", id: "t", delta: text });

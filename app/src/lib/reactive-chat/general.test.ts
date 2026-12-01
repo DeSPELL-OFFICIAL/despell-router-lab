@@ -11,11 +11,14 @@ describe("a general answer, with nothing read", () => {
       "The test makes a small trial trade inside one transaction; if it passes, PoolGuard opens the pool.",
       "Pools on one Uniswap v4 hook are watched by a Reactive contract on Reactive Lasna.",
       "Marks only tighten, so setting a fee back does not open a pool.",
-      "I can quote a swap of test USDC for ETH, or explain why a pool is marked.",
+      "I can quote a swap of test USDC for ETH and walk you through your own pool.",
+      "Once its fee changes, a pool is marked.",
+      "If the test passes, the pool opens.",
+      "When a swap is refused, the USDC stays in the wallet.",
+      "시험을 통과해야 다시 열려요.",
       "풀의 수수료가 바뀌면 PoolGuard가 표시하고, 시험을 통과할 때까지 GuardedSwap이 그 풀을 거절해요.",
       "시험은 한 거래 안에서 작은 시험 거래를 해 보는 거예요. 통과하면 풀이 열려요.",
       "서명은 언제나 본인 지갑에서 해요.",
-      "마지막 걸음은 시험을 다시 통과하는 거예요.",
     ])
       passes(t);
   });
@@ -47,6 +50,25 @@ describe("a general answer, with nothing read", () => {
       "가능해요.",
       "네, 다시 열 수 있어요.",
       "Yes, you can reopen it now.",
+    ])
+      turnedAway(t);
+  });
+
+  it("turns away an outcome or a state whoever it is said of: the review's six and other ways to say them", () => {
+    for (const t of [
+      // 1. A swap that succeeded.
+      "Swap succeeded.", "스왑 성공했어요.", "Transaction confirmed.", "거래 완료.",
+      "Swap completed.", "Trade executed.", "All done.", "The exchange was finalized.", "스왑이 끝났어요.", "교환이 체결됐어요.", "트랜잭션이 확정됐어요.",
+      // 2. What was received.
+      "You received the ETH.", "ETH를 받으셨어요.", "The ETH has arrived.", "ETH가 들어왔어요.", "ETH가 지갑에 도착했어요.",
+      // 3. A yes.
+      "Yes, it can.", "네, 가능해요.", "Sure, go ahead.", "Absolutely.", "Of course you can.", "물론이죠, 해 보세요.", "그럼요!", "네 됩니다.", "No, not yet.", "아니요, 아직이에요.", "It is possible.",
+      // 4. Reactive narrowed a pool.
+      "Reactive has already narrowed that pool.", "그 풀을 Reactive가 막았어요.", "Reactive blocked one of them.", "PoolGuard가 그 풀을 좁혔어요.", "Reactive가 차단했어요.",
+      // 5. The mark landed.
+      "The mark has landed.", "표시가 이미 적혔어요.", "PoolGuard has written the mark.", "The mark is there.", "표시가 찍혔어요.", "PoolGuard가 이미 표시했어요.",
+      // 6. Real, not simulated, on a fork.
+      "This is the live Reactive network, nothing here is simulated.", "Nothing here is simulated.", "When you swap, everything is real.", "여기에는 흉내 낸 것이 없어요.", "이건 진짜 Reactive 망이에요.", "실제 망이에요.",
     ])
       turnedAway(t);
   });

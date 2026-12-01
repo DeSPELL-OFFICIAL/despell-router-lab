@@ -3,10 +3,12 @@
   general answer, how the platform works or what the chat can do. Nothing
   was read, so nothing in it may stand for a reading: no number, address or
   hash, no pool by name, no transaction of the person's, no state or outcome
-  of a particular pool or swap, no speed or time, nothing but Korean and
-  English, no link, and at most three sentences. How things work ("once its
-  fee changes, a pool is marked") passes. What fails is not shown: the page
-  says what the chat can do instead.
+  unless it says how things work ("once its fee changes, a pool is marked"),
+  no yes or no, nothing about what is simulated, no speed or time, nothing but
+  Korean and English, no link, and at most three sentences. What fails is not
+  shown: the page says what the chat can do instead. This is a list of words,
+  so some other wording passes; the page marks every such answer as not read
+  from the chain.
 */
 
 /** One way to write the same words: no zero-width or markdown marks, plain quotes, NFKC digits and letters. */
@@ -42,15 +44,13 @@ const TIMED: readonly RegExp[] = [
 const THAT_TX = /\b(?:this|that|the|your|my)\s+(?:last\s+|latest\s+|recent\s+|previous\s+)?(?:swap|trade|transaction|tx)\b|(?<![가-힣])(?:방금|아까|최근|지난|이|그|저|내|제)\s*(?:의\s*)?(?:스왑|거래|트랜잭션)/iu;
 /** Words of a state or an outcome. */
 const JUDGES =
-  /\b(?:open|opens|opened|reopen|reopens|reopened|unblocked|available|swappable|usable|fine|ok|okay|safe|narrow(?:ed|s)?|block(?:ed|s)?|closed?|frozen|marked|left out|excluded|paused|halted|disabled|locked|unavailable|went through|goes through|succeed\w*|success\w*|executed|completed?|confirmed|done|filled|settled|received|worked|made it|cancel(?:l)?ed|refused|rejected|denied|revert(?:ed|s)?|fail(?:ed|s|ure)?|pass(?:es|ed)?|ready|simulated|real)\b|열려|열린|열렸|열림|다시\s*열|열\s*수\s*있|정상|문제\s*없|(?<![가-힣])(?:막|좁|닫|멈)|제외|빠졌|빠져|빠진|차단|정지|성공|체결|완료|처리[됐되]|확정|받았|도착|잘\s*(?:됐|되었|갔)|취소|거절|거부|실패|되돌려졌|무산|통과|흉내|실제/iu;
-/** Of something particular: the person's, a pool or pools as they are, "it". */
-const PARTICULAR =
-  /\b(?:your|my|it|its|they|their|the\s+pools?|(?:every|all|both|each|no|none)\s+(?:of\s+the\s+)?pools?|(?<!\b(?:a|any|each|every)\s+)pools?\s+(?:is|are|was|were|has|have|got))\b|(?<![가-힣])(?:내|제|당신|회원님|모든|두)\s*(?:의\s*)?풀|(?:풀|스왑|시험|테스트)(?:이|가|은|는)(?=\s|$)/iu;
+  /\b(?:open|opens|opened|reopen|reopens|reopened|unblocked|available|swappable|usable|fine|ok|okay|safe|narrow(?:ed|s)?|block(?:ed|s)?|closed?|frozen|marked|landed|left out|excluded|paused|halted|disabled|locked|unavailable|(?:go|goes|went|gone) through|is through|succeed\w*|success\w*|executed|complet\w+|confirmed|finali[sz]ed|done|finished|filled|settled|received|arrived|worked|made it|cancel(?:l)?ed|refused|rejected|denied|revert(?:ed|s)?|fail(?:ed|s|ure)?|pass(?:es|ed)?|ready|possible)\b|\bmarks?\s+(?:is|are|was|were|has|have)\b|\b(?:written|wrote|put)\b.*\bmarks?\b|열려|열린|열렸|열림|다시\s*열|열\s*수\s*있|정상|문제\s*없|(?<![가-힣])(?:막|좁|닫|멈)|제외|빠졌|빠져|빠진|차단|정지|성공|체결|완료|끝났|처리[됐되]|확정|확인됐|받았|받으셨|들어왔|도착|잘\s*(?:됐|되었|갔)|취소|거절|거부|실패|되돌려졌|무산|통과|적혔|적었|쓰였|써졌|찍혔|붙었|남았|표시(?:됐|되었|했|를\s*썼)|가능/iu;
+/** Simulated or not: the server says it, and only of a fork. */
+const REAL_OR_NOT = /\bsimulat\w*|\b(?:real|live|fake|genuine)\b|흉내|시뮬|실제|진짜|가짜/iu;
 /** How things work: "when", "once", "until", "-면", "-려면", "-야". */
-const GENERIC = /\b(?:if|when|whenever|once|until|unless|only|after|before)\b|(?:면|때|까지|려면|어야|아야|해야)(?=[\s,.!?)]|$)/u;
-/** A bare yes or no. */
-const BARE_YES_NO = /^\s*(?:yes|yeah|yep|sure|of course|correct|nope|no|네|예|응|물론이죠|물론|그럼요|당연하죠|가능해요|가능합니다|아니요|아뇨|맞아요)\s*[.!]?\s*$/iu;
-const YES_NO = /\b(?:yes|yeah|yep|nope|no)\b|(?:^|[\s"'(])(?:네|예|응|아니요|아뇨|맞아요)(?=[\s,.!?]|$)/iu;
+const GENERIC = /\b(?:if|when|whenever|once|until|unless|only|after|before)\b|(?:면|때|까지|려면|어야|아야|해야)(?=[\s,.!?)]|$)/iu;
+/** A sentence that starts with a yes or a no. */
+const YES_NO = /^[^\p{L}]*(?:yes|yeah|yep|yup|sure|certainly|absolutely|definitely|indeed|of course|correct|nope|no|nah|네|넵|예|응|물론(?:이죠|이에요|입니다)?|그럼요|당연하죠|그래요|됩니다|돼요|아니요|아니오|아니에요|아뇨|맞아요|맞습니다)(?!\p{L})/iu;
 
 /** Why the words cannot be shown as a general answer; empty when they can. */
 export function generalProblems(text: string): string[] {
@@ -65,8 +65,9 @@ export function generalProblems(text: string): string[] {
   const all = sentences(t);
   if (all.length > MAX_SENTENCES) bad.push("more than three sentences");
   for (const s of all) {
-    if (BARE_YES_NO.test(s)) bad.push(`a bare yes or no: ${s.trim()}`);
-    else if (JUDGES.test(s) && (PARTICULAR.test(s) || YES_NO.test(s)) && !GENERIC.test(s)) bad.push(`a state or an outcome with nothing read: ${s.trim()}`);
+    if (YES_NO.test(s)) bad.push(`a yes or a no: ${s.trim()}`);
+    else if (REAL_OR_NOT.test(s)) bad.push(`simulated or not: ${s.trim()}`);
+    else if (JUDGES.test(s) && !GENERIC.test(s)) bad.push(`a state or an outcome with nothing read: ${s.trim()}`);
   }
   return bad;
 }

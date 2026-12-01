@@ -7,6 +7,8 @@
   tools (the same pool's state, the same quote) is said once.
 */
 
+import type { Card } from "./tools";
+
 export type Lang = "ko" | "en";
 
 /** One sentence in both languages. `key`: the same fact from another tool is said once. */
@@ -55,11 +57,13 @@ export function koAge(seconds: number): string {
 
 export const words = (en: string, ko: string, key?: string): Words => ({ en, ko, ...(key ? { key } : {}) });
 
-/** One answer from every tool's reply: what was found, why, and one next step. */
-export function compose(replies: readonly { reply: Reply; card?: unknown }[], lang: Lang): string {
+/** One answer from every tool's reply: what was found, why, and one next step. With a swap card, the only quote said is the card's amount. */
+export function compose(replies: readonly { reply: Reply; card?: Card }[], lang: Lang): string {
   const seen = new Set<string>();
+  const card = replies.findLast((r) => r.card)?.card;
   const once = (w: Words) => {
     const k = w.key ?? w[lang];
+    if (card?.kind === "swap" && k.startsWith("quote:") && k !== `quote:${card.amountIn}`) return false;
     if (seen.has(k)) return false;
     seen.add(k);
     return true;

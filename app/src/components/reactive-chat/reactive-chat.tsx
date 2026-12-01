@@ -196,7 +196,7 @@ export function ReactiveChat() {
                 return (
                   <p key={i} className={`${styles.line} ${styles.general}`} data-row="general">
                     {p.data.replaced
-                      ? "Not read from the chain: the model's words said something only a read can say, so this is what the chat can do."
+                      ? "Not read from the chain: the model's words were set aside, and this is what the chat can do."
                       : "Not read from the chain: a general answer from the model."}
                   </p>
                 );

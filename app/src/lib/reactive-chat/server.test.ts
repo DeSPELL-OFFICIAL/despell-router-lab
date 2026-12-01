@@ -4,11 +4,12 @@ import { describe, expect, it } from "vitest";
 import { chatLimits } from "@/lib/hsk-chat/guard";
 import { PLATFORM } from "@/lib/reactive/fixture";
 import { BUDGET_SHARE, reactiveLimits, reactiveModelConfig } from "./config";
-import { intentOf, SCRIPTED_HELP, scriptedModel } from "./scripted";
+import { askOf, intentOf } from "./intent";
+import { SCRIPTED_HELP, scriptedModel } from "./scripted";
 import { compose } from "./reply";
-import { finalText, handleReactiveChat, HELP, type ChatDeps } from "./server";
+import { finalText, handleReactiveChat, HELP, type ChatDeps, type Reads } from "./server";
 import { A, fakeReads, SWAP_TX } from "./test-kit";
-import { TOOL_NAMES, type ToolResult } from "./tools";
+import { TOOL_NAMES } from "./tools";
 
 const LIMITS = chatLimits({});
 const deps = (over: Partial<ChatDeps> = {}): ChatDeps => ({ model: scriptedModel(), limits: LIMITS, tools: { platform: PLATFORM, rehearsal: null, reads: fakeReads() }, ...over });
@@ -26,7 +27,7 @@ async function answer(res: Response) {
   const all = await chunks(res);
   return {
     text: all.filter((c) => c.type === "text-delta").map((c) => c.delta).join(""),
-    reads: all.find((c) => c.type === "data-reads")?.data as { results: ToolResult[] } | undefined,
+    reads: all.find((c) => c.type === "data-reads")?.data as Reads | undefined,
     general: all.find((c) => c.type === "data-general")?.data as { replaced: boolean } | undefined,
     card: all.find((c) => c.type === "data-card")?.data,
   };
@@ -150,12 +151,72 @@ describe("/api/reactive/chat", () => {
     expect(plain.text).toBe("The test makes a small trial trade inside one transaction; if it passes, PoolGuard opens the pool.");
     expect(plain.general).toEqual({ replaced: false });
     expect(plain.reads).toBeUndefined();
-    const made = await answer(await handleReactiveChat(ask("내 스왑 됐어?"), deps({ model: modelWords("네, 스왑이 완료됐어요.") })));
+    const made = await answer(await handleReactiveChat(ask("고마워, 다 된 거지?"), deps({ model: modelWords("네, 스왑이 완료됐어요.") })));
     expect(made.text).toBe(HELP.ko);
     expect(made.general).toEqual({ replaced: true });
     expect(finalText("Pool A is open.", [], false, "en")).toEqual({ text: HELP.en, general: { replaced: true } });
     expect(finalText("Reactive reacts in about 2 s.", [], true, "en")).toEqual({ text: `Simulated (local fork). ${HELP.en}`, general: { replaced: true } });
     expect(finalText("", [], false, "ko")).toEqual({ text: "모델이 방금 답하지 않았어요. 다시 보내 주세요.", general: null });
+  });
+
+  it("runs the tool itself when the person's words ask for a read and the model picked none", async () => {
+    const reads = fakeReads({ txRead: { found: true, from: PLATFORM.guardedSwap, to: PLATFORM.guardedSwap, status: "reverted", block: 11n, gasSpent: 1n, verdict: { kind: "pool-marked", poolId: A.id, status: 2 } } });
+    for (const [text, tool, words] of [
+      ["다시 열 수 있어?", "my_pool", "네, 가능해요."],
+      ["Can it open again?", "my_pool", "Yes, it can."],
+      ["이 풀 왜 막혔어?", "why_pool", "그 풀을 Reactive가 막았어요."],
+      ["Has the mark landed?", "why_pool", "The mark has landed."],
+      ["내 스왑 됐어?", "why_tx", "스왑 성공했어요."],
+      ["Did I receive the ETH?", "why_tx", "You received the ETH."],
+      ["10 USDC를 ETH로 바꿔줘", "swap_card", "When you swap, you get ETH."],
+      ["풀 A 열려 있어?", "pools", "If a pool is open you can swap."],
+      ["내 풀 열어줘", "my_pool", ""],
+    ] as const) {
+      const r = await answer(await handleReactiveChat(ask(text, { recentTx: SWAP_TX }), deps({ model: modelWords(words), tools: { platform: PLATFORM, rehearsal: null, reads } })));
+      expect(r.reads?.results.map((x) => x.tool), text).toEqual([tool]);
+      expect(r.reads?.picked, text).toBe("server");
+      expect(r.general, text).toBeUndefined();
+      expect(r.text, text).toBe(compose(r.reads!.results, /[가-힣]/u.test(text) ? "ko" : "en"));
+      if (words) expect(r.text, text).not.toContain(words);
+    }
+    const swap = await answer(await handleReactiveChat(ask("Swap 10 USDC to ETH"), deps({ model: modelWords("Sure.") })));
+    expect(swap.card).toEqual({ kind: "swap", amountIn: "10000000" });
+    expect((await answer(await handleReactiveChat(ask("Swap 10 USDC to ETH"), deps()))).reads?.picked).toBe("model");
+    // The tool the server runs has its time too.
+    const hang = await answer(await handleReactiveChat(ask("Swap 10 USDC to ETH"), deps({ model: modelWords("Sure."), toolTimeoutMs: 50, tools: { platform: PLATFORM, rehearsal: null, reads: fakeReads({ board: () => new Promise(() => {}) }) } })));
+    expect(hang.text).toBe("The chain did not answer just now. Ask again in a moment.");
+    // A swap with no amount, two amounts, or the other way round: what the chat can do, and no card.
+    for (const text of ["Swap USDC to ETH", "Swap 10 USDC, no, 20 USDC to ETH", "Swap 1,050 USDC to ETH", "Swap ETH to 10 USDC"]) {
+      const r = await answer(await handleReactiveChat(ask(text), deps({ model: modelWords("When you swap, you sign in your wallet.") })));
+      expect(r.text, text).toBe(HELP.en);
+      expect(r.general, text).toEqual({ replaced: true });
+      expect(r.card, text).toBeUndefined();
+    }
+  });
+
+  it("leaves questions about how it works to the general answer", () => {
+    for (const t of ["How does the test that reopens a pool work?", "How do I open a pool?", "What is Reactive?", "How does it work?", "Reactive가 뭐야? 이 플랫폼은 어떻게 동작해?", "시험은 어떻게 하는 거야?", "Where do I get test USDC?", "안녕", "What can you do?"]) expect(askOf(t), t).toBeNull();
+    for (const t of ["How does my pool look now?", "지금 풀 상태 어떻게 돼?", "Why is Pool A blocked?", "How is Pool B doing?", "How are the pools?", "스왑 어떻게 됐어?", "풀이 어떻게 돼 있어?"]) expect(askOf(t), t).not.toBeNull();
+  });
+
+  it("shows one swap card in one answer, and says only its amount", async () => {
+    const twice = modelSaying([["swap_card", { amountUsdc: "10" }], ["swap_card", { amountUsdc: "99" }]], {}, "");
+    const r = await answer(await handleReactiveChat(ask("10 USDC를 ETH로 바꿔줘"), deps({ model: twice.model })));
+    expect(r.reads?.results.map((x) => x.tool)).toEqual(["swap_card"]);
+    expect(r.card).toEqual({ kind: "swap", amountIn: "10000000" });
+    expect(r.text).toContain("10 USDC는");
+    expect(r.text).not.toContain("99");
+    const other = modelSaying([["pools", { amountUsdc: "99" }], ["swap_card", { amountUsdc: "10" }]], {}, "");
+    const o = await answer(await handleReactiveChat(ask("Swap 10 USDC to ETH"), deps({ model: other.model })));
+    expect(o.card).toEqual({ kind: "swap", amountIn: "10000000" });
+    expect(o.text).toContain("10 USDC gets");
+    expect(o.text).not.toContain("99");
+  });
+
+  it("never lets a general answer on a fork say it is not simulated", async () => {
+    const words = "This is the live Reactive network, nothing here is simulated.";
+    const r = await answer(await handleReactiveChat(ask("hello"), deps({ model: modelWords(words), tools: { platform: PLATFORM, rehearsal: "fork", reads: fakeReads() } })));
+    expect(r.text).toBe(`Simulated (local fork). ${HELP.en}`);
   });
 
   it("explains a cancelled swap from the hash a card reported", async () => {
