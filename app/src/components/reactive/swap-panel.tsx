@@ -6,6 +6,7 @@ import { SignCard, SignCardRow, type Outcome } from "@/components/sign-card/sign
 import { bestQuote, boardGate, type Board } from "@/lib/reactive/board";
 import { revertedBox } from "@/lib/reactive/card";
 import { txUrl } from "@/lib/reactive/platform";
+import type { RunOutcome } from "@/lib/reactive/run";
 import { buildSwapPlan, receivedOf } from "@/lib/reactive/swap-plan";
 import { leftOutLines, parseUsdc, planStop, swapCard, swapLacks } from "@/lib/reactive/swap-view";
 import { watchLine } from "@/lib/reactive/watch";
@@ -23,10 +24,10 @@ import styles from "./reactive.module.css";
   Right before each signature the board is read again, and inside the
   transaction GuardedSwap checks the same thing once more.
 */
-export function SwapPanel() {
+export function SwapPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void } = {}) {
   const live = useLive();
   const { platform, board, amountIn, wallet, account, rightNetwork } = live;
-  const run = useRun(platform);
+  const run = useRun(platform, onOutcome);
   const [text, setText] = useState(fmtUsdc(amountIn));
   const [notice, setNotice] = useState<string | null>(null);
   const [outAtSign, setOutAtSign] = useState<{ id: Hex; originTx: Hex | null }[]>([]);

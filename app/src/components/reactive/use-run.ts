@@ -11,7 +11,7 @@ import type { Tx } from "@/lib/swap/plan";
 import { problemOf } from "@/lib/reactive/problems";
 import { readRevert } from "@/lib/reactive/revert-read";
 import type { RevertVerdict } from "@/lib/reactive/revert";
-import { afterCheck, afterError, afterRun, asSigningPlan, isBusy, phaseNow, type RunPhase, type RunUpdate } from "@/lib/reactive/run";
+import { afterCheck, afterError, afterRun, asSigningPlan, isBusy, outcomeOf, phaseNow, type RunOutcome, type RunPhase, type RunUpdate } from "@/lib/reactive/run";
 import { simulatePlan } from "@/lib/reactive/simulate";
 import { firstLine } from "@/lib/swap/outcome";
 import { recheckUnconfirmed, runSigning, type Replacement, type WaitResult } from "@/lib/swap/sign-loop";
@@ -22,6 +22,9 @@ import { recheckUnconfirmed, runSigning, type Replacement, type WaitResult } fro
   apart. While it runs, the plan it signs stays on screen (frozen). A
   reverted transaction is replayed on the blocks around it to learn why;
   only that answer may say the pool just changed.
+
+  `onOutcome`, when given, hears once of every run that ends done or reverted,
+  however it ended: signed, sent anyway, or confirmed by [Check again].
 */
 
 /** Told the phase a run ends on: an opened pool to select, a refusal seen. */
@@ -47,7 +50,7 @@ async function waitFor(hash: Hex, timeout?: number): Promise<WaitResult> {
 /** What the transaction cost: L2 gas and, on an OP chain, the L1 data fee. */
 const spent = (r: TransactionReceipt) => r.gasUsed * r.effectiveGasPrice + ((r as { l1Fee?: bigint | null }).l1Fee ?? 0n);
 
-export function useRun(platform: Platform) {
+export function useRun(platform: Platform, onOutcome?: (o: RunOutcome) => void) {
   const connection = useConnection();
   const send = useSendTransaction();
   const queryClient = useQueryClient();
@@ -73,6 +76,8 @@ export function useRun(platform: Platform) {
     if (update.frozen === "release") setFrozen(null);
     if (update.phase) setPhase(update.phase);
     setNote(update.note);
+    const outcome = outcomeOf(update.phase);
+    if (outcome) onOutcome?.(outcome);
     const p = update.phase;
     if (p?.kind === "done") setRan({ prepared, receipt: p.receipt, verdict: null, gasSpent: spent(p.receipt), at: nowMs() });
     if (p?.kind === "reverted") {

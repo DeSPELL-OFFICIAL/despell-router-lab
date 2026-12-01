@@ -50,6 +50,14 @@ export function stillApproved(plan: Plan, confirmed: number): string | null {
 
 const join = (...parts: (string | null)[]) => parts.filter(Boolean).join(" ") || null;
 
+/** How a signed run ended, for a page that hosts a card (a chat, say): the signed step's hash, and whether it went through. */
+export type RunOutcome = { kind: "done" | "reverted"; hash: Hex };
+
+/** The outcome a phase settles on; null while nothing has ended (idle, signing, blocked, sent but not confirmed). */
+export function outcomeOf(phase: RunPhase | null): RunOutcome | null {
+  return phase?.kind === "done" || phase?.kind === "reverted" ? { kind: phase.kind, hash: phase.hash } : null;
+}
+
 export function afterRun(plan: Plan, result: SignResult, nowMs: number): RunUpdate {
   const total = plan.steps.length;
   switch (result.kind) {

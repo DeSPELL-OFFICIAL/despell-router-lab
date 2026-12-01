@@ -14,6 +14,7 @@ import { txUrl } from "@/lib/reactive/platform";
 import { passedOnce } from "@/lib/reactive/pool-trace";
 import { readOwnPositions, readPositionIds } from "@/lib/reactive/reads";
 import { LOG_WINDOW } from "@/lib/reactive/rpc";
+import type { RunOutcome } from "@/lib/reactive/run";
 import { refusedByGuard } from "@/lib/reactive/simulate";
 import { buildSwapPlan } from "@/lib/reactive/swap-plan";
 import { swapCard } from "@/lib/reactive/swap-view";
@@ -37,11 +38,12 @@ import styles from "./reactive.module.css";
 
 const actionKey = (a: OwnerAction | null) => (a === null ? "none" : a.do === "fee" ? `fee-${a.fee}` : a.do === "withdraw" ? `withdraw-${a.tokenIds.join(".")}` : a.do);
 
-export function OwnerPanel() {
+/** `onOutcome` hears of every signed step that ends done or reverted, the swap sent to be refused included. */
+export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void } = {}) {
   const live = useLive();
   const { platform, board, params, wallet, account, rightNetwork, now } = live;
-  const run = useRun(platform);
-  const refuseRun = useRun(platform);
+  const run = useRun(platform, onOutcome);
+  const refuseRun = useRun(platform, onOutcome);
   const [notice, setNotice] = useState<string | null>(null);
   const [chosen, setChosen] = useStored(account ? `pool:${account.toLowerCase()}` : null);
   const [another, setAnother] = useState(false);

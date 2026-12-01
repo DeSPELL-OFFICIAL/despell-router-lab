@@ -4,7 +4,9 @@ import { runSigning, type SignDeps, type WaitResult } from "@/lib/swap/sign-loop
 import { bestQuote } from "./board";
 import { board, OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
 import { buildOpenPlan } from "./owner-plan";
-import { afterCheck, afterRun, asSigningPlan, isBusy, phaseNow, stillApproved } from "./run";
+import type { OwnerPanel } from "@/components/reactive/owner-panel";
+import type { SwapPanel } from "@/components/reactive/swap-panel";
+import { afterCheck, afterRun, asSigningPlan, isBusy, outcomeOf, phaseNow, stillApproved, type RunOutcome } from "./run";
 import { buildSwapPlan } from "./swap-plan";
 
 const quote = bestQuote(board([pool(0)]))!;
@@ -81,5 +83,34 @@ describe("after [Check again]", () => {
     expect(phaseNow(approved.phase!, 6).kind).toBe("idle");
     expect(afterCheck(swap, 1, { kind: "reverted", hash: H }, 1)).toMatchObject({ phase: { kind: "reverted" } });
     expect(afterCheck(swap, 1, { kind: "stopped", reason: "cancelled" }, 1)).toMatchObject({ frozen: "release" });
+  });
+});
+
+describe("what a host page hears when a run ends", () => {
+  // Type-only: both props are optional, so a page that passes nothing renders the panels as before.
+  const heard: RunOutcome[] = [];
+  const swapProps: Parameters<typeof SwapPanel>[0] = { onOutcome: (o) => void heard.push(o) };
+  const ownerProps: Parameters<typeof OwnerPanel>[0] = {};
+  const settle = (props: { onOutcome?: (o: RunOutcome) => void }, phase: Parameters<typeof outcomeOf>[0]) => {
+    const o = outcomeOf(phase);
+    if (o) props.onOutcome?.(o);
+  };
+
+  it("the swap card: its swap's hash, done or reverted, and nothing for a run that did not end", () => {
+    settle(swapProps, afterRun(swap, { kind: "done", step: 1, hash: H, receipt: receipt() }, 1).phase);
+    settle(swapProps, afterRun(swap, { kind: "reverted", step: 1, hash: H }, 1).phase);
+    settle(swapProps, afterRun(swap, { kind: "error", step: 0, error: { code: 4001, message: "User rejected the request." } }, 1).phase);
+    settle(swapProps, afterRun(swap, { kind: "stopped", step: 0, reason: "Pool A just changed" }, 1).phase);
+    settle(swapProps, afterRun(swap, { kind: "unconfirmed", step: 1, hash: H, nonce: 1, error: new Error("timeout") }, 1).phase);
+    expect(heard).toEqual([{ kind: "done", hash: H }, { kind: "reverted", hash: H }]);
+  });
+  it("the owner's card: a signed step, the swap sent to be refused, and a step confirmed only by [Check again]", () => {
+    expect(outcomeOf(afterRun(open, { kind: "done", step: 0, hash: H, receipt: receipt() }, 1).phase)).toEqual({ kind: "done", hash: H });
+    expect(outcomeOf({ kind: "reverted", step: 1, total: 2, hash: H })).toEqual({ kind: "reverted", hash: H });
+    expect(outcomeOf(afterCheck(open, 0, { kind: "confirmed", hash: H, receipt: receipt() }, 1).phase)).toEqual({ kind: "done", hash: H });
+    expect(outcomeOf({ kind: "idle" })).toBeNull();
+    expect(outcomeOf(null)).toBeNull();
+    // Passing nothing hears nothing and changes nothing.
+    expect(() => settle(ownerProps, { kind: "reverted", step: 0, total: 1, hash: H })).not.toThrow();
   });
 });
