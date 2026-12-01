@@ -82,7 +82,7 @@ Environment variable names are listed in `.env.example`; the app's values live o
 - The 10 bps allowance for the buyer's quotes decides a lot. How it was measured is in [hsk/README.md](hsk/README.md#3-verify_best_execution).
 - A fee without a verdict stays in the escrow until a day after it was registered, and then anyone can return it to the buyer.
 - Cards fail closed: a field that does not match, a signature that does not recover or a simulation that did not pass turns the card off. Money moves only when you sign, and there are no keys, API keys or seed phrases in this repository.
-- The demo's request counters live in each server process. On Vercel every instance has its own, so the real ceiling is a small multiple of the settings; the limit that holds across instances is the spending limit on the model provider's key.
+- The demo's request counters live in each server process. On Vercel every instance has its own, so the real ceiling is a small multiple of the settings; only a spending limit set on the model provider's key would hold across instances.
 
 ## Before and during
 
