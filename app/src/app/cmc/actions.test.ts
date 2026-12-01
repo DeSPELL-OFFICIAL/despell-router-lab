@@ -43,9 +43,10 @@ const target = { ok: true as const, url: "https://app.despell.io/api/mcp", host:
 const getWrapperScreen = vi.fn(async () => ({ kind: "screen" as const, screen: SCREEN, target, backingOffUntil: null }));
 vi.mock("@/lib/cmc-screen", () => ({ getWrapperScreen: () => getWrapperScreen() }));
 
-// The track is closed for now; these tests are about the action when it is open.
+// The track is closed for now; these tests are about the action when it is open. Every other track is the opposite, so
+// the action has to ask about its own.
 let trackOpen = true;
-vi.mock("@/lib/open-tracks", () => ({ isOpen: () => trackOpen }));
+vi.mock("@/lib/open-tracks", () => ({ isOpen: (track: string) => (track === "cmc" ? trackOpen : !trackOpen) }));
 
 type Call = { url: string; trades: Record<string, unknown>[] };
 let calls: Call[];
