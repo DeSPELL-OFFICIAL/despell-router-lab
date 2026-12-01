@@ -18,7 +18,8 @@ import styles from "./reactive-chat.module.css";
   through its tools and answers, and the answer carries what the tools read
   (shown under it) and, for a swap or the owner's path, a card. The card is
   the button page's own panel: it builds, checks and signs every transaction,
-  in the person's wallet. The newest card is the live one; an earlier one
+  in the person's wallet. An answer the tools read is written by the server
+  from what they read; one that read nothing is marked so. The newest card is the live one; an earlier one
   makes way for it. The connected wallet and the newest transaction a card
   sent go beside the messages, never through the model.
 */
@@ -170,14 +171,14 @@ export function ReactiveChat() {
             {m.parts.map((p, i) => {
               if (p.type === "text") return p.text.trim() ? <p key={i} className={styles.bubble}>{p.text}</p> : null;
               if (p.type === "data-reads") {
-                const { results, replaced } = p.data;
+                const { results } = p.data;
                 return (
                   <details key={i} className={styles.reads} data-row="reads">
                     <summary>
                       Read from the chain: {results.map((r) => TOOL_LABEL[r.tool] ?? r.tool).join(", ")}
                       {results.some((r) => r.simulated) ? " · Simulated" : ""}
                     </summary>
-                    {replaced ? <p className={`${styles.line} ${styles.replaced}`}>The model&apos;s words said something these reads do not have, so the reads are shown in its place.</p> : null}
+                    <p className={styles.line}>The answer above is written from these reads, not by the model.</p>
                     <ul>
                       {results.flatMap((r, j) =>
                         r.say.map((s, k) => (
@@ -189,6 +190,15 @@ export function ReactiveChat() {
                       )}
                     </ul>
                   </details>
+                );
+              }
+              if (p.type === "data-general") {
+                return (
+                  <p key={i} className={`${styles.line} ${styles.general}`} data-row="general">
+                    {p.data.replaced
+                      ? "Not read from the chain: the model's words said something only a read can say, so this is what the chat can do."
+                      : "Not read from the chain: a general answer from the model."}
+                  </p>
                 );
               }
               if (p.type === "data-card") {
@@ -246,8 +256,8 @@ export function ReactiveChat() {
         )}
       </form>
       <p className={styles.foot}>
-        {state === null ? "Checking the model…" : !state.open ? "LLM not configured" : state.scripted ? "Scripted model (no LLM key, local only)" : "Model: the same as the /hsk chat"} · Every number and state in an answer is
-        checked against what the tools read. The chat never signs or sends; you sign on the card.
+        {state === null ? "Checking the model…" : !state.open ? "LLM not configured" : state.scripted ? "Scripted model (no LLM key, local only)" : "Model: the same as the /hsk chat"} · The model picks what to read;
+        the answer about pools and swaps is written from the chain&apos;s values. The chat never signs or sends; you sign on the card.
       </p>
     </section>
   );

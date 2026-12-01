@@ -4,7 +4,7 @@ import type { ToolName, Want } from "./tools";
 /*
   A scripted model for this chat, used only where the /hsk chat would use
   its own (HSK_CHAT_STUB_MODEL=1, never on production): it picks a tool from
-  a few words, English or Korean, and then repeats the tool's sentences. It
+  a few words, English or Korean; the server answers from the tool. It
   lets the page and the tests walk every card without an LLM; the page says
   "Scripted model" in that mode.
 */
@@ -46,21 +46,8 @@ function lastUserText(prompt: Prompt): string {
   return m.content.map((p) => (p.type === "text" ? p.text : "")).join(" ");
 }
 
-/** The tool's own sentences, when the last message is a tool's answer. */
-function toolSay(prompt: Prompt): string | null {
-  const last = prompt[prompt.length - 1];
-  if (last?.role !== "tool") return null;
-  const part = last.content.findLast((p) => p.type === "tool-result");
-  if (!part || part.type !== "tool-result") return null;
-  const out = part.output;
-  const value = out.type === "json" ? (out.value as { say?: unknown }) : null;
-  return Array.isArray(value?.say) ? value.say.join(" ") : "";
-}
-
-/** One step: a tool call after the person's words, the tool's sentences after its answer. Exported for tests. */
+/** One step: a tool call from the person's words, or what the chat can do. The server answers from the tool. Exported for tests. */
 export function scriptedStep(options: Pick<LanguageModelV4CallOptions, "prompt" | "tools">): LanguageModelV4Content[] {
-  const said = toolSay(options.prompt);
-  if (said !== null) return said ? [{ type: "text", text: said }] : [];
   const intent = intentOf(lastUserText(options.prompt));
   const open = (options.tools ?? []).map((t) => t.name);
   if (intent && open.includes(intent.tool)) return [{ type: "tool-call", toolCallId: `call_${++counter}`, toolName: intent.tool, input: JSON.stringify(intent.input) }];

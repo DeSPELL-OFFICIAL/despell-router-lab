@@ -1,22 +1,26 @@
-import { createUIMessageStream, createUIMessageStreamResponse, generateText, isStepCount, tool, type LanguageModel, type ModelMessage, type ToolSet, type UIMessage } from "ai";
+import { createUIMessageStream, createUIMessageStreamResponse, generateText, isStepCount, tool, type StopCondition, type LanguageModel, type ModelMessage, type ToolSet, type UIMessage } from "ai";
 import { z } from "zod";
 import type { ChatLimits } from "@/lib/hsk-chat/guard";
-import { notRead, plain, sentencesOf } from "./claims";
+import { generalProblems } from "./general";
+import { compose, langOf, words, type Lang } from "./reply";
 import { SCRIPTED_HELP } from "./scripted";
 import { isWant, no, NOT_READ, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool, type Card, type ToolContext, type ToolName, type ToolResult } from "./tools";
 
 /*
   POST /api/reactive/chat, without the Next.js wrapper so tests can run it.
 
-  The model reads the person's words and calls the tools; the tools read the
-  chain and answer in our sentences. The tools' judgements (a pool's state,
-  an outcome, a measured time) are always in the answer, in the tools' words.
-  The model's own words are checked before they are sent (claims.ts): a
-  number, hash, time, judgement or language that does not agree with what the
-  tools read replaces them with the tools' own sentences. Each tool has its
-  time and the model its own, so an answer always comes. The answer comes
-  whole, not word by word, so nothing unchecked is ever on screen. With the answer go what the tools read (data-reads) and the
-  card they named (data-card); the page builds every transaction itself.
+  The model reads the person's words and picks the tools; the tools read the
+  chain. When a tool has read, the answer is the tools' own, written on the
+  server from the values read (reply.ts): what was found, why, and the next
+  step, in Korean or English as the person wrote. The model is not asked to
+  word it, so no state, outcome, number or time in such an answer comes from
+  the model. Only when no tool was needed are the model's words the answer:
+  a general one, checked before it is shown (general.ts), and marked on the
+  page as not read from the chain. Each tool has its time and the model its
+  own, so an answer always comes, and it comes whole. With the answer go what
+  the tools read (data-reads), or the mark of a general answer
+  (data-general), and the card the tools named (data-card); the page builds
+  every transaction itself.
 */
 
 export const SYSTEM = [
@@ -26,13 +30,12 @@ export const SYSTEM = [
   "A person can: swap test USDC for ETH (the swap card), open their own pool and take it through its path (open, add liquidity, pass the",
   "test, raise the fee, Reactive marks it, a swap is refused, set the fee back, pass the test again), or ask why a pool is marked or why a",
   "swap was cancelled.",
-  "Rules: reply in Korean if the person writes Korean, otherwise in English; never in another language. At most three short sentences.",
-  "Use a tool for every question about pools, quotes, a pool's path or a transaction. The tool's judgement (a pool's state, whether a",
-  "swap went through or was cancelled, whether the test passes, how long a mark took) is added under your words by the server, word for",
-  "word, so do not restate it in your own words: lead into it, or say what the person can do next on the card. Every number, name and",
-  "hash you write must be copied exactly from the tool's sentences; never compute, round, convert or estimate one, and never say how fast",
-  "something was. You never sign or send anything: the person signs on the card below your answer, in their own wallet.",
-  "Never name the tools. If a request is outside this platform, say in one sentence what you can do here.",
+  "Call a tool for every question about pools, quotes, a swap, the person's pool or a transaction, and write nothing else: the server",
+  "answers from what the tool read. Several tools may be called at once when the question needs them.",
+  "Only when no tool fits, answer yourself: in Korean if the person writes Korean, otherwise in English, in at most three short sentences,",
+  "about how the platform works or what you can do. Then never write a number, an address, a hash, a pool's name, a link, a time or a",
+  "speed, and never say what state a pool is in or how a swap went: you have read nothing. You never sign or send anything.",
+  "If a request is outside this platform, say in one sentence what you can do here.",
 ].join(" ");
 
 const HEX_ADDRESS = /^0x[0-9a-fA-F]{40}$/u;
@@ -41,7 +44,7 @@ const HEX_HASH = /^0x[0-9a-fA-F]{64}$/u;
 const partSchema = z.union([
   z.object({ type: z.literal("text"), text: z.string() }).passthrough(),
   z.object({ type: z.literal("step-start") }).passthrough(),
-  z.object({ type: z.enum(["data-reads", "data-card"]) }).passthrough(),
+  z.object({ type: z.enum(["data-reads", "data-general", "data-card"]) }).passthrough(),
 ]);
 const messageSchema = z.object({ id: z.string().max(100), role: z.enum(["user", "assistant"]), parts: z.array(partSchema).max(20) }).passthrough();
 const bodySchema = z.object({
@@ -50,8 +53,10 @@ const bodySchema = z.object({
   recentTx: z.string().regex(HEX_HASH).optional(),
 });
 
-export type Reads = { results: ToolResult[]; replaced: boolean };
-export type ReactiveUIMessage = UIMessage<never, { reads: Reads; card: Card }>;
+export type Reads = { results: ToolResult[] };
+/** A general answer: no tool read the chain for it. `replaced`: the model's words did not pass, so the page says what it can do. */
+export type General = { replaced: boolean };
+export type ReactiveUIMessage = UIMessage<never, { reads: Reads; general: General; card: Card }>;
 
 export type ChatDeps = {
   model: LanguageModel;
@@ -73,8 +78,13 @@ export const TIMEOUT_MS = 40_000;
 /** One tool's reads: a public node that hangs costs this, then the tool says the chain did not answer. */
 export const TOOL_TIMEOUT_MS = 12_000;
 /** First words of every answer on a fork: the marks there are written by a script, not by Reactive. */
-export const SIMULATED = "Simulated (local fork).";
-export const SLOW_LINE = "The model did not answer just now. Please send it again.";
+export const SIMULATED = { en: "Simulated (local fork).", ko: "Simulated(로컬 포크)." } as const;
+export const SLOW_LINE = words("The model did not answer just now. Please send it again.", "모델이 방금 답하지 않았어요. 다시 보내 주세요.");
+/** What the chat can do: the answer when the model's own words cannot be shown. */
+export const HELP = words(
+  SCRIPTED_HELP,
+  "USDC를 ETH로 바꾸는 견적과 카드를 띄우고, 내 풀을 한 걸음씩 안내하고, 풀이 왜 표시됐는지나 스왑이 왜 취소됐는지 체인에서 읽어 설명할 수 있어요.",
+);
 
 const jsonError = (status: number, error: string, message: string) => Response.json({ error, message }, { status });
 
@@ -133,35 +143,35 @@ export function buildTools(ctx: ToolContext, ran: ToolResult[], toolMs = TOOL_TI
 
 const textOf = (m: z.infer<typeof messageSchema>) => m.parts.map((p) => (p.type === "text" ? (p as { text: string }).text : "")).join("\n").trim();
 
-/** The tools' own sentences, for when the model's answer cannot be used. */
-export function fallbackText(results: readonly ToolResult[]): string {
-  const say = results.flatMap((r) => r.say);
-  return say.length > 0 ? say.join(" ") : SLOW_LINE;
+/**
+  The words sent. When a tool ran: the tools' answer, written on the server (reply.ts), whatever the model said. With no tool: the
+  model's words if they pass as a general answer, or what the chat can do. On a fork they always start by saying it is simulated.
+*/
+export function finalText(modelText: string, results: readonly ToolResult[], rehearsal: boolean, lang: Lang): { text: string; general: General | null } {
+  let text: string;
+  let general: General | null = null;
+  if (results.length > 0) {
+    text = compose(results, lang);
+  } else {
+    const clean = modelText.trim();
+    if (clean === "") text = SLOW_LINE[lang];
+    else if (clean === HELP.en || clean === HELP.ko) {
+      // What the chat can do, in the person's language.
+      text = HELP[lang];
+      general = { replaced: false };
+    } else {
+      const fine = generalProblems(clean).length === 0;
+      text = fine ? clean : HELP[lang];
+      general = { replaced: !fine };
+    }
+  }
+  const sim = SIMULATED[lang];
+  if (rehearsal && !text.startsWith(sim)) text = `${sim} ${text}`;
+  return { text, general };
 }
 
-/**
-  The words sent: the model's if they pass the check, then the tools' judgements it did not repeat word for word; else the tools'
-  sentences. With no tool asked, the model's one sentence, or what the chat can do. On a fork they always start by saying it is simulated.
-*/
-export function finalText(modelText: string, results: readonly ToolResult[], rehearsal: boolean): { text: string; replaced: boolean } {
-  const clean = modelText.trim();
-  let text: string;
-  let replaced = false;
-  if (results.length === 0) {
-    const fine = clean !== "" && sentencesOf(clean) === 1 && notRead(clean, []).length === 0;
-    text = fine ? clean : clean === "" ? SLOW_LINE : SCRIPTED_HELP;
-    replaced = !fine && clean !== "";
-  } else if (clean === "" || notRead(clean, results).length > 0) {
-    text = fallbackText(results);
-    replaced = clean !== "";
-  } else {
-    const said = plain(clean);
-    const judged = results.flatMap((r) => r.verdict).filter((v) => !said.includes(plain(v)));
-    text = [clean, ...judged].join(" ");
-  }
-  if (rehearsal && !text.startsWith(SIMULATED)) text = `${SIMULATED} ${text}`;
-  return { text, replaced };
-}
+/** The loop stops once a step has run a tool: the server answers from it, and the model is not asked again. */
+const toolRan: StopCondition<ToolSet> = ({ steps }) => steps.some((s) => s.toolResults.length > 0);
 
 export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise<Response> {
   const parsed = bodySchema.safeParse(body);
@@ -207,9 +217,7 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
       messages: modelMessages,
       tools,
       maxOutputTokens: MAX_OUTPUT_TOKENS,
-      stopWhen: isStepCount(MAX_STEPS),
-      // After a tool has answered, the model only words it.
-      prepareStep: ({ steps }) => (steps.some((s) => s.toolResults.length > 0) ? { activeTools: [] as ToolName[] } : {}),
+      stopWhen: [toolRan, isStepCount(MAX_STEPS)],
       abortSignal: deps.abortSignal ? AbortSignal.any([deps.abortSignal, timeout]) : timeout,
     });
     asked.catch(() => {});
@@ -227,11 +235,12 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
 
   // What had come back by now: a tool that answers later is not in this answer.
   const done = [...ran];
-  const { text, replaced } = finalText(modelText, done, deps.tools.rehearsal !== null);
+  const { text, general } = finalText(modelText, done, deps.tools.rehearsal !== null, langOf(textOf(last)));
   const card = done.findLast((r) => r.card)?.card;
   const stream = createUIMessageStream<ReactiveUIMessage>({
     execute: ({ writer }) => {
-      if (done.length > 0) writer.write({ type: "data-reads", data: { results: done, replaced } });
+      if (done.length > 0) writer.write({ type: "data-reads", data: { results: done } });
+      if (general) writer.write({ type: "data-general", data: general });
       writer.write({ type: "text-start", id: "t" });
       writer.write({ type: "text-delta", id: "t", delta: text });
       writer.write({ type: "text-end", id: "t" });

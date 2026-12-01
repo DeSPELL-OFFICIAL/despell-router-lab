@@ -59,7 +59,7 @@ describe("the chat's tools", () => {
     const r = await ownerTool(ctxWith({ account: OWNER, reads: fakeReads({ pools: [B, mine], ownerRead: { preview: { outcome: "NoLiquidity", retryAt: null, lossBps: 0 }, fillsTrial: false, trialOut: 0n, block: 10n } }) }), { want: "raise" });
     expect(text(r)).toContain("your pool is Pool C, Narrowed · new, not tested yet");
     expect(text(r)).toContain("Next step on the card: Add a little liquidity.");
-    expect(text(r)).toContain("not the next step yet");
+    expect(text(r)).toContain("there is a step to do before that one");
   });
 
   it("answer whether the pool can open again from PoolTester's own preview", async () => {
@@ -111,13 +111,39 @@ describe("the chat's tools", () => {
     expect(isOurs(PLATFORM, null)).toBe(false);
   });
 
-  it("name the judgement sentences the answer always carries, and the time only as measured", async () => {
+  it("answer in Korean and English with what was read, why, and the next step", async () => {
     const swap = await swapTool(ctxWith(), { amountUsdc: "10" });
-    expect(swap.verdict).toEqual(swap.say.slice(0, 2));
-    expect(swap.say[2]).not.toMatch(/\d/u);
+    expect(swap.reply.what.map((w) => w.ko)).toEqual(["Base Sepolia 블록 10 기준으로 10 USDC는 풀 B에서 약 0.0032 ETH가 돼요(수수료 0.05%)."]);
+    expect(swap.reply.why[0].ko).toBe("풀 A는 경로에서 뺐어요. 수수료가 바뀌어 3초 전에 PoolGuard가 Narrowed로 표시해서 GuardedSwap이 거절해요.");
+    expect(swap.reply.why[0].en).toBe("Pool A is left out of the route: it is Narrowed, marked by PoolGuard 3 s ago after its fee changed, and GuardedSwap refuses it.");
+    expect(swap.reply.next?.ko).toContain("아래 카드에서");
     const why = await whyPoolTool(ctxWith(), { pool: "Pool A" });
-    expect(why.verdict.join(" ")).toContain("PoolGuard wrote the mark at block 10");
-    expect(why.facts?.took).toEqual({ keys: ["dur:s:2", "dur:block:2"], pool: "Pool A" });
-    for (const v of why.verdict) expect(why.say).toContain(v);
+    const whyKo = [...why.reply.what, ...why.reply.why].map((w) => w.ko).join(" ");
+    expect(whyKo).toContain("블록 8에서 수수료가 0.05%에서 10%로 바뀌었고, PoolGuard가 블록 10에 표시를 썼어요. 변화 뒤 2초 · 2블록이 걸렸어요(블록 시각이 초 단위라 1초 안쪽은 알 수 없어요).");
+    expect(whyKo).toContain("시험을 통과해야만 열려요");
+    expect(why.reply.next?.ko).toContain("다시 열 수 있어?");
+    const sim = await whyPoolTool(ctxWith({ rehearsal: "fork" }), { pool: "Pool A" });
+    expect(sim.reply.why.map((w) => w.ko).join(" ")).toContain("이건 흉내예요. 이 로컬 포크에는 Reactive 망이 없고");
+    // A failed test says why, and the card's next step says what to wait for, in both languages.
+    const mine = pool(2, { owner: OWNER, change: 3, lpFee: 500, mark: { status: 2, markedAt: T - 10, change: 3 } });
+    const quiet = { preview: { outcome: "NotStable" as const, retryAt: T + 40, lossBps: 0 }, fillsTrial: true, trialOut: 1n, block: 10n };
+    const test = await ownerTool(ctxWith({ account: OWNER, reads: fakeReads({ pools: [B, mine], ownerRead: quiet }) }), { want: "test" });
+    expect(test.reply.what.map((w) => w.ko)).toContain("지금은 시험이 통과하지 않아요. 가장 새 변화가 아직 너무 최근이에요.");
+    expect(test.reply.why.map((w) => w.ko)).toContain("조용한 시간은 40초 뒤에 끝나요.");
+    expect(test.reply.next?.ko).toBe(`카드의 다음 걸음은 「시험 다시 통과하기」예요. 조용한 시간이 지나면 같은 시험으로 다시 열려요. 아직은 기다려야 해요. 조용한 시간이 40초 남았어요.`);
+    expect(test.reply.next?.en).toContain("Not yet (quiet time: 40 s left).");
+  });
+
+  it("say a cancelled swap's outcome, why, the pool's state now and what to do", async () => {
+    const reverted = { found: true as const, from: OWNER, to: PLATFORM.guardedSwap, status: "reverted" as const, block: 11n, gasSpent: 1n, verdict: { kind: "pool-marked" as const, poolId: A.id, status: 2 } };
+    const r = await whyTxTool(ctxWith({ recentTx: SWAP_TX, reads: fakeReads({ txRead: reverted }) }), {});
+    const ko = [...r.reply.what, ...r.reply.why].map((w) => w.ko);
+    expect(ko[0]).toBe("그 스왑은 Base Sepolia 블록 11에서 취소됐어요. 바뀐 것은 없고 USDC는 지갑에 그대로 있어요. 네트워크 수수료(0.00000001 ETH 미만)만 쓰였어요.");
+    expect(ko[1]).toBe("거래가 돌 때 풀 A는 Narrowed로 표시돼 있어서 GuardedSwap이 거래 안에서 거절했어요(PoolNotOpen).");
+    expect(ko.at(-1)).toContain("풀 A는 수수료가 바뀌어 3초 전에 PoolGuard가 Narrowed로 표시해서");
+    expect(r.reply.next?.en).toBe("To swap now, say the amount: the card quotes through an open pool.");
+    const unsure = await whyTxTool(ctxWith({ reads: fakeReads({ txRead: { ...reverted, verdict: { kind: "not-confirmed", why: "the state it ran on could not be read" } } }) }), { hash: SWAP_TX });
+    expect(unsure.reply.what[0].ko).toBe("그 거래는 Base Sepolia 블록 11에서 되돌려졌지만 까닭은 확인되지 않았어요. 그 거래가 돈 상태를 읽지 못했어요.");
+    expect(JSON.stringify(unsure.reply)).not.toMatch(/Cancelled|취소/u);
   });
 });

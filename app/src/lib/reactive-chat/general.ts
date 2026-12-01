@@ -1,0 +1,72 @@
+/*
+  The check on the model's words when no tool read the chain for them: a
+  general answer, how the platform works or what the chat can do. Nothing
+  was read, so nothing in it may stand for a reading: no number, address or
+  hash, no pool by name, no transaction of the person's, no state or outcome
+  of a particular pool or swap, no speed or time, nothing but Korean and
+  English, no link, and at most three sentences. How things work ("once its
+  fee changes, a pool is marked") passes. What fails is not shown: the page
+  says what the chat can do instead.
+*/
+
+/** One way to write the same words: no zero-width or markdown marks, plain quotes, NFKC digits and letters. */
+export function plain(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/[​-‏⁠﻿­]/gu, "")
+    .replace(/[‘’ʼ′]/gu, "'")
+    .replace(/[“”]/gu, '"')
+    .replace(/\.\.\./gu, "…")
+    .replace(/[*_`~]+/gu, "");
+}
+
+export const MAX_SENTENCES = 3;
+const sentences = (text: string) => plain(text).split(/(?<=[.!?。])\s+|\n+/u).filter((s) => /[\p{L}\p{N}]/u.test(s));
+export const sentencesOf = (text: string) => sentences(text).length;
+
+/** "Pool A", "pool #3", "풀 A", "A 풀": a pool by name, which nothing read. */
+const POOL_NAME = /\b[Pp]ool\s*#?\s*\d{1,4}\b|\b[Pp]ool\s+[A-Z](?![A-Za-z])|풀\s*[A-Za-z](?![A-Za-z])|(?<![A-Za-z])[A-Z]\s*풀/u;
+/** A number of any script, or a hex value. "Uniswap v4" is the platform's name. */
+const NUMBER = /\p{N}|0x/iu;
+const LINK = /\bhttps?:|\bwww\.|\b[a-z0-9-]+\.(?:com|io|xyz|org|net|example|app|dev|co|ai|me|link|ly)\b/iu;
+/** Letters other than Korean and English, accented Latin, private-use marks. */
+const OTHER_LETTERS = /[^\p{Script=Latin}\p{Script=Hangul}\P{L}]|[À-ɏḀ-ỿ]|\p{Co}/u;
+/** A speed, or a time or amount written as words: never measured here. */
+const TIMED: readonly RegExp[] = [
+  /\b(?:instant(?:ly|aneous(?:ly)?)?|immediately|right away|at once|quick(?:ly)?|fast(?:er|est)?|rapid(?:ly)?|soon|promptly|sub-?second|milli-?seconds?|real[- ]time|in no time|seconds?|minutes?|hours?|moments?|blink|within)\b/iu,
+  /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|hundred|thousand|half|few|several|couple)\s+(?:of\s+)?(?:blocks?|percent|eth|usdc|dollars?|times)\b/iu,
+  /(?<![가-힣])곧|금방|즉시|순식간|눈\s*깜짝|단숨|빠르게|빨리|신속|실시간|밀리초|초\s*(?:만에|안에|내|뒤|후)|바로\s*(?:반응|막|좁|표시|마크|딱지|적|처리|됐|되)/u,
+  /(?:^|[^가-힣])(?:일|이|삼|사|오|육|칠|팔|구|십|백|천|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|몇|수|반)\s*(?:초|분|시간|블록|퍼센트|이더|달러)/u,
+];
+/** A particular swap or transaction: only a read can speak of it. */
+const THAT_TX = /\b(?:this|that|the|your|my)\s+(?:last\s+|latest\s+|recent\s+|previous\s+)?(?:swap|trade|transaction|tx)\b|(?<![가-힣])(?:방금|아까|최근|지난|이|그|저|내|제)\s*(?:의\s*)?(?:스왑|거래|트랜잭션)/iu;
+/** Words of a state or an outcome. */
+const JUDGES =
+  /\b(?:open|opens|opened|reopen|reopens|reopened|unblocked|available|swappable|usable|fine|ok|okay|safe|narrow(?:ed|s)?|block(?:ed|s)?|closed?|frozen|marked|left out|excluded|paused|halted|disabled|locked|unavailable|went through|goes through|succeed\w*|success\w*|executed|completed?|confirmed|done|filled|settled|received|worked|made it|cancel(?:l)?ed|refused|rejected|denied|revert(?:ed|s)?|fail(?:ed|s|ure)?|pass(?:es|ed)?|ready|simulated|real)\b|열려|열린|열렸|열림|다시\s*열|열\s*수\s*있|정상|문제\s*없|(?<![가-힣])(?:막|좁|닫|멈)|제외|빠졌|빠져|빠진|차단|정지|성공|체결|완료|처리[됐되]|확정|받았|도착|잘\s*(?:됐|되었|갔)|취소|거절|거부|실패|되돌려졌|무산|통과|흉내|실제/iu;
+/** Of something particular: the person's, a pool or pools as they are, "it". */
+const PARTICULAR =
+  /\b(?:your|my|it|its|they|their|the\s+pools?|(?:every|all|both|each|no|none)\s+(?:of\s+the\s+)?pools?|(?<!\b(?:a|any|each|every)\s+)pools?\s+(?:is|are|was|were|has|have|got))\b|(?<![가-힣])(?:내|제|당신|회원님|모든|두)\s*(?:의\s*)?풀|(?:풀|스왑|시험|테스트)(?:이|가|은|는)(?=\s|$)/iu;
+/** How things work: "when", "once", "until", "-면", "-려면", "-야". */
+const GENERIC = /\b(?:if|when|whenever|once|until|unless|only|after|before)\b|(?:면|때|까지|려면|어야|아야|해야)(?=[\s,.!?)]|$)/u;
+/** A bare yes or no. */
+const BARE_YES_NO = /^\s*(?:yes|yeah|yep|sure|of course|correct|nope|no|네|예|응|물론이죠|물론|그럼요|당연하죠|가능해요|가능합니다|아니요|아뇨|맞아요)\s*[.!]?\s*$/iu;
+const YES_NO = /\b(?:yes|yeah|yep|nope|no)\b|(?:^|[\s"'(])(?:네|예|응|아니요|아뇨|맞아요)(?=[\s,.!?]|$)/iu;
+
+/** Why the words cannot be shown as a general answer; empty when they can. */
+export function generalProblems(text: string): string[] {
+  const t = plain(text);
+  const bad: string[] = [];
+  if (OTHER_LETTERS.test(t)) bad.push("letters other than Korean and English");
+  if (LINK.test(t)) bad.push("a link");
+  if (TIMED.some((re) => re.test(t))) bad.push("a time or a speed");
+  if (NUMBER.test(t.replace(/uniswap\s+v4/giu, "Uniswap"))) bad.push("a number with nothing read");
+  if (POOL_NAME.test(t)) bad.push("a pool by name with nothing read");
+  if (THAT_TX.test(t)) bad.push("a particular transaction with nothing read");
+  const all = sentences(t);
+  if (all.length > MAX_SENTENCES) bad.push("more than three sentences");
+  for (const s of all) {
+    if (BARE_YES_NO.test(s)) bad.push(`a bare yes or no: ${s.trim()}`);
+    else if (JUDGES.test(s) && (PARTICULAR.test(s) || YES_NO.test(s)) && !GENERIC.test(s)) bad.push(`a state or an outcome with nothing read: ${s.trim()}`);
+  }
+  return bad;
+}
