@@ -53,3 +53,6 @@ body:has(.hsk-chat) .lab-header { background: var(--ds-bg); }
 /* A confirmed swap or record: a line the page adds to the log (no model call). */
 .hsk-confirmed { color: var(--ds-accent-ink); font-weight: 600; }
 .hsk-confirmed a { color: inherit; font-weight: 400; }
+
+/* A card's one button can carry a sentence while it waits: it wraps inside the card, never wider than it. */
+.hsk-card .ds-actions .ds-btn { min-width: 0; padding-block: 8px; white-space: normal; line-height: 1.3; }

@@ -12,11 +12,14 @@ import type { Hex, PaymentCard, SettleCard, TxRequest, VerdictCard } from "./typ
   call never happened.
 */
 
+/** Who sent it with which nonce, and the block it was sent after: what finds the transaction mined in its place. */
+export type Slot = { from: Hex; nonce: number; since: bigint };
+
 export type TxSend =
   | { kind: "idle" }
-  | { kind: "sending"; hash?: Hex }
+  | { kind: "sending"; hash?: Hex; slot?: Slot | null }
   /** Sent, its receipt not read in time: only its receipt is read again. */
-  | { kind: "unconfirmed"; hash: Hex; message: string }
+  | { kind: "unconfirmed"; hash: Hex; slot: Slot | null; message: string }
   | { kind: "done"; hash: Hex }
   /** Nothing of it counts: it can be sent again, after another simulation. */
   | { kind: "error"; hash?: Hex; message: string };
@@ -28,10 +31,15 @@ export type SendIo = {
   set: (s: TxSend) => void;
   /** eth_call of exactly this call from the person's wallet; false when it fails (the card shows why). */
   simulate: () => Promise<boolean>;
+  /** The block now. Throws when it cannot be read. */
+  block: () => Promise<bigint>;
+  /** The slot of a transaction just sent. Throws while the node does not know it. */
+  slot: (hash: Hex, since: bigint) => Promise<Slot>;
+  sleep: (ms: number) => Promise<void>;
   /** The wallet, handed exactly this: the card adds and changes nothing. */
   send: (tx: WalletTx) => Promise<Hex>;
   /** The receipt of `hash`, or of the transaction mined in its place. Throws when none came in time. */
-  wait: (hash: Hex, ms: number) => Promise<Mined>;
+  wait: (hash: Hex, ms: number, slot: Slot | null) => Promise<Mined>;
   /** A mined transaction's own call. */
   transaction: (hash: Hex) => Promise<{ to: Hex | null; data: Hex; value: bigint }>;
   /** It is mined and succeeded, under this hash. */
@@ -49,6 +57,14 @@ export type SendTarget = {
 
 export const WAIT_MS = 120_000;
 export const RECHECK_MS = 20_000;
+/** A node may know a transaction only a little after the wallet sent it. */
+export const SLOT_TRIES = 5;
+export const SLOT_MS = 1_000;
+
+/** The target of a send: only a network this page has (`known`). */
+export function sendTarget(tx: TxRequest, chainId: number, known: readonly number[], account: Hex | undefined, noun: string, checkOk: boolean): SendTarget {
+  return { tx, chainId: known.includes(chainId) ? chainId : null, account, noun, checkOk };
+}
 
 const lower = (v: unknown) => String(v ?? "").toLowerCase();
 const declined = (e: unknown) => e instanceof Error && /reject|denied|cancel/i.test(e.message);
@@ -59,17 +75,21 @@ export async function sendTx(io: SendIo, t: SendTarget): Promise<void> {
   if (!t.checkOk || !t.account || t.chainId === null || (now !== "idle" && now !== "error")) return;
   io.set({ kind: "sending" });
   let hash: Hex;
+  let since: bigint | null = null;
   try {
     if (!(await io.simulate())) return io.set({ kind: "error", message: `The ${t.noun} no longer passes its simulation. Nothing was sent.` });
+    since = await io.block().catch(() => null);
     hash = await io.send({ account: t.account, chainId: t.chainId, to: t.tx.to, data: t.tx.data, value: 0n });
   } catch (e) {
     return io.set({ kind: "error", message: declined(e) ? "Declined in your wallet. Nothing was sent." : e instanceof Error ? e.message.split("\n")[0]! : "The wallet did not send it." });
   }
   io.set({ kind: "sending", hash });
+  const slot = await slotOf(io, hash, since);
   return readMined(
     io,
     t,
     hash,
+    slot,
     WAIT_MS,
     "Sent, not confirmed yet. Check its receipt again; do not send it twice. If you sped up or cancelled it in your wallet, look there too.",
   );
@@ -79,14 +99,24 @@ export async function sendTx(io: SendIo, t: SendTarget): Promise<void> {
 export async function readReceiptAgain(io: SendIo, t: SendTarget): Promise<void> {
   const s = io.get();
   if (s.kind !== "unconfirmed") return;
-  io.set({ kind: "sending", hash: s.hash });
-  return readMined(io, t, s.hash, RECHECK_MS, "Still not confirmed. Check again in a moment.");
+  io.set({ kind: "sending", hash: s.hash, slot: s.slot });
+  return readMined(io, t, s.hash, s.slot, RECHECK_MS, "Still not confirmed. Check again in a moment. If you sped up or cancelled it in your wallet, look there too.");
 }
 
-async function readMined(io: SendIo, t: SendTarget, hash: Hex, ms: number, late: string): Promise<void> {
+async function slotOf(io: SendIo, hash: Hex, since: bigint | null): Promise<Slot | null> {
+  if (since === null) return null;
+  for (let i = 0; i < SLOT_TRIES; i++) {
+    if (i > 0) await io.sleep(SLOT_MS);
+    const slot = await io.slot(hash, since).catch(() => null);
+    if (slot) return slot;
+  }
+  return null;
+}
+
+async function readMined(io: SendIo, t: SendTarget, hash: Hex, slot: Slot | null, ms: number, late: string): Promise<void> {
   let mined: Mined;
   try {
-    mined = await io.wait(hash, ms);
+    mined = await io.wait(hash, ms, slot);
     if (lower(mined.hash) !== lower(hash)) {
       const other = await io.transaction(mined.hash);
       const same = lower(other.to) === lower(t.tx.to) && lower(other.data) === lower(t.tx.data) && other.value === 0n;
@@ -94,7 +124,7 @@ async function readMined(io: SendIo, t: SendTarget, hash: Hex, ms: number, late:
     }
   } catch {
     // Not seen in time, or what took its place could not be read: nothing is said of it, and nothing is sent.
-    return io.set({ kind: "unconfirmed", hash, message: late });
+    return io.set({ kind: "unconfirmed", hash, slot, message: late });
   }
   if (mined.status !== "success") return io.set({ kind: "error", hash: mined.hash, message: `The ${t.noun} transaction reverted.` });
   io.set({ kind: "done", hash: mined.hash });
