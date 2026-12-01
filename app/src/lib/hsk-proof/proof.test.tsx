@@ -51,7 +51,7 @@ describe("the listed transactions", () => {
     expect(liveRows.every((r) => ORDERS.includes(r.run as (typeof ORDERS)[number]))).toBe(true);
     expect(orderRows("Live order 1").map((r) => [r.kind, r.chainId])).toEqual([["hsp_payment", 11155111], ["register", 11155111], ["settle", 11155111]]);
     expect(orderRows("Live order 2").map((r) => [r.kind, r.chainId])).toEqual([["hsp_payment", 11155111], ["register", 11155111], ["settle", 11155111], ["approve", 8453], ["swap", 8453]]);
-    expect(orderRows("Live order 3").map((r) => [r.kind, r.chainId])).toEqual([["hsp_payment", 11155111], ["register", 11155111], ["settle", 11155111], ["approve", 8453], ["swap", 8453]]);
+    expect(orderRows("Live order 3").map((r) => [r.kind, r.chainId])).toEqual([["hsp_payment", 11155111], ["register", 11155111], ["settle", 11155111], ["approve", 8453], ["swap", 8453], ["record", 177]]);
     const what = (row: ProofRow) => judge(proof, row, real[row.tx]);
     expect(orderRows("Live order 1").map(what)).toEqual([
       { state: "success", what: "0.100021 USDC into the escrow" },
@@ -71,6 +71,7 @@ describe("the listed transactions", () => {
       { state: "success", what: "Seller 0, buyer 0.100021 USDC · order 0x0842de95…6f7b" },
       { state: "success", what: "2 USDC for KyberSwap" },
       { state: "success", what: "2 USDC → 0.001173939 WETH on KyberSwap" },
+      { state: "success", what: "Refund · seller keeps 0% · -30 bps against the best route at Base block 64650804, as recorded by the buyer · names settlement 0xb98ff311…7a7e, network “HSP QA Ethereum Sepolia”" },
     ]);
     // Each settlement only as the verdict its event shows, and the three orders show one of each.
     const settles = ORDERS.map((run) => orderRows(run).find((r) => r.kind === "settle")!);
@@ -160,8 +161,9 @@ describe("lines that come later", () => {
 
   it("a none-yet line gives way to a listed row, and only to one of its kind", () => {
     const none = (file: ProofFile) => sections(file, false).flatMap((s) => s.slots.filter((x) => !x.row).map((x) => x.label));
-    expect(none(proof)).toEqual(["Verdict and TCA recorded"]);
-    expect(none({ ...proof, rows: proof.rows.filter((r) => r.verdict !== "refund") })).toEqual(["Verdict and TCA recorded", "Settled: refund (the buyer is paid back)"]);
+    expect(none(proof)).toEqual([]);
+    expect(none({ ...proof, rows: proof.rows.filter((r) => r.kind !== "record") })).toEqual(["Verdict and TCA recorded"]);
+    expect(none({ ...proof, rows: proof.rows.filter((r) => r.verdict !== "refund") })).toEqual(["Settled: refund (the buyer is paid back)"]);
     expect(none({ ...proof, rows: [deploy, approve1, swap1] })).toEqual([
       "Verdict and TCA recorded",
       "HSP payment",
@@ -333,7 +335,7 @@ describe("the page", () => {
     for (const row of proof.rows) expect(html).toContain(`href="${explorerUrl(row.chainId, "tx", row.tx)}"`);
     expect(html).toContain("verified as BestExecutionEscrow");
     expect(html.match(/>Success</gu)).toHaveLength(proof.rows.length);
-    expect(html.match(/data-state="none"/gu)).toHaveLength(1);
+    expect(html).not.toMatch(/data-state="none"/u);
     expect(html).toContain("4 USDC → 0.002420037 WETH on Uniswap v3");
     expect(html).not.toMatch(/href="\/(reactive|xlayer|cmc|ethglobal|swap|card)?"/u);
   });
@@ -375,7 +377,7 @@ describe("the page", () => {
     expect(orders[0]).not.toMatch(/Run [12]/u);
     // Nothing is said to be on a mainnet, recorded, or always so.
     expect(html).not.toMatch(/mainnet/iu);
-    expect(orders[0]).toMatch(/no record on HashKey Chain is listed/iu);
+    expect(orders[0]).not.toMatch(/no record on HashKey Chain is listed/iu);
     expect(html).not.toMatch(/HSP is simulated in this deployment/u);
   });
 

@@ -132,6 +132,12 @@
       "chainId": 8453,
       "run": "Live order 3",
       "tx": "0xa55b59e0582152bb48454cbd274ce9849ebace3cdcec3ad1d0091eb0e6befafc"
+    },
+    {
+      "kind": "record",
+      "chainId": 177,
+      "run": "Live order 3",
+      "tx": "0x0c3813f03d84bab5fa4a206263a3ff6990dc0823eda8549e0fc870c790c8e239"
     }
   ]
 }
