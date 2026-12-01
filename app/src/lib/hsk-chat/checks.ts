@@ -118,16 +118,16 @@ export function checkPayment(card: PaymentCard, commitment: OffersCard | undefin
 
 /** What the payer is asked to sign, checked before the wallet sees it. */
 export function checkPaymentToSign(
-  prep: { payTo: string; payer: string; amount: { raw: string }; typedData: TypedData; balanceSufficient: boolean },
+  prep: { payTo: string; payer: string; amount: { raw: string }; typedData: TypedData; balanceSufficient: boolean | null },
   card: PaymentCard,
   commitment: OffersCard,
   account: string | undefined,
 ): Check {
   const p: string[] = [];
-  if (!account || !sameAddress(prep.payer, account)) p.push("The payment is not for the connected wallet.");
+  if (!account || !sameAddress(prep.payer, account)) p.push(`This payment is for the wallet ${String(prep.payer).slice(0, 6)}…${String(prep.payer).slice(-4)}: switch to it.`);
   if (!sameAddress(prep.payTo, card.payTo)) p.push("The payment goes to another recipient.");
   if (prep.amount.raw !== commitment.fee.raw) p.push("The amount is not the route fee.");
-  if (!prep.balanceSufficient) p.push("Not enough balance for the route fee.");
+  if (!prep.balanceSufficient) p.push("The wallet holds less than the route fee there, or its balance could not be read.");
   const d = prep.typedData.domain;
   if (card.mode.hsp === "simulated") {
     // A simulated payment must not be signable as anything real: no chain, no contract.
@@ -356,6 +356,55 @@ export function checkVerdict(card: VerdictCard, commitment: OffersCard | undefin
   return done(p);
 }
 
+/**
+ * The settlement transaction the settlement card offers to send: the escrow this order was paid into, on the network
+ * the payment and the signed verdict name, no value, from the verdict's buyer, and carrying exactly that verdict.
+ * `signature`: the buyer's, read from the call itself.
+ */
+export function checkSettleTx(card: SettleCard, verdict: VerdictCard | undefined, payment: PaymentCard | undefined, account: string | undefined): { check: Check; signature: Hex | null } {
+  const p: string[] = [];
+  const s = card.settle;
+  let signature: Hex | null = null;
+  if (!verdict || !payment) return { check: done(["No verdict and payment for this settlement."]), signature };
+  if (s.status !== "ready" || !s.tx) return { check: done(["The settlement is not ready to send."]), signature };
+  const m = verdict.typedData.message;
+  if (String(s.chain.id) !== String(m.settlementChainId) || s.chain.id !== payment.settlement.chainId) p.push("The settlement is on another network than the payment.");
+  if (!sameAddress(s.tx.to, m.escrow) || !sameAddress(s.tx.to, payment.payTo) || !sameAddress(s.escrow, s.tx.to)) p.push("The settlement does not go to the escrow that was paid.");
+  if (s.tx.value !== "0") p.push("The settlement sends value.");
+  if (!account || !sameAddress(account, verdict.signer)) p.push("The settlement must be sent from the wallet that signed the verdict.");
+  try {
+    const [v, sig] = decodeFunctionData({ abi: SETTLE_ABI, data: s.tx.data }).args;
+    if (!sameVerdict(v, m)) p.push("The settlement carries another verdict than the one you signed.");
+    signature = sig;
+  } catch {
+    p.push("The settlement transaction cannot be read.");
+  }
+  return { check: done(p), signature };
+}
+
+/** The tools' second answer, given the settlement's transaction: the same sale, and a record of that transaction only. */
+export function checkSettled(first: SettleCard, next: SettleCard | undefined, settlementTx: Hex): Check {
+  const p: string[] = [];
+  if (next?.kind !== "settle_and_record" || next.commitmentId !== first.commitmentId || !sameAddress(next.signer?.address, first.signer.address)) return done(["The answer is for another sale."]);
+  const same = (a: unknown, b: unknown) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
+  // An answer made while the network could not be read brings no call: it names no other one.
+  const named = Boolean(next.settle?.tx) || next.record?.status === "ready";
+  if (named && (!same(next.settle?.tx?.to, first.settle.tx?.to) || !same(next.settle?.tx?.data, first.settle.tx?.data))) p.push("The answer names another settlement than the one sent.");
+  if (next.record?.status === "ready" && !same(next.record.settlementTx, settlementTx)) p.push("The record names another settlement than the one sent.");
+  return done(p);
+}
+
+/** The tools' answer when asked again for a settlement that could not be read: the same sale, verdict, escrow and order. */
+export function checkReasked(first: SettleCard, next: SettleCard | undefined, verdict: VerdictCard | undefined, payment: PaymentCard | undefined, account: string | undefined): Check {
+  if (next?.kind !== "settle_and_record" || next.commitmentId !== first.commitmentId || !sameAddress(next.signer?.address, first.signer.address)) return done(["The answer is for another sale."]);
+  const p = [...checkSettle(next, verdict).problems];
+  if (next.verdict !== first.verdict || next.verdict !== verdict?.verdict) p.push("The answer names another verdict.");
+  if (next.settle?.chain?.id !== first.settle.chain.id || !sameAddress(next.settle?.escrow, first.settle.escrow) || !sameAddress(next.settle?.escrow, payment?.payTo)) p.push("The answer names another escrow or network.");
+  // A call that came with it carries the signed verdict, its order included, field by field.
+  if (next.settle?.tx) p.push(...checkSettleTx(next, verdict, payment, account).check.problems);
+  return done(p);
+}
+
 export function checkSettle(card: SettleCard, verdict: VerdictCard | undefined): Check {
   const p: string[] = [];
   if (!verdict) return done(["No verdict for this settlement."]);
@@ -406,6 +455,24 @@ const TCA_COMPONENTS = [
   { name: "diffBps", type: "int32" },
 ] as const;
 
+const VERDICT_INPUT = {
+  name: "verdict",
+  type: "tuple",
+  components: [
+    { name: "orderId", type: "bytes32" },
+    { name: "buyer", type: "address" },
+    { name: "promiseHash", type: "bytes32" },
+    { name: "settlementChainId", type: "uint256" },
+    { name: "escrow", type: "address" },
+    { name: "kind", type: "uint8" },
+    { name: "sellerShareBps", type: "uint16" },
+    { name: "tca", type: "tuple", components: TCA_COMPONENTS },
+  ],
+} as const;
+
+/** BestExecutionEscrow.settle (hsk/src/escrow.ts): splits the fee as the signed verdict says. */
+export const SETTLE_ABI = [{ type: "function", name: "settle", stateMutability: "nonpayable", inputs: [VERDICT_INPUT, { name: "buyerSignature", type: "bytes" }], outputs: [] }] as const;
+
 /** BestExecutionEscrow.record (hsk/src/escrow.ts): writes the verdict and its TCA record on HashKey Chain, moves nothing. */
 export const RECORD_ABI = [
   {
@@ -413,20 +480,7 @@ export const RECORD_ABI = [
     name: "record",
     stateMutability: "nonpayable",
     inputs: [
-      {
-        name: "verdict",
-        type: "tuple",
-        components: [
-          { name: "orderId", type: "bytes32" },
-          { name: "buyer", type: "address" },
-          { name: "promiseHash", type: "bytes32" },
-          { name: "settlementChainId", type: "uint256" },
-          { name: "escrow", type: "address" },
-          { name: "kind", type: "uint8" },
-          { name: "sellerShareBps", type: "uint16" },
-          { name: "tca", type: "tuple", components: TCA_COMPONENTS },
-        ],
-      },
+      VERDICT_INPUT,
       { name: "buyerSignature", type: "bytes" },
       { name: "settlementNetwork", type: "string" },
       { name: "settlementTx", type: "bytes32" },
@@ -434,6 +488,23 @@ export const RECORD_ABI = [
     outputs: [],
   },
 ] as const;
+
+type CalledVerdict = { orderId: Hex; buyer: Hex; promiseHash: Hex; settlementChainId: bigint; escrow: Hex; kind: number; sellerShareBps: number; tca: Record<(typeof TCA_FIELDS)[number], unknown> };
+
+/** The verdict in a call is the signed one, field by field. */
+function sameVerdict(v: CalledVerdict, m: Record<string, unknown>): boolean {
+  const t = m.tca as Record<string, unknown>;
+  return (
+    String(v.orderId).toLowerCase() === String(m.orderId).toLowerCase() &&
+    sameAddress(v.buyer, m.buyer) &&
+    String(v.promiseHash).toLowerCase() === String(m.promiseHash).toLowerCase() &&
+    String(v.settlementChainId) === String(m.settlementChainId) &&
+    sameAddress(v.escrow, m.escrow) &&
+    Number(v.kind) === Number(m.kind) &&
+    Number(v.sellerShareBps) === Number(m.sellerShareBps) &&
+    TCA_FIELDS.every((f) => String(v.tca[f]).toLowerCase() === String(t[f]).toLowerCase())
+  );
+}
 
 export const HASHKEY_CHAIN_ID = 177;
 
@@ -464,17 +535,7 @@ export function checkRecord(card: SettleCard, verdict: VerdictCard | undefined, 
     const d = decodeFunctionData({ abi: RECORD_ABI, data: r.tx.data });
     const [v, , network, settlementTx] = d.args;
     const m = verdict.typedData.message;
-    const t = m.tca as Record<string, unknown>;
-    const same =
-      String(v.orderId).toLowerCase() === String(m.orderId).toLowerCase() &&
-      sameAddress(v.buyer, m.buyer) &&
-      String(v.promiseHash).toLowerCase() === String(m.promiseHash).toLowerCase() &&
-      String(v.settlementChainId) === String(m.settlementChainId) &&
-      sameAddress(v.escrow, m.escrow) &&
-      Number(v.kind) === Number(m.kind) &&
-      Number(v.sellerShareBps) === Number(m.sellerShareBps) &&
-      TCA_FIELDS.every((f) => String(v.tca[f]).toLowerCase() === String(t[f]).toLowerCase());
-    if (!same) p.push("The record carries another verdict than the one you signed.");
+    if (!sameVerdict(v, m)) p.push("The record carries another verdict than the one you signed.");
     if (network !== r.settlementNetwork || String(settlementTx).toLowerCase() !== String(r.settlementTx).toLowerCase()) p.push("The record names another settlement.");
   } catch {
     p.push("The record transaction cannot be read.");

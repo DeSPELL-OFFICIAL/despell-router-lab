@@ -120,10 +120,10 @@ export function rowLabel(row: ProofRow): string {
   return row.kind === "settle" && row.verdict ? SETTLE_LABEL[row.verdict] : LABEL[row.kind];
 }
 
-const HSP_WAIT = "HSP's QA environment has not allowed our server yet. Until it does, the demo simulates the payment and every card says so.";
-const ESCROW_WAIT = "The escrow goes on the network HSP's QA environment settles on, so it waits for that access.";
+const HSP_SIMULATED = "HSP is simulated in this deployment, and every card says so.";
 
-export function sections(file: ProofFile): Section[] {
+/** `hspLive`: this deployment pays through HSP's QA environment; otherwise its payments are simulated. */
+export function sections(file: ProofFile, hspLive: boolean): Section[] {
   const of = (kind: RowKind, verdict?: VerdictName): Slot[] =>
     file.rows.filter((r) => r.kind === kind && (!verdict || r.verdict === verdict)).map((row) => ({ label: rowLabel(row), row }));
   const or = (slots: Slot[], label: string, reason: string): Slot[] => (slots.length ? slots : [{ label, row: null, reason }]);
@@ -141,8 +141,8 @@ export function sections(file: ProofFile): Section[] {
       id: "hsp",
       title: "HSP payment and settlement",
       slots: [
-        ...or(of("hsp_payment"), LABEL.hsp_payment, file.settlement ? "No HSP payment is listed yet." : HSP_WAIT),
-        ...or(of("escrow"), LABEL.escrow, file.settlement ? "Its deployment is not listed yet." : ESCROW_WAIT),
+        ...or(of("hsp_payment"), LABEL.hsp_payment, hspLive ? "No HSP payment is listed yet." : HSP_SIMULATED),
+        ...or(of("escrow"), LABEL.escrow, "Its deployment is not listed yet."),
         ...or(of("register"), LABEL.register, file.settlement ? "No registration is listed yet." : "Needs an HSP payment and the settlement escrow first."),
         ...VERDICTS.flatMap(settled),
       ],

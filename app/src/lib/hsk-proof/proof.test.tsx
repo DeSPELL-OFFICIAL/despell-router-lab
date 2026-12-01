@@ -107,8 +107,16 @@ describe("lines that come later", () => {
     expect(judge(withSettlement, reg, registered).state).toBe("success");
   });
 
+  it("says HSP is simulated only where it is, and never that it waits for HSP's permission", () => {
+    const reasons = (live: boolean) => sections(proof, live).flatMap((s) => s.slots.flatMap((x) => (x.row ? [] : [`${x.label}: ${x.reason}`]))).join("\n");
+    expect(reasons(false)).toContain("HSP payment: HSP is simulated in this deployment, and every card says so.");
+    expect(reasons(true)).toContain("HSP payment: No HSP payment is listed yet.");
+    expect(reasons(true)).not.toMatch(/simulated/i);
+    for (const live of [false, true]) expect(reasons(live)).not.toMatch(/allowed|access/i);
+  });
+
   it("a none-yet line gives way to a listed row, and only to one of its kind", () => {
-    const none = (file: ProofFile) => sections(file).flatMap((s) => s.slots.filter((x) => !x.row).map((x) => x.label));
+    const none = (file: ProofFile) => sections(file, false).flatMap((s) => s.slots.filter((x) => !x.row).map((x) => x.label));
     expect(none(proof)).toEqual([
       "Verdict and TCA recorded",
       "HSP payment",
@@ -242,7 +250,7 @@ describe("reading the chains", () => {
     // A name is taken only from a verified answer.
     const unverified = await read(fakeFetch({ verified: { hash: proof.record.address, is_verified: false, name: "BestExecutionEscrow" } }));
     expect(unverified.contract.source).toEqual({ verified: false, name: null });
-    expect(renderToStaticMarkup(<ProofView file={proof} report={unverified} />)).not.toContain("BestExecutionEscrow");
+    expect(renderToStaticMarkup(<ProofView hspLive={false} file={proof} report={unverified} />)).not.toContain("BestExecutionEscrow");
   });
 
   it("shares one report for a minute, and only ten seconds when a read failed", async () => {
@@ -265,7 +273,7 @@ describe("reading the chains", () => {
 
 describe("the page", () => {
   it("links every line, and marks what does not exist as none yet", async () => {
-    const html = renderToStaticMarkup(<ProofView file={proof} report={await read(fakeFetch())} />);
+    const html = renderToStaticMarkup(<ProofView hspLive={false} file={proof} report={await read(fakeFetch())} />);
     for (const row of proof.rows) expect(html).toContain(`href="${explorerUrl(row.chainId, "tx", row.tx)}"`);
     expect(html).toContain("verified as BestExecutionEscrow");
     expect(html.match(/>Success</gu)).toHaveLength(5);
@@ -275,7 +283,7 @@ describe("the page", () => {
   });
 
   it("shows no success when nothing could be read", async () => {
-    const html = renderToStaticMarkup(<ProofView file={proof} report={await read(vi.fn(async () => new Response("no", { status: 503 })) as never)} />);
+    const html = renderToStaticMarkup(<ProofView hspLive={false} file={proof} report={await read(vi.fn(async () => new Response("no", { status: 503 })) as never)} />);
     expect(html).not.toContain(">Success<");
     expect(html.match(/>Not read</gu)).toHaveLength(5);
   });

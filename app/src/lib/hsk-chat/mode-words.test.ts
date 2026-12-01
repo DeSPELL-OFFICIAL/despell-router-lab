@@ -11,7 +11,7 @@ import type { CardMode, ToolAnswer } from "./types";
 */
 
 const mode = (hsp: string, settlement: string, record177: string) => ({ hsp, contracts: { settlement, record177 } }) as unknown as CardMode;
-const BADGES = ["Demo sellers run by DeSpell", "HSP QA not allowed yet · simulated", "Settlement escrow not deployed"];
+const BADGES = ["Demo sellers run by DeSpell", "HSP simulated", "Settlement escrow not deployed"];
 const view = (m: unknown, kind = "seller_offers", more: Record<string, unknown> = {}) => modelView({ ok: true, card: { kind, badges: BADGES, mode: m, ...more } } as unknown as ToolAnswer, kind);
 const KINDS = ["seller_offers", "hsp_payment", "same_block_comparison", "verdict", "settle_and_record", "swap_card"];
 
@@ -30,6 +30,18 @@ describe("what the model is told about simulated and not deployed", () => {
     expect(view(mode("live", "deployed", "deployed")).modeWords).not.toMatch(/simulated|not deployed/);
   });
 
+  it("says a contract could not be read, never that it is missing", () => {
+    expect(view(mode("live", "unknown", "deployed")).modeWords).toBe("The settlement escrow could not be read just now; the record contract on HashKey Chain is deployed. The comparison uses real market quotes.");
+    expect(view(mode("live", "unknown", "unknown")).modeWords).not.toMatch(/not deployed/);
+  });
+
+  it("never says a live fee did not move", () => {
+    const note = (status: string) => view(mode("live", "deployed", "deployed"), "settle_and_record", { settle: { status }, record: { status: "waiting_settlement" } }).note;
+    for (const status of ["unknown", "not_deployed", "ready"]) expect(note(status)).not.toMatch(/move/);
+    expect(note("simulated")).toContain("no fee moved");
+    expect(note("ready")).toContain("not known here");
+  });
+
   it("never calls the numbers of a stand-in card real", () => {
     const words = view(mode("simulated", "not_deployed", "not_deployed"), "seller_offers", { stub: true }).modeWords as string;
     expect(words).toContain("made up");
@@ -43,7 +55,7 @@ describe("what the model is told about simulated and not deployed", () => {
   });
 
   it("leaves the badges to the cards", () => {
-    for (const kind of KINDS) expect(JSON.stringify(view(mode("simulated", "not_deployed", "deployed"), kind))).not.toContain("not allowed yet");
+    for (const kind of KINDS) expect(JSON.stringify(view(mode("simulated", "not_deployed", "deployed"), kind))).not.toContain("Settlement escrow not deployed");
     expect(SYSTEM).not.toMatch(/mention them at most once|such as stub or simulated/);
     expect(SYSTEM).toMatch(/badges.*(need not|leave)/);
     expect(SYSTEM).toMatch(/modeWords.*word for word/);

@@ -42,7 +42,7 @@ const TTL_SECONDS = 1200;
 const TOLERANCE_BPS = 10;
 
 export const STUB_BADGE = "Stub tool · made-up numbers";
-const HSP_BADGE = "HSP QA not allowed yet · simulated";
+const HSP_BADGE = "HSP simulated";
 
 const MODE: CardMode = { hsp: "simulated", contracts: { settlement: "not_deployed", record177: "not_deployed" } };
 const badges = (...more: string[]) => [STUB_BADGE, HSP_BADGE, ...more];
@@ -361,7 +361,7 @@ async function cardAction(name: string, args: Record<string, unknown>, now: numb
     return { ok: true, stage: "submitted", payment: { status: "payment-pending", attributionVerified: false, txHash: null }, registered: false, ready: false, state: pNext() } as unknown as ToolAnswer;
   }
   if (name === "hsp_status") {
-    if (!p.submitted) return err("wrong_stage", "The payment was not submitted.");
+    if (!p.submitted) return { ok: true, stage: p.signature ? "finalized" : p.payer ? "prepared" : "created", payment: null, registered: false, ready: false, pendingLabel: null, state: pNext() } as unknown as ToolAnswer;
     p.confirmed = true;
     return {
       ok: true,

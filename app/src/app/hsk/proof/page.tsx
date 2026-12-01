@@ -12,5 +12,5 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function HskProofPage() {
-  return <ProofView file={proof} report={await proofReport()} />;
+  return <ProofView file={proof} report={await proofReport()} hspLive={process.env.HSK_HSP_MODE?.trim() === "relay"} />;
 }

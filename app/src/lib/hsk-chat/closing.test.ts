@@ -48,6 +48,7 @@ describe("how an answer after the signature ends", () => {
   it("says ready is not done, for each state a settlement and a record can be in", () => {
     const say = (s: string, r: string) => closingText([settle(s, r)], verdict(), OPEN)!;
     expect(say("ready", "waiting_settlement")).toContain("Nothing is settled yet: the settlement is ready for you to send. Nothing is recorded on HashKey Chain yet: the record waits for the settlement.");
+    expect(say("unknown", "unknown")).toContain("Nothing is settled yet: the settlement contract could not be read just now. Nothing is recorded on HashKey Chain yet: the record contract could not be read just now.");
     expect(say("not_deployed", "not_deployed")).toContain("Nothing was settled: the settlement contract is not deployed.");
     // A state it does not know is not called done or ready.
     expect(say("odd", "odd")).toContain("Nothing is settled or recorded by this card alone.");
