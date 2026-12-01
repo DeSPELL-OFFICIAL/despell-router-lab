@@ -10,16 +10,18 @@ HashKey Chain (177).
 **Today** (2026-12-01): the quotes, the simulation at block N and the buyer's signature over the verdict are real. The
 sellers are three demo sellers run by DeSpell. Each is bound by the hash of its promise, shown before paying; the router
 signs the promise when its fee is ordered. The deployed app uses the relay and HSP QA on Ethereum Sepolia with Circle's
-test USDC (a test network: no real money), where the settlement escrow is deployed. Two orders have gone all the way there,
+test USDC (a test network: no real money), where the settlement escrow is deployed. Three orders have gone all the way there,
 on 2026-12-01, paid from a test wallet of ours and not by a user, each for a price of 0.10 USD:
 
 | Order | HSP asked for | Payment, register, settle | Verdict |
 | --- | --- | --- | --- |
 | 1 | 100021 units | [payment](https://sepolia.etherscan.io/tx/0xb3d6725c41dfe90f76fb91686ea50e44d3a864da0f1a43ce2f85cdf834e33214), [register](https://sepolia.etherscan.io/tx/0x5a7c6bd92949337870d6eccfafaa803c4a7ad90478c9804c84a5e8e7b999f09f), [settle](https://sepolia.etherscan.io/tx/0x36f2bfdef9e5af916c2e8a5561186b1e7842a8afea2f76d6ef43bd938c7accca) | partial: 92019 to the router, 8002 back |
 | 2 | 100031 units | [payment](https://sepolia.etherscan.io/tx/0x3d59700e4bc77dc47067e20e1becfae0564045bf7e2f19e8aa70e46347bade26), [register](https://sepolia.etherscan.io/tx/0x4bc534cd3cd0faa1586b20bf36f8de178144ba9fc0c1a2da4eb79b8e63675bda), [settle](https://sepolia.etherscan.io/tx/0x9385380eb7306ab1585a12612b52349e477905f29658b4fef2570f00c39ff26c) | buy: all to the router |
+| 3 | 100021 units | [payment](https://sepolia.etherscan.io/tx/0x9b29a049fd7e51dc82e4eb5490a25e73e2e4ed284cba1092e262faa00e92a087), [register](https://sepolia.etherscan.io/tx/0xaabcade2809df5dfd1f2e579427beebee584cb14125129f8df5f05cdec53fb77), [settle](https://sepolia.etherscan.io/tx/0xb98ff311a68aaf5ce01972ae54b509f02f7fe418a6c3d3f50cb248fe00a17a7e) | refund: all back (the signed TCA: 30 bps under the best route at Base block 64650804) |
 
 In the first, 190 seconds passed from submitting to `payment-safe`. An order before them, for 100021 units too, stopped before
-its payment was signed. The second went on to a swap of 2 USDC on Base, where the tokens are real.
+its payment was signed. The second and the third went on to a swap of 2 USDC each on
+Base, where the tokens are real, the second through LI.FI and the third, after its refund, through KyberSwap.
 The contract is deployed on HashKey Chain, and no verdict is recorded on it. `/hsk/proof` lists the transactions of this
 entry.
 
@@ -262,7 +264,7 @@ also carries `simulated` (true unless `HSK_HSP_MODE=relay`), `mode` and `badges`
 on `verdict` works.
 
 **The amount is HSP's.** HSP is given the order's price in USD (`price.usd`) and names the amount in the token itself, so
-`amountRaw` can differ from the promise's `fee` (100000). On 2026-12-01 HSP QA asked for 100021, 100021 and 100031 for three
+`amountRaw` can differ from the promise's `fee` (100000). On 2026-12-01 HSP QA asked for 100021, 100021, 100031 and 100021 for four
 orders of 0.10 USD; why is not known here, and the next order may be asked for another amount. Up to 1% of the fee either way is taken
 (`FEE_SLACK_BPS`, 99000 to 101000; the relay asks the same `totalMatchesPrice`); anything else is `payment_wrong_amount`
 before the wallet. From there on it is exactly that amount: the one shown, the `value` signed, the one confirmed at
@@ -708,4 +710,4 @@ not show what its line claims reads "does not match".
   something, when the promise runs out before the check, or when the buyer signs nothing, there is no settlement: the fee
   stays in the escrow until its deadline, a day after the payment is registered there (`VERDICT_WINDOW_SEC` in
   `relay/registrar.ts`), and then anyone can return it to the buyer (`refundExpired`). When this was written
-  (2026-12-01) two fees had been paid and both were settled, so none waited.
+  (2026-12-01) three fees had been paid and all three were settled, so none waited.
