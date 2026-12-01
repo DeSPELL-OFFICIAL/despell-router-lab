@@ -122,7 +122,7 @@ export function nextOf(st: Record<string, unknown>): PayNext {
       return { kind: "submit" };
   }
   const wait = (label: string): PayNext => ({ kind: "wait", label, txs });
-  if (attributed) return wait(register.state === "failed" ? "HSP confirmed. The escrow registration failed and has to be tried again…" : "HSP confirmed. Waiting for the escrow to register it…");
+  if (attributed) return wait(register.state === "failed" ? "HSP confirmed. The escrow registration failed: whoever runs the relay has to try it again…" : "HSP confirmed. Waiting for the escrow to register it…");
   if (status === "payment-safe" || status === "payment-finalized") return wait("HSP confirmed. Waiting for it to name this order…");
   if (st.stage === "submit-uncertain") return wait("Checking whether HSP received it…");
   return wait(typeof st.pendingLabel === "string" ? `${st.pendingLabel} at HSP…` : "Waiting for HSP to confirm…");

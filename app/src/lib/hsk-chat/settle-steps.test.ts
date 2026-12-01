@@ -1,7 +1,7 @@
 import { encodeFunctionData } from "viem";
 import { describe, expect, it } from "vitest";
 import { SETTLE_ABI } from "./checks";
-import { askForRecord, askSettlementAgain, canAskAgain, canSettle, readReceiptAgain, RECHECK_MS, sendTx, WAIT_MS, type Mined, type SendIo, type SendTarget, type TxSend, type WalletTx } from "./settle-steps";
+import { askForRecord, askSettlementAgain, canAskAgain, canSettle, readReceiptAgain, RECHECK_MS, sendTarget, sendTx, SLOT_TRIES, WAIT_MS, type Mined, type SendIo, type SendTarget, type Slot, type TxSend, type WalletTx } from "./settle-steps";
 import type { Hex, PaymentCard, SettleCard, TxRequest, VerdictCard } from "./types";
 
 /*
@@ -18,11 +18,14 @@ const TX: TxRequest = { to: ESCROW, data: "0x1234abcd", value: "0" };
 const TARGET: SendTarget = { tx: TX, chainId: 11155111, account: BUYER, noun: "settlement", checkOk: true };
 const late = () => new Error("timed out");
 
-function setup(over: { sim?: boolean[]; send?: Array<Hex | Error>; wait?: Array<Mined | Error>; mined?: Record<string, { to: Hex | null; data: Hex; value: bigint } | Error> } = {}) {
+function setup(over: { sim?: boolean[]; send?: Array<Hex | Error>; wait?: Array<Mined | Error>; mined?: Record<string, { to: Hex | null; data: Hex; value: bigint } | Error>; block?: bigint | Error; slots?: Array<Slot | Error> } = {}) {
   let state: TxSend = { kind: "idle" };
   const states: TxSend[] = [];
   const sent: WalletTx[] = [];
   const waits: Array<[Hex, number]> = [];
+  const slots: Array<Slot | null> = [];
+  const slotsAsked: Array<[Hex, bigint]> = [];
+  let slept = 0;
   const dones: Hex[] = [];
   let sims = 0;
   const take = <T,>(list: T[] | undefined, fallback: T): T => (list && list.length > 0 ? list.shift()! : fallback);
@@ -42,8 +45,20 @@ function setup(over: { sim?: boolean[]; send?: Array<Hex | Error>; wait?: Array<
       if (r instanceof Error) throw r;
       return r;
     },
-    wait: async (hash, ms) => {
+    block: async () => {
+      if (over.block instanceof Error) throw over.block;
+      return over.block ?? 100n;
+    },
+    slot: async (hash, since) => {
+      slotsAsked.push([hash, since]);
+      const r = take<Slot | Error>(over.slots, { from: BUYER, nonce: 7, since });
+      if (r instanceof Error) throw r;
+      return r;
+    },
+    sleep: async () => void slept++,
+    wait: async (hash, ms, slot) => {
       waits.push([hash, ms]);
+      slots.push(slot);
       const r = take<Mined | Error>(over.wait, { hash, status: "success" });
       if (r instanceof Error) throw r;
       return r;
@@ -55,7 +70,7 @@ function setup(over: { sim?: boolean[]; send?: Array<Hex | Error>; wait?: Array<
     },
     done: (hash) => void dones.push(hash),
   };
-  return { io, states, sent, waits, dones, state: () => state, sims: () => sims };
+  return { io, states, sent, waits, slots, slotsAsked, slept: () => slept, dones, state: () => state, sims: () => sims };
 }
 
 describe("sending a transaction from a card", () => {
@@ -79,7 +94,7 @@ describe("sending a transaction from a card", () => {
   });
 
   it("is never sent twice: not while it is sent, not without a receipt, not once done", async () => {
-    for (const s of [{ kind: "sending" }, { kind: "sending", hash: H(1) }, { kind: "unconfirmed", hash: H(1), message: "" }, { kind: "done", hash: H(1) }] as TxSend[]) {
+    for (const s of [{ kind: "sending" }, { kind: "sending", hash: H(1) }, { kind: "unconfirmed", hash: H(1), slot: null, message: "" }, { kind: "done", hash: H(1) }] as TxSend[]) {
       const t = setup();
       t.io.set(s);
       await sendTx(t.io, TARGET);
@@ -148,6 +163,32 @@ describe("sending a transaction from a card", () => {
     // Done: nothing more is read.
     await readReceiptAgain(t.io, TARGET);
     expect(t.waits).toHaveLength(3);
+  });
+
+  it("keeps who sent it, its nonce and the block before it for every later look", async () => {
+    const slot = { from: BUYER, nonce: 7, since: 100n };
+    const t = setup({ wait: [late(), late()], slots: [late(), slot] });
+    await sendTx(t.io, TARGET);
+    expect(t.state()).toMatchObject({ kind: "unconfirmed", slot });
+    await readReceiptAgain(t.io, TARGET);
+    expect(t.state()).toMatchObject({ kind: "unconfirmed", slot, message: expect.stringContaining("look there too") });
+    expect(t.slots).toEqual([slot, slot]);
+    expect(t.slotsAsked).toEqual([[H(1), 100n], [H(1), 100n]]);
+    expect(t.slept()).toBe(1);
+    // Never known to the node, or the block not read: waited for by its hash alone.
+    const never = setup({ slots: Array.from({ length: SLOT_TRIES }, late) });
+    await sendTx(never.io, TARGET);
+    expect(never.slots).toEqual([null]);
+    const blind = setup({ block: late() });
+    await sendTx(blind.io, TARGET);
+    expect(blind.slots).toEqual([null]);
+    expect([never.state().kind, blind.state().kind]).toEqual(["done", "done"]);
+  });
+
+  it("targets only a network this page has", () => {
+    expect(sendTarget(TX, 11155111, [8453, 11155111], BUYER, "settlement", true)).toEqual(TARGET);
+    expect(sendTarget(TX, 133, [8453, 11155111], BUYER, "settlement", true).chainId).toBeNull();
+    expect(sendTarget(TX, 11155111, [11155111], undefined, "record", false)).toMatchObject({ account: undefined, noun: "record", checkOk: false });
   });
 
   it("finds on a later look that it was cancelled, or reverted", async () => {

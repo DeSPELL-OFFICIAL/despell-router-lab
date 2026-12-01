@@ -58,7 +58,7 @@ describe("what a payment's status says comes next", () => {
     expect(label(SUBMITTED)).toBe("Waiting for HSP to confirm…");
     expect(label({ ...PAID, ready: false, register: null })).toBe("HSP confirmed. Waiting for the escrow to register it…");
     expect(label({ ...PAID, ready: false, register: { state: "sent", txHash: H(8) } })).toBe("HSP confirmed. Waiting for the escrow to register it…");
-    expect(label({ ...PAID, ready: false, register: { state: "failed" } })).toContain("registration failed");
+    expect(label({ ...PAID, ready: false, register: { state: "failed" } })).toContain("registration failed: whoever runs the relay has to try it again");
     expect(label({ ...PAID, ready: false, payment: { status: "payment-safe", attributionVerified: false } })).toContain("name this order");
     expect(label({ ...SUBMITTED, pendingLabel: "Pending confirmation" })).toBe("Pending confirmation at HSP…");
     expect(label({ stage: "submit-uncertain", payment: null })).toContain("whether HSP received it");

@@ -20,8 +20,9 @@ import {
   promiseResult,
   type Check,
 } from "@/lib/hsk-chat/checks";
+import { chainIo } from "@/lib/hsk-chat/chain-io";
 import { checkPaymentAgain, finalizePayment, NO_TXS, preparePayment, StepError, submitPayment, type Held, type PayIo, type PayPhase } from "@/lib/hsk-chat/payment-steps";
-import { askForRecord, askSettlementAgain, canAskAgain, canSettle, readReceiptAgain, sendTx as sendOnce, SETTLE_TEXT, type SendIo, type SendTarget, type TxSend } from "@/lib/hsk-chat/settle-steps";
+import { askForRecord, askSettlementAgain, canAskAgain, canSettle, readReceiptAgain, sendTarget, sendTx as sendOnce, SETTLE_TEXT, type SendIo, type TxSend } from "@/lib/hsk-chat/settle-steps";
 import { mergeState, type HskState } from "@/lib/hsk-chat/state";
 import { EMPTY_PROGRESS, isComplete, readPendingReceipt, sendSwapSteps, type SwapProgress } from "@/lib/hsk-chat/swap-steps";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
@@ -347,8 +348,10 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
       <CheckBox check={check} okTitle="Payment matches the promise" items="· router · order" detail={[["Flow", card.flowId], ["Router", `${card.router.address} · ${card.router.status}`]]} />
       {paid ? (
         <p className="ds-footline" role="status">
-          HSP confirmed the payment{txs.payment ? <> · {link(txs.payment)}</> : simulated ? " (simulated, nothing moved)" : ""}
-          {txs.register ? <> · registered with the escrow {link(txs.register)}</> : null}.
+          <span>
+            HSP confirmed the payment{txs.payment ? <> · {link(txs.payment)}</> : simulated ? " (simulated, nothing moved)" : ""}
+            {txs.register ? <> · registered with the escrow {link(txs.register)}</> : null}.
+          </span>
         </p>
       ) : (
         btn && (
@@ -668,7 +671,7 @@ function TxSender({ tx, chainId, check, note, words, ctx, onDone }: { tx: TxRequ
     });
   }, [check.ok, client, chain, simulate]);
 
-  const target: SendTarget = { tx, chainId: chain ? chainId : null, account: ctx.account, noun: words.noun, checkOk: check.ok };
+  const target = sendTarget(tx, chainId, LAB_CHAINS.map((c) => c.id), ctx.account, words.noun, check.ok);
   const io: SendIo = {
     get: () => sendRef.current,
     set: (next) => {
@@ -676,15 +679,8 @@ function TxSender({ tx, chainId, check, note, words, ctx, onDone }: { tx: TxRequ
       setSend(next);
     },
     simulate,
-    send: (t) => wallet.mutateAsync(t as Parameters<typeof wallet.mutateAsync>[0]),
-    wait: async (hash, timeout) => {
-      const r = await client!.waitForTransactionReceipt({ hash, timeout });
-      return { hash: r.transactionHash, status: r.status };
-    },
-    transaction: async (hash) => {
-      const t = await client!.getTransaction({ hash });
-      return { to: t.to, data: t.input, value: t.value };
-    },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    ...chainIo(client, (t) => wallet.mutateAsync(t as Parameters<typeof wallet.mutateAsync>[0])),
     done: onDone,
   };
   const onSend = () => sendOnce(io, target);
