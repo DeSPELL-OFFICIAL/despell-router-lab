@@ -57,6 +57,8 @@ export type Prerequisite = { label: string; onClick: () => void; busy?: boolean 
 export type Outcome = {
   /** What arrived, e.g. { amount: "+0.006045", token: "ETH" }. */
   received: Amount;
+  /** `received` is what was expected, not what the transaction is known to have given. */
+  expected?: boolean;
   tx: { hash: string; href: string; label?: string };
   again?: { label: string; onClick: () => void };
 };
@@ -272,7 +274,7 @@ function Decision({ props }: { props: SignCardProps }) {
 function OutcomeRows({ outcome }: { outcome: Outcome }) {
   return (
     <>
-      <AmountRow k="Received" amount={outcome.received} />
+      <AmountRow k={outcome.expected ? "Expected" : "Received"} amount={outcome.received} />
       <FlowRow
         k="Tx"
         value={

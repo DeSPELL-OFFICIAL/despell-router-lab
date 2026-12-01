@@ -15,8 +15,8 @@ guide (<https://dorahacks.io/hackathon/hskchainseoul/agentic-payment-guide>).
 
 > **Status:** tested end to end against a fake HSP (`fake-hsp.ts`) and an in-memory settlement chain, with the app's
 > own relay client on the other side (`test/relay/contract.test.ts`). The connection to HSP QA was checked on
-> 2026-12-01 (`server.ts --probe`: the eight tools and `get_chain_config`), and two orders were opened there the same day:
-> the first was prepared and not signed, the second was paid, registered and settled on Ethereum Sepolia (a test network).
+> 2026-12-01 (`server.ts --probe`: the eight tools and `get_chain_config`), and three orders were opened there the same day:
+> the first was prepared and not signed, the next two were paid, registered and settled on Ethereum Sepolia (a test network).
 
 | File | What it is |
 | --- | --- |
@@ -168,28 +168,30 @@ Checked:
 5. None of the eight takes an argument its schema does not name. The relay calls six of them; `get_order` and
    `estimate_fee` are listed and not called.
 
-And by the two orders (2026-12-01; `HSP_QA_PREPARE` in `fake-hsp.ts` answers `prepare_payment` as HSP QA did):
+And by the three orders (2026-12-01; `HSP_QA_PREPARE` in `fake-hsp.ts` answers `prepare_payment` as HSP QA did for the
+first two):
 
 6. `create_order` took the cart with the network's `name` (`sepolia`), and the signing data that came back is for chain
    11155111 and the escrow's token.
 7. `prepare_payment` answers under the names the relay reads (`eip712`, `token_total_raw`, `quote_expires_at`, `cart_hash`,
    the two payment objects). The domain's chain id is 0x text (`0xaa36a7`), the message's numbers are decimal text,
    `validAfter` is 0, and `validBefore` was 3599 seconds after the prepare.
-8. `token_total_raw` was 100021 for a price of 0.10 USD, in both orders: HSP turns USD into token units itself. Why it was
+8. `token_total_raw` was 100021, 100021 and 100031 for a price of 0.10 USD: HSP turns USD into token units itself. Why it was
    not 100000 is not known here (a rate, or a fee), and the next order may get another amount. The relay and the app take up
    to 1% either way.
 9. `finalize_payment` and `submit_payment` took what the relay sent, and `query_payment`'s answer was read in the guide's
    shape: `payment-submitted`, then `payment-included` with the transaction, then `payment-safe`, with
    `attribution_verified` true from the first.
-10. The [payment transaction](https://sepolia.etherscan.io/tx/0xb3d6725c41dfe90f76fb91686ea50e44d3a864da0f1a43ce2f85cdf834e33214)
+10. The first paid order's [payment transaction](https://sepolia.etherscan.io/tx/0xb3d6725c41dfe90f76fb91686ea50e44d3a864da0f1a43ce2f85cdf834e33214)
     is one `Transfer` from the payer to the escrow, of exactly `token_total_raw`, with the token's `AuthorizationUsed` of
     the signed nonce beside it. An address that is neither the payer's nor ours called the token directly and paid the
-    gas; nothing passed through another account.
-11. It was mined 9 seconds after the submit, and `payment-safe` came 190 seconds after the submit, long before the network's
-    own `safe` block reached it. The [register](https://sepolia.etherscan.io/tx/0x5a7c6bd92949337870d6eccfafaa803c4a7ad90478c9804c84a5e8e7b999f09f)
+    gas; nothing passed through another account. The second was of the same shape
+    ([payment](https://sepolia.etherscan.io/tx/0x3d59700e4bc77dc47067e20e1becfae0564045bf7e2f19e8aa70e46347bade26)).
+11. The first was mined 9 seconds after the submit, and `payment-safe` came 190 seconds after the submit, long before the
+    network's own `safe` block reached it. The [register](https://sepolia.etherscan.io/tx/0x5a7c6bd92949337870d6eccfafaa803c4a7ad90478c9804c84a5e8e7b999f09f)
     was confirmed 18 seconds later.
 
-That is one payment. Still open:
+That is two payments. Still open:
 
 1. What other answers look like: `payment-failed` and its reason, an uncertain submit, a quote that HSP itself calls expired
    (`30043`), `payment-finalized`.
@@ -303,9 +305,9 @@ folder (`pgrep -fl relay/server.ts`): stop that one.
 - **Two signatures can be usable at once.** From `finalize` on, HSP holds the signature, and it can be used until its
   `validBefore` (about an hour). If the quote (5 minutes) ends before the payment is submitted, the relay lets it be prepared
   and signed again, while the first signature still lives. The first one was not submitted, or HSP refused it as expired
-  (`30043`); that HSP does not send it all the same is relied on, not enforced here. Either can only pay the escrow, within 1% of the fee. Someone who finalized and
-  could not submit in time is safer not to prepare again before that `validBefore` is past and the token's
-  `authorizationState(payer, nonce)` is still false.
+  (`30043`); that HSP does not send it all the same is relied on, not enforced here. Either can only pay the escrow, within
+  1% of the fee. Someone who finalized and could not submit in time is safer not to prepare again until that `validBefore`
+  has passed, and then only if the token's `authorizationState(payer, nonce)` is still false.
 - The payment transaction is bound to the flow by HSP's `tx_signature`, the single payer-to-escrow `Transfer` in it, and
   the ledger's keys. It is not matched to the signed authorization too, although the first payment's receipt shows that it
   could be (the token's `AuthorizationUsed(payer, nonce)` beside the `Transfer`).
