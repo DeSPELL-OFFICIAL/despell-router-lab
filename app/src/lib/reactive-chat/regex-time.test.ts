@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chatLimits } from "@/lib/hsk-chat/guard";
 import { PLATFORM } from "@/lib/reactive/fixture";
 import { generalProblems } from "./general";
-import { askOf, swapAsked } from "./intent";
+import { planFor, swapAsked } from "./intent";
 import { langOf } from "./reply";
 import { scriptedModel } from "./scripted";
 import { handleReactiveChat } from "./server";
@@ -19,6 +19,7 @@ const SLOW_ON: readonly [head: string, unit: string, tail: string][] = [
   ["swap 10 usdc", " ", "x"], ["swap 10 usdc to eth", " ", "x"], ["10 usdc", " ", "x"], ["10 usdc를 eth로", " ", "x"], ["10 usdc를 eth로 바꿔줘", "!", "x"], ["swap 10 usdc to eth", "?!", "x"],
   ["", "왜", ""], ["", "why ", ""], ["", "왜?", " "], ["", "is it ", ""], ["", "my eth ", ""], ["", "where is ", ""], ["", "what does ", ""], ["", "pool ", ""], ["풀", " ", "x"], ["", "set ", ""], ["", "eth ", ""],
   ["", "1", ""], ["", "1.", ""], ["", "1,", ""], ["", "10 usdc ", ""], ["", "0x", ""], ["", "a", ""], ["", "a-", ""], ["", "-", ""],
+  ["how do i open", " a", "?"], ["how does the test", " a", " work"], ["how does the test", " work", "x"], ["what happens when a pool", " a", "1"], ["", "how does it work? ", ""], ["explain the ", "reactive ", ""], ["풀 어떻게 하는", " 가", "x"], ["", "풀 ", "어떻게"], ["", "가", " 풀 어떻게 해"], ["", "reactive가 뭐야? ", ""], ["bitcoin", " 코인", "x"],
   ["", "please ", ""], ["", "written ", ""], ["", "서명 ", ""], ["", " ", "x"], ["", "!", "x"], ["", ". ", ""], ["", "\n", "x"], ["", "the last ", ""], ["", "one ", ""], ["", "every ", ""],
 ];
 const fill = ([head, unit, tail]: (typeof SLOW_ON)[number], length: number) => head + unit.repeat(Math.max(1, Math.floor((length - head.length - tail.length) / unit.length))) + tail;
@@ -34,14 +35,14 @@ describe("the time the regexes take", () => {
     for (const s of SLOW_ON) {
       const t = fill(s, 400);
       expect(t.length).toBeLessThanOrEqual(400);
-      for (const [name, f] of [["askOf", askOf], ["swapAsked", swapAsked], ["langOf", langOf], ["generalProblems", generalProblems]] as const) expect(ms(() => f(t)), `${name} ${JSON.stringify(s)}`).toBeLessThan(50);
+      for (const [name, f] of [["planFor", (x: string) => planFor(x, false)], ["swapAsked", swapAsked], ["langOf", langOf], ["generalProblems", generalProblems]] as const) expect(ms(() => f(t)), `${name} ${JSON.stringify(s)}`).toBeLessThan(50);
     }
   });
 
   it("stays bounded at 4000, the most the limit can be set to and more than the model can write", () => {
     for (const s of SLOW_ON) {
       const t = fill(s, 4000);
-      for (const [name, f] of [["askOf", askOf], ["swapAsked", swapAsked], ["langOf", langOf], ["generalProblems", generalProblems]] as const) expect(ms(() => f(t)), `${name} ${JSON.stringify(s)}`).toBeLessThan(500);
+      for (const [name, f] of [["planFor", (x: string) => planFor(x, false)], ["swapAsked", swapAsked], ["langOf", langOf], ["generalProblems", generalProblems]] as const) expect(ms(() => f(t)), `${name} ${JSON.stringify(s)}`).toBeLessThan(500);
     }
   });
 

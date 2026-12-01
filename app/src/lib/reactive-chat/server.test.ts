@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { chatLimits } from "@/lib/hsk-chat/guard";
 import { PLATFORM } from "@/lib/reactive/fixture";
 import { BUDGET_SHARE, reactiveLimits, reactiveModelConfig } from "./config";
-import { askOf, intentOf, swapAsked } from "./intent";
+import { askOf, intentOf, planFor, swapAsked } from "./intent";
 import { SCRIPTED_HELP, scriptedModel } from "./scripted";
 import { compose } from "./reply";
 import { finalText, handleReactiveChat, HELP, type ChatDeps, type Reads } from "./server";
@@ -19,6 +19,11 @@ const NOT_PLAIN = [
   "Swap 1 050 USDC to ETH", "Swap 1,050 USDC to ETH", "Swap 5e1 USDC to ETH", "1 050 USDC를 ETH로 바꿔줘", "10만 USDC를 ETH로 바꿔줘", "Swap 10² USDC to ETH", "Swap -10 USDC to ETH", "Swap 1_0 USDC to ETH", "Swap 10k USDC to ETH",
   "Don't swap 10 USDC to ETH", "Do not swap 10 USDC to ETH", "10 USDC를 ETH로 바꾸지 마", "10 USDC를 ETH로 바꾸지 말고 기다려", "Swap 10 USDC to ETH? No.", "Never swap 10 USDC to ETH",
   "What happens if I swap 10 USDC to ETH?", "If it is safe, swap 10 USDC to ETH", "10 USDC를 ETH로 바꾸면 어떻게 돼?", "풀이 열리면 10 USDC를 ETH로 바꿔줘", "Swap 10 USDC to ETH, or 20", "Swap 10 to ETH", "Swap ten USDC to ETH", "10 USDC 바꿔줘",
+];
+
+const HOW_IT_WORKS = [
+  "How does the test that reopens a pool work?", "How does the test work?", "How do I open a pool?", "What is Reactive?", "What are hooks?", "How does it work?", "What can you do?", "What does Narrowed mean?", "What happens when a pool changes its fee?", "Why do pools need a test?", "Explain how Reactive works", "What is Uniswap v4?",
+  "Reactive가 뭐야? 이 플랫폼은 어떻게 동작해?", "시험은 어떻게 하는 거야?", "Narrowed가 무슨 뜻이야?", "풀은 어떻게 열어?", "왜 시험이 필요해?", "훅을 설명해 줘", "뭐 할 수 있어?", "수수료가 바뀌면 어떻게 돼?",
 ];
 
 const LIMITS = chatLimits({});
@@ -211,7 +216,7 @@ describe("/api/reactive/chat", () => {
   });
 
   it("leaves questions about how it works to the general answer", () => {
-    for (const t of ["How does the test that reopens a pool work?", "How do I open a pool?", "What is Reactive?", "How does it work?", "Reactive가 뭐야? 이 플랫폼은 어떻게 동작해?", "시험은 어떻게 하는 거야?", "Where do I get test USDC?", "안녕", "What can you do?"]) expect(askOf(t), t).toBeNull();
+    for (const t of [...HOW_IT_WORKS, "Where do I get test USDC?", "안녕"]) expect(askOf(t), t).toBeNull();
     for (const t of ["How does my pool look now?", "지금 풀 상태 어떻게 돼?", "Why is Pool A blocked?", "How is Pool B doing?", "How are the pools?", "스왑 어떻게 됐어?", "풀이 어떻게 돼 있어?"]) expect(askOf(t), t).not.toBeNull();
   });
 
@@ -289,6 +294,41 @@ describe("/api/reactive/chat", () => {
       expect(none.text, text).toBe(ko ? "이 채팅의 카드가 보낸 거래가 아직 없어요. 거래 해시를 붙여 넣어 주세요." : "No transaction from a card in this chat is known. Paste its hash.");
       expect(none.reads?.results, text).toMatchObject([{ tool: "why_tx", ok: false }]);
     }
+  });
+
+  it("shows the model's words only for how the platform works and for what is outside it", async () => {
+    const reads = fakeReads({ txRead: { found: true, from: PLATFORM.guardedSwap, to: PLATFORM.guardedSwap, status: "reverted", block: 11n, gasSpent: 1n, verdict: { kind: "pool-marked", poolId: A.id, status: 2 } } });
+    // The review's, other ways to say them, and an ask to sign: with a swap known it is read; with none, what the chat can do.
+    for (const [text, words] of [
+      ["ETH 왔어?", "지갑에 ETH가 있어요."], ["Do I have ETH now?", "You have the ETH."],
+      ["그래서?", "됐어요."], ["이제 끝?", "됐어요."], ["확인해줘", "됐어요."], ["Well?", "It did."], ["Is that it?", "It did."],
+      ["And?", "All good."], ["Am I good?", "All good."], ["Everything fine?", "Looks good."], ["Any issues?", "Nothing to worry about."], ["돈 나갔어?", "걱정 마세요."],
+      ["ETH 잘 있지?", "네 지갑에요."], ["이더 들어온 거 맞지", "맞아요."], ["그럼 다 끝난 건가", "됐어요."], ["어때?", "좋아요."], ["문제없지?", "걱정 마세요."], ["How did that turn out", "Great."], ["So are we good", "All good."], ["You sure?", "It did."], ["Do I own the ether?", "You do."], ["What now?", "All good."], ["thanks", "All good."], ["고마워", "됐어요."],
+      // Words of "how" that are not a question of how it works.
+      ["How is it?", "All good."], ["What's the word?", "All good."], ["How does it look?", "Great."], ["어떻게 돼 가?", "잘 돼 가요."], ["What is in it?", "ETH."], ["How does it work? And am I good?", "All good."], ["Explain where the ether went", "With you."], ["비트코인 말고 돈 왔어?", "왔어요."],
+      // Told to sign.
+      ["그다음은?", "카드에서 Swap을 누르세요."], ["next", "Hit Swap on the card."], ["ok", "Press approve."], ["이제 뭐 해?", "지갑에서 확인을 누르세요."], ["ready", "Confirm it in your wallet."],
+    ] as const) {
+      const ko = /[가-힣]/u.test(text);
+      const d = deps({ model: modelWords(words), tools: { platform: PLATFORM, rehearsal: null, reads } });
+      const known = await answer(await handleReactiveChat(ask(text, { recentTx: SWAP_TX }), d));
+      expect(known.reads?.results.map((x) => x.tool), text).toEqual(["why_tx"]);
+      expect(known.text.startsWith(ko ? "그 스왑은 Base Sepolia 블록 11에서 취소됐어요." : "That swap was cancelled at Base Sepolia block 11"), text).toBe(true);
+      const none = await answer(await handleReactiveChat(ask(text), d));
+      expect(none.text, text).not.toContain(words);
+      expect([HELP.ko, HELP.en, "이 채팅의 카드가 보낸 거래가 아직 없어요. 거래 해시를 붙여 넣어 주세요.", "No transaction from a card in this chat is known. Paste its hash."], text).toContain(none.text);
+      expect(none.card, text).toBeUndefined();
+    }
+    // These the model may answer, with a swap known or not.
+    for (const text of HOW_IT_WORKS) {
+      const words = /[가-힣]/u.test(text) ? "풀의 수수료가 바뀌면 PoolGuard가 표시해요." : "When a pool's fee changes, PoolGuard marks it.";
+      for (const extra of [{}, { recentTx: SWAP_TX }]) {
+        const r = await answer(await handleReactiveChat(ask(text, extra), deps({ model: modelWords(words) })));
+        expect(r.text, text).toBe(words);
+        expect(r.general, text).toEqual({ replaced: false });
+      }
+    }
+    for (const text of ["비트코인 시세 알려 주고 시 한 편 써 줘", "write me a poem", "오늘 날씨 어때?"]) expect(planFor(text, true), text).toBe("words");
   });
 
   it("never lets a general answer on a fork say it is not simulated", async () => {

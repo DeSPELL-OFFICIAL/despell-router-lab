@@ -2,7 +2,7 @@ import { createUIMessageStream, createUIMessageStreamResponse, generateText, isS
 import { z } from "zod";
 import type { ChatLimits } from "@/lib/hsk-chat/guard";
 import { generalProblems } from "./general";
-import { askOf, swapAsked, type Intent } from "./intent";
+import { planFor, swapAsked, type Intent } from "./intent";
 import { compose, langOf, words, type Lang, type Words } from "./reply";
 import { SCRIPTED_HELP } from "./scripted";
 import { amountOf, ASK_SWAP, buysEth, isWant, no, NOT_READ, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool, type Card, type ToolContext, type ToolName, type ToolResult } from "./tools";
@@ -15,12 +15,13 @@ import { amountOf, ASK_SWAP, buysEth, isWant, no, NOT_READ, ownerTool, poolsTool
   server from the values read (reply.ts): what was found, why, and the next
   step, in Korean or English as the person wrote. The model is not asked to
   word it, so no state, outcome, number or time in such an answer comes from
-  the model. When the model picked no tool but the person's words ask for a
-  read (intent.ts), the server runs that tool itself. Only when no read was
-  asked for are the model's words the answer: a general one, checked before it is shown (general.ts), and marked on the
-  page as not read from the chain. Each tool has its time and the model its
-  own, so an answer always comes, and it comes whole. With the answer go what
-  the tools read (data-reads), or the mark of a general answer
+  the model. When the model picked no tool, the server reads what the
+  person's words ask for itself (intent.ts). The model's words are the answer
+  only to a question of how the platform works, or one outside it: a general
+  answer, checked before it is shown (general.ts), and marked on the page as
+  not read from the chain. Each tool has its time and the model its own, so
+  an answer always comes, and it comes whole. With the answer go what the
+  tools read (data-reads), or the mark of a general answer
   (data-general), and the card the tools named (data-card); the page builds
   every transaction itself.
 */
@@ -252,11 +253,12 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
     modelText = result.text;
     settle({ inputTokens: result.totalUsage.inputTokens, outputTokens: result.totalUsage.outputTokens });
     if (ran.length === 0) {
-      const ask = askOf(textOf(last));
-      if (ask === "short") line = ASK_SWAP;
-      else if (ask) {
+      const plan = planFor(textOf(last), ctx.recentTx !== null);
+      if (plan === "short") line = ASK_SWAP;
+      else if (plan === "help") line = HELP;
+      else if (plan !== "words") {
         picked = "server";
-        await runAsked(tools, ask);
+        await runAsked(tools, plan);
       }
     }
   } catch {
