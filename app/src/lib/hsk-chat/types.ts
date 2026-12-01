@@ -200,6 +200,7 @@ export type TxRequest = { to: Hex; data: Hex; value: string };
 export type SettleCard = CardBase & {
   kind: "settle_and_record";
   commitmentId?: string;
+  verdict?: VerdictKind;
   signer: { address: Hex; verified: boolean };
   settle: { chain: { id: number; name: string }; escrow: Hex | null; status: "ready" | "not_deployed" | "simulated" | "unknown"; tx: TxRequest | null };
   record: {

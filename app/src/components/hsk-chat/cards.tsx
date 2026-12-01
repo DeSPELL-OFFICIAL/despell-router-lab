@@ -13,7 +13,6 @@ import {
   checkRecord,
   checkSettle,
   checkSettleTx,
-  checkSettled,
   checkSwap,
   checkUncompared,
   checkVerdict,
@@ -22,6 +21,7 @@ import {
   type Check,
 } from "@/lib/hsk-chat/checks";
 import { checkPaymentAgain, finalizePayment, NO_TXS, preparePayment, StepError, submitPayment, type Held, type PayIo, type PayPhase } from "@/lib/hsk-chat/payment-steps";
+import { askForRecord, askSettlementAgain, canAskAgain, canSettle, readReceiptAgain, sendTx as sendOnce, SETTLE_TEXT, type SendIo, type SendTarget, type TxSend } from "@/lib/hsk-chat/settle-steps";
 import { mergeState, type HskState } from "@/lib/hsk-chat/state";
 import { EMPTY_PROGRESS, isComplete, readPendingReceipt, sendSwapSteps, type SwapProgress } from "@/lib/hsk-chat/swap-steps";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
@@ -47,6 +47,8 @@ export type CardContext = {
   reported: boolean;
   /** The verdict signature the tools refused (bad_signature), if any: the verdict card offers to sign again. */
   rejectedSig?: Hex | null;
+  /** The verdict signature this conversation reported for this commitment. */
+  verdictSig?: Hex | null;
   /** The chat is answering: hold buttons that would report. */
   chatBusy: boolean;
   openWallet: () => void;
@@ -189,6 +191,11 @@ async function cardAction(action: string, args: Record<string, unknown>): Promis
 /** A chain this page can move a wallet to (wallet/config.ts). */
 const labChain = (id: number) => LAB_CHAINS.find((c) => c.id === id);
 
+/** The network to sign a checked request on; null while there is none to sign, or when it does not pass its check. Exported for tests. */
+export function signChainOf(phase: PayPhase, signOk: boolean, simulated: boolean): number | null {
+  return phase.kind === "prepared" && signOk && !simulated ? Number(phase.prep.typedData.domain.chainId) : null;
+}
+
 export type PayButton = { label: string; do: "connect" | "prepare" | "switch" | "sign" | "finalize" | "submit" | "check" | "none"; disabled: boolean };
 
 /** The payment card's one button; null where nothing is left to press. Exported for tests. */
@@ -270,7 +277,7 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
   const prep = phase.kind === "prepared" ? phase.prep : null;
   const toSign = prep && ctx.commitment ? checkPaymentToSign(prep, card, ctx.commitment, ctx.account) : null;
   // Only ever the network the checked request itself names (checkPaymentToSign ties it to the card's settlement network).
-  const signChain = prep && toSign?.ok && !simulated ? Number(prep.typedData.domain.chainId) : null;
+  const signChain = signChainOf(phase, Boolean(toSign?.ok), simulated);
   const away = signChain !== null && connection.chainId !== signChain;
   const target = away ? labChain(signChain) : undefined;
   const paid = phase.kind === "paid" || ctx.reported;
@@ -569,16 +576,7 @@ export function VerdictView({ card, ctx }: { card: VerdictCard; ctx: CardContext
   );
 }
 
-const SETTLE_TEXT: Record<string, string> = {
-  ready: "Ready to send from your wallet",
-  simulated: "HSP is simulated in this deployment, so no fee moved",
-  not_deployed: "Contract not deployed yet",
-  waiting_settlement: "Waits for the settlement transaction",
-  unknown: "Could not be read just now",
-};
-
 type TxSim = { kind: "idle" | "pending" | "passed" | "failed"; reason?: string };
-type TxSend = { kind: "idle" | "sending" | "unconfirmed" | "done" | "error"; hash?: Hex; message?: string };
 
 type RecordButton = { kind: "connect" | "switch" | "send" | "recheck" | "receipt"; label: string; disabled: boolean };
 
@@ -631,11 +629,13 @@ const SETTLE_WORDS: SenderWords = { name: "settle", noun: "settlement", sendLabe
 function TxSender({ tx, chainId, check, note, words, ctx, onDone }: { tx: TxRequest; chainId: number; check: Check; note: string; words: SenderWords; ctx: CardContext; onDone: (hash: Hex) => void }) {
   const connection = useConnection();
   const switchChain = useSwitchChain();
-  const sendTx = useSendTransaction();
+  const wallet = useSendTransaction();
   const chain = labChain(chainId);
   const client = usePublicClient({ chainId: chain?.id });
   const [sim, setSim] = useState<TxSim>({ kind: "idle" });
   const [send, setSend] = useState<TxSend>({ kind: "idle" });
+  // The latest state at once, for a second press before the next draw.
+  const sendRef = useRef<TxSend>(send);
 
   const simulate = useCallback(async (): Promise<boolean> => {
     if (!client || !chain || !ctx.account) return false;
@@ -658,7 +658,7 @@ function TxSender({ tx, chainId, check, note, words, ctx, onDone }: { tx: TxRequ
     };
   }, []);
   useEffect(() => {
-    if (!check.ok || started.current || !client) return;
+    if (!check.ok || started.current || !client || !chain) return;
     started.current = true;
     void Promise.resolve().then(async () => {
       if (!mounted.current) return;
@@ -666,49 +666,34 @@ function TxSender({ tx, chainId, check, note, words, ctx, onDone }: { tx: TxRequ
       const ok = await simulate();
       if (mounted.current && ok) setSim({ kind: "passed" });
     });
-  }, [check.ok, client, simulate]);
+  }, [check.ok, client, chain, simulate]);
 
-  const onSend = async () => {
-    if (!ctx.account || !chain || !check.ok || send.kind === "sending" || send.kind === "done" || send.kind === "unconfirmed") return;
-    setSend({ kind: "sending" });
-    try {
-      if (!(await simulate())) throw new Error(`The ${words.noun} no longer passes its simulation. Nothing was sent.`);
-      const hash = await sendTx.mutateAsync({ account: ctx.account, chainId: chain.id, to: tx.to, data: tx.data, value: 0n });
-      setSend({ kind: "sending", hash });
-      let receipt;
-      try {
-        receipt = await client!.waitForTransactionReceipt({ hash, timeout: 120_000 });
-      } catch {
-        // Sent but not seen in time: keep the hash and offer only to read its receipt again.
-        return setSend({
-          kind: "unconfirmed",
-          hash,
-          message: "Sent, not confirmed yet. Check its receipt again; do not send it twice. If you sped up or cancelled it in your wallet, look there: this card only reads the hash it sent.",
-        });
-      }
-      if (receipt.status !== "success") throw new Error(`The ${words.noun} transaction reverted.`);
-      setSend({ kind: "done", hash });
-      onDone(hash);
-    } catch (e) {
-      setSend((s) => ({ kind: "error", hash: s.hash, message: e instanceof Error && !/reject|denied/i.test(e.message) ? e.message.split("\n")[0] : errorText(e) }));
-    }
+  const target: SendTarget = { tx, chainId: chain ? chainId : null, account: ctx.account, noun: words.noun, checkOk: check.ok };
+  const io: SendIo = {
+    get: () => sendRef.current,
+    set: (next) => {
+      sendRef.current = next;
+      setSend(next);
+    },
+    simulate,
+    send: (t) => wallet.mutateAsync(t as Parameters<typeof wallet.mutateAsync>[0]),
+    wait: async (hash, timeout) => {
+      const r = await client!.waitForTransactionReceipt({ hash, timeout });
+      return { hash: r.transactionHash, status: r.status };
+    },
+    transaction: async (hash) => {
+      const t = await client!.getTransaction({ hash });
+      return { to: t.to, data: t.input, value: t.value };
+    },
+    done: onDone,
   };
+  const onSend = () => sendOnce(io, target);
 
   const recheck = async () => {
     setSim({ kind: "pending" });
     if (await simulate()) setSim({ kind: "passed" });
   };
-  const checkReceipt = async () => {
-    const hash = send.hash;
-    if (!hash || !client) return;
-    try {
-      const receipt = await client.getTransactionReceipt({ hash });
-      setSend(receipt.status === "success" ? { kind: "done", hash } : { kind: "error", hash, message: `The ${words.noun} transaction reverted.` });
-      if (receipt.status === "success") onDone(hash);
-    } catch {
-      setSend({ kind: "unconfirmed", hash, message: "Still not confirmed. Check again in a moment." });
-    }
-  };
+  const hash = "hash" in send ? send.hash : undefined;
   const btn = recordButton({
     hasAccount: Boolean(ctx.account),
     checkOk: check.ok,
@@ -722,7 +707,7 @@ function TxSender({ tx, chainId, check, note, words, ctx, onDone }: { tx: TxRequ
   });
   const onClick =
     btn.kind === "receipt"
-      ? () => void checkReceipt()
+      ? () => void readReceiptAgain(io, target)
       : btn.kind === "connect"
         ? ctx.openWallet
         : btn.kind === "switch"
@@ -747,17 +732,18 @@ function TxSender({ tx, chainId, check, note, words, ctx, onDone }: { tx: TxRequ
       )}
       {send.kind !== "done" && <p className="ds-footline">{note}</p>}
       {!check.ok && <p className="ds-footline hsk-error">{check.problems.join(" ")}</p>}
+      {!chain && <p className="ds-footline hsk-error">This page cannot switch your wallet to chain {chainId}.</p>}
       {sim.kind === "failed" && <p className="ds-footline hsk-error">The {words.noun} did not pass its simulation: {sim.reason}</p>}
-      {send.message && (
+      {"message" in send && (
         <p className="ds-footline hsk-error" role="alert">
           {send.message}
         </p>
       )}
-      {send.hash && (
+      {hash && (
         <p className="ds-footline" role="status">
           {send.kind === "done" ? words.done : "Sent · "}
-          <a className="ds-mono" href={explorerTx(chainId, send.hash) ?? undefined} target="_blank" rel="noreferrer">
-            {short(send.hash, 10, 6)}
+          <a className="ds-mono" href={explorerTx(chainId, hash) ?? undefined} target="_blank" rel="noreferrer">
+            {short(hash, 10, 6)}
           </a>
         </p>
       )}
@@ -767,7 +753,11 @@ function TxSender({ tx, chainId, check, note, words, ctx, onDone }: { tx: TxRequ
 
 type AskRecord = { kind: "idle" } | { kind: "asking"; tx: Hex } | { kind: "asked" } | { kind: "waiting"; tx: Hex; message: string };
 
-export function SettleView({ card: first, ctx }: { card: SettleCard; ctx: CardContext }) {
+export function SettleView({ card: given, ctx }: { card: SettleCard; ctx: CardContext }) {
+  // The chat's answer, or a later one where the settlement network could not be read then.
+  const [reread, setReread] = useState<SettleCard | null>(null);
+  const [again, setAgain] = useState<{ asking: boolean; message: string | null }>({ asking: false, message: null });
+  const first = reread ?? given;
   // After the settlement the tools are asked once more, with its transaction: their answer brings the record. Nothing
   // else of the first answer changes.
   const [record, setRecord] = useState<SettleCard["record"] | null>(null);
@@ -775,21 +765,20 @@ export function SettleView({ card: first, ctx }: { card: SettleCard; ctx: CardCo
   const card: SettleCard = record ? { ...first, record } : first;
   const check = checkSettle(card, ctx.verdict);
   const settle = checkSettleTx(first, ctx.verdict, ctx.payment, ctx.account);
+  const askTools = (args: Record<string, unknown>) => cardAction("settle_and_record", { ...args, state: ctx.state });
 
   const askRecord = async (tx: Hex) => {
     setAsk({ kind: "asking", tx });
-    try {
-      // The signature that was settled: the one in the settlement's own calldata.
-      const answer = await cardAction("settle_and_record", { commitmentId: first.commitmentId, verdictSig: settle.signature, settlementTx: tx, state: ctx.state });
-      const next = answer.card as unknown as SettleCard;
-      const again = checkSettled(first, next, tx);
-      if (!again.ok) return setAsk({ kind: "waiting", tx, message: again.problems.join(" ") });
-      setRecord(next.record);
-      if (next.record.status === "ready") return setAsk({ kind: "asked" });
-      setAsk({ kind: "waiting", tx, message: next.record.reason ?? `${SETTLE_TEXT[next.record.status] ?? "The record is not ready yet"}.` });
-    } catch (e) {
-      setAsk({ kind: "waiting", tx, message: (e as Error).message });
-    }
+    const r = await askForRecord(askTools, first, ctx.verdict, ctx.payment, ctx.account, tx);
+    if (r.record) setRecord(r.record);
+    setAsk(r.message === null ? { kind: "asked" } : { kind: "waiting", tx, message: r.message });
+  };
+  const askAgain = async () => {
+    if (!ctx.verdictSig || again.asking) return;
+    setAgain({ asking: true, message: null });
+    const r = await askSettlementAgain(askTools, first, ctx.verdict, ctx.payment, ctx.account, ctx.verdictSig);
+    if (r.card) setReread(r.card);
+    setAgain({ asking: false, message: r.message });
   };
 
   return (
@@ -820,7 +809,19 @@ export function SettleView({ card: first, ctx }: { card: SettleCard; ctx: CardCo
           ["Record tx", card.record.tx ? `${card.record.tx.to} · ${card.record.tx.data.slice(0, 10)}…` : "none yet"],
         ]}
       />
-      {first.settle.status === "ready" && first.settle.tx && check.ok && (
+      {canAskAgain(first, ctx.verdictSig, ask.kind !== "idle") && (
+        <div className="ds-actions" data-row="actions">
+          <button type="button" className="ds-btn is-lg is-primary" data-action="ask-settlement" disabled={again.asking} onClick={() => void askAgain()}>
+            {again.asking ? "Reading…" : "Check again"}
+          </button>
+        </div>
+      )}
+      {again.message && (
+        <p className="ds-footline hsk-error" role="alert">
+          {again.message}
+        </p>
+      )}
+      {first.settle.tx && canSettle(first, check.ok) && (
         <TxSender
           tx={first.settle.tx}
           chainId={first.settle.chain.id}

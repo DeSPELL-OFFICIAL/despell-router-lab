@@ -387,8 +387,21 @@ export function checkSettled(first: SettleCard, next: SettleCard | undefined, se
   const p: string[] = [];
   if (next?.kind !== "settle_and_record" || next.commitmentId !== first.commitmentId || !sameAddress(next.signer?.address, first.signer.address)) return done(["The answer is for another sale."]);
   const same = (a: unknown, b: unknown) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
-  if (!same(next.settle?.tx?.to, first.settle.tx?.to) || !same(next.settle?.tx?.data, first.settle.tx?.data)) p.push("The answer names another settlement than the one sent.");
+  // An answer made while the network could not be read brings no call: it names no other one.
+  const named = Boolean(next.settle?.tx) || next.record?.status === "ready";
+  if (named && (!same(next.settle?.tx?.to, first.settle.tx?.to) || !same(next.settle?.tx?.data, first.settle.tx?.data))) p.push("The answer names another settlement than the one sent.");
   if (next.record?.status === "ready" && !same(next.record.settlementTx, settlementTx)) p.push("The record names another settlement than the one sent.");
+  return done(p);
+}
+
+/** The tools' answer when asked again for a settlement that could not be read: the same sale, verdict, escrow and order. */
+export function checkReasked(first: SettleCard, next: SettleCard | undefined, verdict: VerdictCard | undefined, payment: PaymentCard | undefined, account: string | undefined): Check {
+  if (next?.kind !== "settle_and_record" || next.commitmentId !== first.commitmentId || !sameAddress(next.signer?.address, first.signer.address)) return done(["The answer is for another sale."]);
+  const p = [...checkSettle(next, verdict).problems];
+  if (next.verdict !== first.verdict || next.verdict !== verdict?.verdict) p.push("The answer names another verdict.");
+  if (next.settle?.chain?.id !== first.settle.chain.id || !sameAddress(next.settle?.escrow, first.settle.escrow) || !sameAddress(next.settle?.escrow, payment?.payTo)) p.push("The answer names another escrow or network.");
+  // A call that came with it carries the signed verdict, its order included, field by field.
+  if (next.settle?.tx) p.push(...checkSettleTx(next, verdict, payment, account).check.problems);
   return done(p);
 }
 

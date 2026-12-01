@@ -158,6 +158,13 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
 
   const signedVerdicts = useMemo(() => new Set([...reported].filter((r) => r.startsWith("verdict:")).map((r) => r.slice(8))), [reported]);
 
+  // The latest verdict signature reported for each commitment.
+  const verdictSigs = useMemo(() => {
+    const sigs = new Map<string, Hex>();
+    for (const m of messages) if (m.role === "user" && m.metadata?.hsk?.step === "verdict") sigs.set(m.metadata.hsk.commitmentId, m.metadata.hsk.signature as Hex);
+    return sigs;
+  }, [messages]);
+
   // Card reports wait until the chat is idle, and only the current commitment's reports are sent:
   // a card from a conversation that was reset, or an old promise, cannot start a model turn.
   const outbox = useRef<Report[]>([]);
@@ -251,6 +258,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     state: commitmentId ? states.get(commitmentId) : undefined,
     confirmed: (line) => setConfirmations((cs) => placeConfirmation(cs, line, messageCount.current)),
     reported: Boolean(step && commitmentId && reported.has(`${step}:${commitmentId}`)),
+    verdictSig: commitmentId ? verdictSigs.get(commitmentId) : undefined,
     rejectedSig: commitmentId && commitmentId === flow.commitmentId ? flow.rejectedSig : null,
     chatBusy: busy,
     openWallet: () => setOpen(true),

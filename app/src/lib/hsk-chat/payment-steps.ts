@@ -52,7 +52,13 @@ export class StepError extends Error {
 }
 
 /** What the person signed and confirmed so far, kept beside the phase so that a lost answer does not lose it. */
-export type Held = { prep: Prepared | null; signature: Hex | null; confirmed: Confirmed | null };
+export type Held = {
+  prep: Prepared | null;
+  signature: Hex | null;
+  confirmed: Confirmed | null;
+  /** Since when this payment is known to be signed, though not with a signature held here. */
+  strangeSince?: number;
+};
 
 export type PayIo = {
   step: (action: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -68,6 +74,8 @@ export type PayIo = {
 };
 
 export const POLL_MS = 3_000;
+/** An HSP quote's life, with a minute to spare. */
+export const QUOTE_MS = 6 * 60_000;
 /** A submitted payment is asked about at least this long, even when the promise is about to expire. */
 export const MIN_WAIT_MS = 180_000;
 /** Answers missed in a row before the card stops asking by itself. */
@@ -206,7 +214,13 @@ async function goOn(io: PayIo, held: Held, next: PayNext, why?: string): Promise
       const { prep } = held;
       // The server takes a finalize only for exactly the prepared values, so a lost answer confirmed these.
       const confirmed = held.confirmed ?? (prep && held.signature ? { payTo: prep.payTo, payer: prep.payer, amountRaw: prep.amount.raw } : null);
-      if (!prep || !confirmed) return io.set({ kind: "stopped", message: "This payment is signed but was not submitted from here. It can be prepared again once its quote has expired, in at most five minutes.", txs: NO_TXS });
+      if (!prep || !confirmed) {
+        // Its quote is not known here. The relay takes a new request only once it has expired: not offered before then.
+        held.strangeSince ??= io.now();
+        return io.now() - held.strangeSince >= QUOTE_MS
+          ? io.set({ kind: "error", message: "This payment was signed but not submitted, and its quote has expired by now. Prepare it again and sign the new request." })
+          : io.set({ kind: "stopped", message: "This payment was signed but not submitted, and the signature is not held here. Check again in five minutes: once its quote has expired, a new request can be prepared.", txs: NO_TXS });
+      }
       held.confirmed = confirmed;
       return io.set({ kind: "confirm", prep, confirmed, message: why });
     }
