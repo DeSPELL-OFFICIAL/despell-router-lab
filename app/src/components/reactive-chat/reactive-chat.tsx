@@ -1,0 +1,205 @@
+"use client";
+
+import { useChat } from "@ai-sdk/react";
+import { DefaultChatTransport } from "ai";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import type { Hex } from "viem";
+import { PromptList, type LandingPrompt } from "@/components/landing/chat-landing";
+import { useLive } from "@/components/reactive/live";
+import { OwnerPanel } from "@/components/reactive/owner-panel";
+import { SwapPanel } from "@/components/reactive/swap-panel";
+import type { RunOutcome } from "@/lib/reactive/run";
+import type { ReactiveUIMessage } from "@/lib/reactive-chat/server";
+import type { Card, ToolName } from "@/lib/reactive-chat/tools";
+import styles from "./reactive-chat.module.css";
+
+/*
+  The /reactive chat. The person types; the server's model reads the chain
+  through its tools and answers, and the answer carries what the tools read
+  (shown under it) and, for a swap or the owner's path, a card. The card is
+  the button page's own panel: it builds, checks and signs every transaction,
+  in the person's wallet. The newest card is the live one; an earlier one
+  makes way for it. The connected wallet and the newest transaction a card
+  sent go beside the messages, never through the model.
+*/
+
+const PROMPTS: readonly LandingPrompt[] = [
+  { text: "Swap 10 USDC to ETH", mark: "SWAP" },
+  { text: "Open my pool", mark: "POOL" },
+  { text: "Why is this pool blocked?", mark: "WHY" },
+  { text: "Why was my last swap cancelled?", mark: "WHY" },
+];
+
+const TOOL_LABEL: Record<ToolName, string> = {
+  pools: "Pools read",
+  swap_card: "Quote read",
+  my_pool: "Your pool read",
+  why_pool: "Pool's mark read",
+  why_tx: "Transaction replayed",
+};
+
+type ChatState = { open: boolean; scripted: boolean } | null;
+
+function chatError(error: Error): string {
+  try {
+    const parsed = JSON.parse(error.message) as { message?: string };
+    if (parsed.message) return parsed.message;
+  } catch {
+    // not JSON
+  }
+  return "The chat did not answer. Try again in a moment, or use the buttons.";
+}
+
+/** The swap card at the amount the chat named. The amount is set first, so the panel opens on it. */
+function SwapCardAt({ amountIn, onOutcome }: { amountIn: bigint; onOutcome: (o: RunOutcome) => void }) {
+  const live = useLive();
+  const [ready, setReady] = useState(live.amountIn === amountIn);
+  if (!ready && live.amountIn === amountIn) setReady(true);
+  useEffect(() => {
+    if (!ready) live.setAmountIn(amountIn);
+    // Once, when the card opens: later the person may change the amount on the card itself.
+  }, [ready, amountIn, live]);
+  return ready ? <SwapPanel onOutcome={onOutcome} /> : <p className={styles.line}>Opening the card…</p>;
+}
+
+function CardView({ card, onOutcome }: { card: Card; onOutcome: (o: RunOutcome) => void }) {
+  if (card.kind === "swap") return <SwapCardAt amountIn={BigInt(card.amountIn)} onOutcome={onOutcome} />;
+  return <OwnerPanel onOutcome={onOutcome} />;
+}
+
+export function ReactiveChat() {
+  const live = useLive();
+  const [input, setInput] = useState("");
+  const [recentTx, setRecentTx] = useState<Hex | null>(null);
+  const [state, setState] = useState<ChatState>(null);
+  const [transport] = useState(() => new DefaultChatTransport<ReactiveUIMessage>({ api: "/api/reactive/chat" }));
+  const { messages, sendMessage, status, error, stop, setMessages } = useChat<ReactiveUIMessage>({ transport });
+  const busy = status === "submitted" || status === "streaming";
+  const endRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/reactive/chat")
+      .then((r) => r.json() as Promise<ChatState>)
+      .then((s) => alive && setState(s))
+      .catch(() => alive && setState({ open: false, scripted: false }));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (messages.length > 0) endRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [messages.length]);
+
+  const closed = state !== null && !state.open;
+  const send = (text: string) => {
+    const t = text.trim();
+    if (!t || busy || closed) return;
+    void sendMessage({ text: t }, { body: { ...(live.account ? { account: live.account } : {}), ...(recentTx ? { recentTx } : {}) } });
+    setInput("");
+  };
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    send(input);
+  };
+
+  // The newest card is the live one.
+  let liveCard: string | null = null;
+  for (const m of messages) if (m.parts.some((p) => p.type === "data-card")) liveCard = m.id;
+
+  return (
+    <section className={styles.chat} aria-label="Chat" data-panel="chat">
+      {messages.length === 0 ? (
+        <>
+          <p className={styles.line}>
+            Ask in your own words. The answers read the chain; the cards are signed in your wallet.
+          </p>
+          <PromptList prompts={PROMPTS} disabled={closed || busy} onPick={send} />
+        </>
+      ) : (
+        <div className={styles.bar}>
+          <span className={styles.line}>{messages.length} messages</span>
+          <button type="button" className="ds-btn" onClick={() => setMessages([])} disabled={busy}>
+            New chat
+          </button>
+        </div>
+      )}
+      <div className={styles.log} aria-live="polite">
+        {messages.map((m) => (
+          <div key={m.id} className={styles.msg} data-role={m.role}>
+            {m.parts.map((p, i) => {
+              if (p.type === "text") return p.text.trim() ? <p key={i} className={styles.bubble}>{p.text}</p> : null;
+              if (p.type === "data-reads") {
+                const { results, replaced } = p.data;
+                return (
+                  <details key={i} className={styles.reads} data-row="reads">
+                    <summary>
+                      Read from the chain: {results.map((r) => TOOL_LABEL[r.tool] ?? r.tool).join(", ")}
+                      {results.some((r) => r.simulated) ? " · Simulated" : ""}
+                    </summary>
+                    {replaced ? <p className={`${styles.line} ${styles.replaced}`}>The model&apos;s words had a number these reads do not have, so the reads are shown in its place.</p> : null}
+                    <ul>
+                      {results.flatMap((r, j) =>
+                        r.say.map((s, k) => (
+                          <li key={`${j}-${k}`}>
+                            {k === 0 ? <span className={styles.readsTool}>{r.tool} · </span> : null}
+                            {s}
+                          </li>
+                        )),
+                      )}
+                    </ul>
+                  </details>
+                );
+              }
+              if (p.type === "data-card") {
+                if (m.id !== liveCard) return <p key={i} className={styles.line}>This card made way for the newer one below.</p>;
+                return <CardView key={`${m.id}-card`} card={p.data} onOutcome={(o) => setRecentTx(o.hash)} />;
+              }
+              return null;
+            })}
+          </div>
+        ))}
+        {status === "submitted" ? (
+          <p className={styles.line} role="status">
+            Reading the chain…
+          </p>
+        ) : null}
+        {error ? (
+          <p className={`${styles.line} ${styles.error}`} role="alert">
+            {chatError(error)}
+          </p>
+        ) : null}
+        <div ref={endRef} />
+      </div>
+      <form className={styles.composer} onSubmit={onSubmit}>
+        <label htmlFor="reactive-input" className="lab-sr-only">
+          Ask the Reactive platform
+        </label>
+        <input
+          id="reactive-input"
+          className={styles.input}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder={closed ? "LLM not configured: use the buttons" : "Swap 10 USDC to ETH, open my pool, why…"}
+          maxLength={400}
+          disabled={closed}
+          autoComplete="off"
+        />
+        {busy ? (
+          <button type="button" className={styles.send} aria-label="Stop" onClick={() => void stop()}>
+            ■
+          </button>
+        ) : (
+          <button type="submit" className={styles.send} aria-label="Send" disabled={closed || !input.trim()}>
+            ↑
+          </button>
+        )}
+      </form>
+      <p className={styles.foot}>
+        {state === null ? "Checking the model…" : !state.open ? "LLM not configured" : state.scripted ? "Scripted model (no LLM key, local only)" : "Model: the same as the /hsk chat"} · Every number in an answer is
+        checked against what the tools read. The chat never signs or sends; you sign on the card.
+      </p>
+    </section>
+  );
+}

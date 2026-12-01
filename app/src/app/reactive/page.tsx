@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ForApps } from "@/components/reactive/for-apps";
-import { ReactiveApp } from "@/components/reactive/reactive-app";
+import { ReactiveHome } from "@/components/reactive-chat/reactive-home";
 import { isOpen } from "@/lib/open-tracks";
 import { PLATFORM } from "@/lib/reactive/deployment";
 import styles from "./page.module.css";
@@ -29,7 +29,7 @@ export default function Page() {
           <Link href="/reactive/proof">Every change, reaction and mark, read from the chain →</Link>
         </p>
       </header>
-      <ReactiveApp />
+      <ReactiveHome />
       <ForApps platform={PLATFORM} />
     </main>
   );
