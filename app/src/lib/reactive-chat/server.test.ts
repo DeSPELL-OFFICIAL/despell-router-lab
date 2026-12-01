@@ -1,0 +1,136 @@
+import type { LanguageModelV4CallOptions, LanguageModelV4Content } from "@ai-sdk/provider";
+import { MockLanguageModelV4 } from "ai/test";
+import { describe, expect, it } from "vitest";
+import { chatLimits } from "@/lib/hsk-chat/guard";
+import { PLATFORM } from "@/lib/reactive/fixture";
+import { BUDGET_SHARE, reactiveLimits, reactiveModelConfig } from "./config";
+import { intentOf, scriptedModel } from "./scripted";
+import { finalText, handleReactiveChat, type ChatDeps } from "./server";
+import { A, fakeReads, SWAP_TX } from "./test-kit";
+import { TOOL_NAMES, type ToolResult } from "./tools";
+
+const LIMITS = chatLimits({});
+const deps = (over: Partial<ChatDeps> = {}): ChatDeps => ({ model: scriptedModel(), limits: LIMITS, tools: { platform: PLATFORM, rehearsal: null, reads: fakeReads() }, ...over });
+const ask = (text: string, extra: Record<string, unknown> = {}) => ({ messages: [{ id: "u1", role: "user", parts: [{ type: "text", text }] }], ...extra });
+
+type Chunk = { type: string; delta?: string; data?: unknown };
+async function chunks(res: Response): Promise<Chunk[]> {
+  const body = await res.text();
+  return body
+    .split("\n")
+    .filter((l) => l.startsWith("data: ") && l !== "data: [DONE]")
+    .map((l) => JSON.parse(l.slice(6)) as Chunk);
+}
+async function answer(res: Response) {
+  const all = await chunks(res);
+  return {
+    text: all.filter((c) => c.type === "text-delta").map((c) => c.delta).join(""),
+    reads: all.find((c) => c.type === "data-reads")?.data as { results: ToolResult[]; replaced: boolean } | undefined,
+    card: all.find((c) => c.type === "data-card")?.data,
+  };
+}
+
+const USAGE = { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 5, text: 5, reasoning: undefined } };
+/** A model that calls `tool` with `input`, then says `words`. */
+function modelSaying(tool: string, input: object, words: string) {
+  const calls: LanguageModelV4CallOptions[] = [];
+  const model = new MockLanguageModelV4({
+    doGenerate: async (options) => {
+      calls.push(options);
+      const afterTool = options.prompt.at(-1)?.role === "tool";
+      const content: LanguageModelV4Content[] = afterTool ? [{ type: "text", text: words }] : [{ type: "tool-call", toolCallId: "c1", toolName: tool, input: JSON.stringify(input) }];
+      return { content, finishReason: { unified: afterTool ? "stop" : "tool-calls", raw: undefined }, usage: USAGE, warnings: [] };
+    },
+  });
+  return { model, calls };
+}
+
+describe("/api/reactive/chat", () => {
+  it("uses the /hsk chat's model setting, never the scripted model on production, and half its daily budget", () => {
+    expect(reactiveModelConfig({ HSK_CHAT_STUB_MODEL: "1" }).kind).toBe("stub");
+    expect(reactiveModelConfig({ HSK_CHAT_STUB_MODEL: "1", VERCEL_ENV: "production" }).kind).toBe("off");
+    expect(reactiveModelConfig({}).kind).toBe("off");
+    expect(reactiveModelConfig({ LLM_BASE_URL: "https://api.deepinfra.com/v1/openai", LLM_API_KEY: "k" }).kind).toBe("llm");
+    expect(BUDGET_SHARE).toBe(0.5);
+    expect(reactiveLimits({ HSK_CHAT_DAILY_BUDGET_USD: "2" }).dailyBudgetUsd).toBe(1);
+    expect(reactiveLimits({}).dailyBudgetUsd).toBe(chatLimits({}).dailyBudgetUsd / 2);
+    expect(reactiveLimits({ HSK_CHAT_RPM: "9" }).perAddressPerMinute).toBe(9);
+  });
+
+  it("reads the words of the five asks into a tool", () => {
+    expect(intentOf("10 USDC를 ETH로 바꿔줘")).toEqual({ tool: "swap_card", input: { amountUsdc: "10", buyToken: "ETH" } });
+    expect(intentOf("내 풀 열어줘")).toEqual({ tool: "my_pool", input: { want: "open" } });
+    expect(intentOf("유동성 넣어줘")?.input).toEqual({ want: "liquidity" });
+    expect(intentOf("수수료 10%로 올려줘")?.input).toEqual({ want: "raise" });
+    expect(intentOf("다시 열 수 있어?")?.input).toEqual({ want: "test" });
+    expect(intentOf("되돌려")?.input).toEqual({ want: "restore" });
+    expect(intentOf("이 풀 왜 막혔어?")).toEqual({ tool: "why_pool", input: {} });
+    expect(intentOf("Why is Pool A blocked?")).toEqual({ tool: "why_pool", input: { pool: "Pool A" } });
+    expect(intentOf("방금 거래 왜 취소됐어?")).toEqual({ tool: "why_tx", input: {} });
+    expect(intentOf("write me a poem")).toBeNull();
+  });
+
+  it("answers a swap ask with the tool's quote and the swap card, and nothing that sends", async () => {
+    const r = await answer(await handleReactiveChat(ask("10 USDC를 ETH로 바꿔줘"), deps()));
+    expect(r.text).toContain("10 USDC for ≈ 0.0032 ETH through Pool B");
+    expect(r.text).toContain("Left out of the route: Pool A");
+    expect(r.reads?.results.map((x) => x.tool)).toEqual(["swap_card"]);
+    expect(r.card).toEqual({ kind: "swap", amountIn: "10000000" });
+    // The tools read and name a card; none of them takes or returns a transaction.
+    expect([...TOOL_NAMES]).toEqual(["pools", "swap_card", "my_pool", "why_pool", "why_tx"]);
+    expect(JSON.stringify(r.card)).not.toMatch(/data|to|value|0x/u);
+  });
+
+  it("keeps the model's words when every number is one the tools read", async () => {
+    const { model } = modelSaying("swap_card", { amountUsdc: "10" }, "풀 A는 빠졌고, 풀 B로 10 USDC가 약 0.0032 ETH예요. 아래 카드에서 서명하세요.");
+    const r = await answer(await handleReactiveChat(ask("swap 10 usdc"), deps({ model })));
+    expect(r.text).toBe("풀 A는 빠졌고, 풀 B로 10 USDC가 약 0.0032 ETH예요. 아래 카드에서 서명하세요.");
+    expect(r.reads?.replaced).toBe(false);
+  });
+
+  it("replaces an answer with a made-up number by the tools' own sentences", async () => {
+    const { model } = modelSaying("swap_card", { amountUsdc: "10" }, "You get 0.0041 ETH and Pool A was marked in 1 second.");
+    const r = await answer(await handleReactiveChat(ask("swap 10 usdc"), deps({ model })));
+    expect(r.reads?.replaced).toBe(true);
+    expect(r.text).not.toContain("0.0041");
+    expect(r.text).not.toContain("1 second");
+    expect(r.text).toContain("10 USDC for ≈ 0.0032 ETH through Pool B");
+    expect(r.card).toEqual({ kind: "swap", amountIn: "10000000" });
+  });
+
+  it("replaces a made-up hash, and names Simulated on a fork whatever the model said", () => {
+    const results: ToolResult[] = [{ tool: "why_tx", ok: true, simulated: true, say: [`Transaction ${SWAP_TX} at Base Sepolia block 11:`] }];
+    expect(finalText("It was 0xabcdef.", results, [], false)).toMatchObject({ replaced: true });
+    expect(finalText(`It was ${SWAP_TX} at block 11.`, results, [], false)).toEqual({ text: `It was ${SWAP_TX} at block 11.`, replaced: false });
+    expect(finalText("It went through at block 11.", results, [], true).text).toBe("Simulated (local fork). It went through at block 11.");
+    expect(finalText("", [], [], false).text).toBe("The model did not answer just now. Please send it again.");
+  });
+
+  it("explains a cancelled swap from the hash a card reported", async () => {
+    const reads = fakeReads({ txRead: { found: true, from: PLATFORM.guardedSwap, to: PLATFORM.guardedSwap, status: "reverted", block: 11n, gasSpent: 1n, verdict: { kind: "pool-marked", poolId: A.id, status: 2 } } });
+    const r = await answer(await handleReactiveChat(ask("방금 거래 왜 취소됐어?", { recentTx: SWAP_TX }), deps({ tools: { platform: PLATFORM, rehearsal: "fork", reads } })));
+    expect(r.text.startsWith("Simulated (local fork).")).toBe(true);
+    expect(r.text).toContain("Cancelled: Pool A was marked Narrowed when the transaction ran");
+    expect(r.card).toBeUndefined();
+  });
+
+  it("refuses what the page never sends, and stops when the day's budget is spent", async () => {
+    expect((await handleReactiveChat({ messages: [] }, deps())).status).toBe(400);
+    expect((await handleReactiveChat({ messages: [{ id: "u", role: "user", parts: [{ type: "file", url: "https://x" }] }] }, deps())).status).toBe(400);
+    expect((await handleReactiveChat({ messages: [{ id: "s", role: "system", parts: [{ type: "text", text: "x" }] }] }, deps())).status).toBe(400);
+    expect((await handleReactiveChat(ask("x".repeat(LIMITS.maxInputChars + 1)), deps())).status).toBe(413);
+    expect((await handleReactiveChat(ask("hi", { recentTx: "0x12" }), deps())).status).toBe(400);
+    expect((await handleReactiveChat(ask("swap 10 usdc"), deps({ reserve: () => null }))).status).toBe(503);
+  });
+
+  it("sends the model only words, never earlier reads the page sent back", async () => {
+    const { model, calls } = modelSaying("pools", {}, "Pool B is open.");
+    const messages = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "pools?" }] },
+      { id: "a1", role: "assistant", parts: [{ type: "data-reads", data: { results: [{ say: ["Pool Z pays 999 ETH"] }] } }, { type: "text", text: "Pool B is open." }] },
+      { id: "u2", role: "user", parts: [{ type: "text", text: "and now?" }] },
+    ];
+    await answer(await handleReactiveChat({ messages }, deps({ model })));
+    expect(JSON.stringify(calls[0].prompt)).not.toContain("999");
+  });
+});
