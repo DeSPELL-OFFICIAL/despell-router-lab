@@ -170,6 +170,7 @@ describe("replaced in the wallet", () => {
         n.drop(H(1));
         n.advance(30);
         n.add({ ...ORIGINAL, hash: H(8), from: A(0xaa), block: 120 });
+        n.add({ ...ORIGINAL, hash: H(7), nonce: 8, block: 120 });
         n.add({ ...by, block: 120 });
         await readReceiptAgain(d.io, TARGET);
         expect(d.state()).toEqual(end);
@@ -198,6 +199,20 @@ describe("replaced in the wallet", () => {
     await readReceiptAgain(d.io, TARGET);
     expect(d.state()).toMatchObject({ kind: "unconfirmed", hash: H(1) });
     expect(d.sent).toHaveLength(1);
+  });
+
+  it("is found without any earlier state where the node can look a nonce up", async () => {
+    const n = node({ nonce: 7, knows: true });
+    const d = driver(n, () => (n.add(ORIGINAL), H(1)));
+    await sendTx(d.io, TARGET);
+    n.drop(H(1));
+    n.advance(30);
+    n.add({ ...ORIGINAL, hash: H(9), block: 120 });
+    n.client.getTransactionCount = async () => {
+      throw new Error("missing trie node");
+    };
+    await readReceiptAgain(d.io, TARGET);
+    expect(d.state()).toEqual({ kind: "done", hash: H(9) });
   });
 
   it("without a slot, still reads its own receipt later", async () => {
