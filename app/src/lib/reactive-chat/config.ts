@@ -3,9 +3,11 @@ import { chatLimits, chatModelConfig, type ChatLimits, type ChatModelConfig } fr
 /*
   The model and the limits: the /hsk chat's own settings (guard.ts), read
   the same way, so this chat needs no setting of its own. The key is the
-  same, so its daily spend is shared: this chat may spend only a part of the
-  /hsk chat's daily budget, and keeps its own counters (the route makes its
-  own gate and budget).
+  same, but the counters are this chat's own (the route makes its own gate
+  and budget), so the two do not eat each other's limits. This chat's daily
+  budget is a part of the /hsk chat's, on top of it: with the share at a
+  half, the key may spend up to 1.5 times the /hsk budget in one day, and
+  each chat has its own requests per minute.
 */
 
 /** This chat's part of the /hsk chat's daily model budget. */

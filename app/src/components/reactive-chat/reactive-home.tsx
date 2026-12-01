@@ -23,19 +23,24 @@ type View = "chat" | "buttons";
 const subscribe = (fn: () => void) => {
   window.addEventListener("popstate", fn);
   window.addEventListener("reactive-view", fn);
+  window.addEventListener("hashchange", fn);
   return () => {
+    window.removeEventListener("hashchange", fn);
     window.removeEventListener("popstate", fn);
     window.removeEventListener("reactive-view", fn);
   };
 };
-const viewNow = (): View => (new URLSearchParams(window.location.search).get("view") === "buttons" ? "buttons" : "chat");
+// The button page's own #pool link still opens it.
+const viewNow = (): View => (new URLSearchParams(window.location.search).get("view") === "buttons" || window.location.hash === "#pool" ? "buttons" : "chat");
 
 function setView(view: View) {
   const params = new URLSearchParams(window.location.search);
   if (view === "buttons") params.set("view", "buttons");
   else params.delete("view");
   const q = params.toString();
-  window.history.replaceState(null, "", `${window.location.pathname}${q ? `?${q}` : ""}${window.location.hash}`);
+  // Leaving the buttons drops #pool too, or the hash would bring them back.
+  const hash = view === "chat" && window.location.hash === "#pool" ? "" : window.location.hash;
+  window.history.replaceState(null, "", `${window.location.pathname}${q ? `?${q}` : ""}${hash}`);
   window.dispatchEvent(new Event("reactive-view"));
 }
 

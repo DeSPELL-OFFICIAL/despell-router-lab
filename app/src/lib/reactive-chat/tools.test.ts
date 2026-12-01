@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fresh, OWNER, PLATFORM, pool, T } from "@/lib/reactive/fixture";
+import { UNISWAP } from "@/lib/reactive/platform";
 import { A, B, BOARD, CHANGE_TX, ctxWith, fakeReads, SWAP_TX } from "./test-kit";
 import { findNamed, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool } from "./tools";
 
@@ -82,6 +83,10 @@ describe("the chat's tools", () => {
     expect(sim.simulated).toBe(true);
     expect(text(sim)).toContain("simulated: on this local fork");
     expect((await whyPoolTool(ctxWith(), { pool: "Pool Q" })).ok).toBe(false);
+    // The wallet's newest closed pool, as the owner card shows it.
+    const older = pool(2, { owner: OWNER, mark: { status: 2, markedAt: T - 50, change: 1 }, change: 1 });
+    const newer = pool(3, { owner: OWNER, mark: { status: 2, markedAt: T - 5, change: 1 }, change: 1 });
+    expect(text(await whyPoolTool(ctxWith({ account: OWNER, reads: fakeReads({ pools: [B, older, newer] }) }), {}))).toContain("Pool D is Narrowed");
   });
 
   it("say why a swap was cancelled only as the replay found, with the fee spent", async () => {
@@ -94,6 +99,8 @@ describe("the chat's tools", () => {
     expect(text(unsure)).not.toContain("Cancelled");
     expect((await whyTxTool(ctxWith(), {})).ok).toBe(false);
     expect((await whyTxTool(ctxWith(), { hash: "0x12" })).ok).toBe(false);
+    const liquidity = await whyTxTool(ctxWith({ reads: fakeReads({ txRead: { ...reverted, to: UNISWAP.positionManager, verdict: { kind: "contract-error" as const, name: "DeadlinePassed", args: [] } } }) }), { hash: SWAP_TX });
+    expect(text(liquidity)).toContain("DeadlinePassed");
     const elsewhere = await whyTxTool(ctxWith({ reads: fakeReads({ txRead: { ...reverted, to: OWNER } }) }), { hash: SWAP_TX });
     expect(text(elsewhere)).toContain("not sent to this platform's contracts");
   });

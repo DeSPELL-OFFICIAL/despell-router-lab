@@ -2,7 +2,7 @@ import { isAddressEqual, type Address, type Hex } from "viem";
 import { bestQuote, isOpenPool, leftOutPools, poolName, poolsOf, sameId, stateLine, type Board, type Pool } from "@/lib/reactive/board";
 import { feeText } from "@/lib/reactive/card";
 import { ownerNow, STEP_TITLE, STEP_WHAT, OUTCOME_TEXT, type Now, type StepId } from "@/lib/reactive/owner";
-import type { Platform } from "@/lib/reactive/platform";
+import { UNISWAP, type Platform } from "@/lib/reactive/platform";
 import { changeFor, passedOnce, type PoolTrace } from "@/lib/reactive/pool-trace";
 import type { OwnerRead, Params } from "@/lib/reactive/reads";
 import type { RevertVerdict } from "@/lib/reactive/revert";
@@ -260,8 +260,10 @@ export async function whyPoolTool(ctx: ToolContext, input: { pool?: string }): P
   let pool = input.pool ? findNamed(board, input.pool) : undefined;
   if (input.pool && !pool) return no("why_pool", ctx, "No pool by that name is on the watched hook. The pools are named Pool A, Pool B and so on.");
   if (!pool) {
-    const mine = ctx.account ? board.pools.filter((p) => isAddressEqual(p.owner, ctx.account!) && !isOpenPool(p)) : [];
-    const closed = [...mine, ...leftOutPools(board), ...board.pools.filter((p) => !isOpenPool(p))];
+    // Newest first, as the owner card shows the wallet's newest pool.
+    const newest = (pools: readonly Pool[]) => [...pools].sort((a, b) => b.index - a.index);
+    const mine = ctx.account ? newest(board.pools.filter((p) => isAddressEqual(p.owner, ctx.account!) && !isOpenPool(p))) : [];
+    const closed = [...mine, ...newest(leftOutPools(board)), ...newest(board.pools.filter((p) => !isOpenPool(p)))];
     pool = closed[0];
   }
   if (!pool) return ok("why_pool", ctx, [`Read at Base Sepolia block ${board.block}: every pool is open; none is marked.`], factsOf(board.pools));
@@ -279,7 +281,8 @@ export async function whyPoolTool(ctx: ToolContext, input: { pool?: string }): P
     say.push(`PoolGuard marked ${name} ${statusName(pool.mark.status)}${pool.mark.reason ? ` (reason: ${pool.mark.reason})` : ""}. GuardedSwap refuses a pool marked Narrowed or worse inside the transaction.`);
   }
   const trace = await ctx.reads.trace(pool.id).catch(() => null);
-  const change = changeFor(trace, pool.mark.originTx);
+  // A change not reported yet is the newest one, not the one behind the mark in force.
+  const change = pool.change > pool.mark.change ? (trace?.changes.find((c) => c.change.change === pool.change) ?? null) : changeFor(trace, pool.mark.originTx);
   if (change) say.push(...changeWords(change, ctx.rehearsal !== null));
   else say.push(trace ? "The change behind it is older than the logs read here." : "The pool's logs could not be read just now.");
   say.push("Marks only tighten: setting the fee back does not open the pool; only passing the test does.");
@@ -312,7 +315,8 @@ export async function whyTxTool(ctx: ToolContext, input: { hash?: string }): Pro
   if (!read) return no("why_tx", ctx, NOT_READ);
   if (!read.found) return ok("why_tx", ctx, [`Transaction ${hash} is not on Base Sepolia${ctx.rehearsal ? " (this local fork)" : ""}.`], none);
   const p = ctx.platform;
-  const ours = read.to !== null && [p.guardedSwap, p.hook, p.tester, p.guard].some((a) => isAddressEqual(a, read.to!));
+  // The cards send to these, and the owner card's liquidity steps to Uniswap's PositionManager.
+  const ours = read.to !== null && [p.guardedSwap, p.hook, p.tester, p.guard, UNISWAP.positionManager].some((a) => isAddressEqual(a, read.to!));
   const say = [`Transaction ${hash}${read.block !== null ? ` at Base Sepolia block ${read.block}` : ""}:`];
   if (!ours) {
     say.push("It was not sent to this platform's contracts, so there is nothing here to explain about it.");

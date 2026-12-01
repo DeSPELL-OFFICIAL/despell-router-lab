@@ -69,6 +69,7 @@ describe("/api/reactive/chat", () => {
     expect(intentOf("방금 거래 왜 취소됐어?")).toEqual({ tool: "why_tx", input: {} });
     expect(intentOf("write me a poem")).toBeNull();
     expect(intentOf("비트코인 시세 알려 주고 시 한 편 써 줘")).toBeNull();
+    expect(intentOf("풀에 대한 시 한 편 써 줘")).toBeNull();
     expect(intentOf("Pool B quote for 5 USDC")).toEqual({ tool: "pools", input: { amountUsdc: "5" } });
   });
 

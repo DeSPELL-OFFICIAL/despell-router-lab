@@ -17,7 +17,7 @@ const HEX64 = /0x[0-9a-f]{64}/iu;
 export function intentOf(text: string): { tool: ToolName; input: Record<string, unknown> } | null {
   const t = text.toLowerCase();
   // Another coin, or nothing to do with the platform: no tool, the one-line answer of what it can do.
-  if (/비트코인|bitcoin|\bbtc\b|\bsol(?:ana)?\b|도지|doge|\bpoem\b|\b시\s*(?:한\s*편|써)|날씨|weather|주식|stock/u.test(t)) return null;
+  if (/비트코인|bitcoin|\bbtc\b|\bsol(?:ana)?\b|도지|doge|\bpoem\b|(?:^|\s)시\s*(?:한\s*편|써|를\s*써)|날씨|weather|주식|stock/u.test(t)) return null;
   const hash = HEX64.exec(text)?.[0];
   const why = /왜|why|how come|이유/u.test(t);
   if (hash || (why && /취소|cancel|revert|되돌려졌|되돌아|fail|실패|거래|trade|swap/u.test(t))) return { tool: "why_tx", input: hash ? { hash } : {} };

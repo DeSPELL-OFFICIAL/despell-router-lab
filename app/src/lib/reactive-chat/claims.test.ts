@@ -36,6 +36,7 @@ describe("what the model says is what the tools read", () => {
     caught("Pool A is open.", []);
     caught("Your pool is open now.", []);
     caught("The pool is narrowed.", []);
+    clean("When a pool is narrowed, GuardedSwap refuses it.", []);
     caught("풀이 지금 열려 있어요.", []);
     caught("Your swap was cancelled.", []);
     clean("I can quote a USDC to ETH swap, open your pool or say why a pool is marked, on a Uniswap v4 hook.", []);
@@ -50,6 +51,7 @@ describe("what the model says is what the tools read", () => {
   it("gives a listed pool the claim said of the list, and reads past marks, quotes and spacing", async () => {
     const r = [await poolsTool(ctxWith(), {})];
     for (const t of ["Pool A and Pool B are open.", "Pool A, Pool B are both open.", "풀 A와 풀 B 모두 열려 있어요.", "**Pool A** is open.", "Pool\u200B A is open.", "Pool A is ‘open’.", "Pool B isn’t open.", "Pool B aren't open.", "The pools are open."]) caught(t, r);
+    for (const t of ["Both Pool A and B are open.", "Pool B, like Pool A, is open.", "Pool A is opened.", "Pool A has reopened.", "Pool A is unblocked.", "Pool A is fine to use, it is open again."]) caught(t, r);
     for (const t of ["The pools are on one hook.", "Open a pool and add liquidity.", "Pool B isn’t narrowed.", "Pool A and Pool B are both on the hook; Pool B is open."]) clean(t, r);
   });
 
@@ -74,7 +76,7 @@ describe("what the model says is what the tools read", () => {
     caught("It was cancelled.", went);
     const mine = pool(2, { owner: OWNER });
     const fails = [await ownerTool(ctxWith({ account: OWNER, reads: fakeReads({ pools: [mine], ownerRead: { preview: { outcome: "FeeTooHigh", retryAt: null, lossBps: 0 }, fillsTrial: true, trialOut: 1n, block: 10n } }) }), { want: "test" })];
-    caught("The test passes now.", fails);
-    caught("지금 시험을 통과할 수 있어요.", fails);
+    for (const t of ["The test passes now.", "The test will pass now.", "Your pool passes the test now.", "The test is passing.", "You can reopen it now.", "Send the test now and it will open Pool C.", "지금 시험을 통과할 수 있어요.", "지금 다시 열 수 있어요."]) caught(t, fails);
+    for (const t of ["The test would not pass now.", "If it passes, PoolGuard opens the pool.", "Only passing the test opens a narrowed pool."]) clean(t, fails);
   });
 });

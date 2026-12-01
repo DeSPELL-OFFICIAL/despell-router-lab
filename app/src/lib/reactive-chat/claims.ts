@@ -49,7 +49,7 @@ const nameOf = (m: RegExpMatchArray) => {
 const NEG = "(?:\\bnot|n't|\\bnever|\\bcannot be|\\bno longer)";
 const NOT_OPEN = new RegExp(`${NEG}\\s+(?:\\w+\\s+)?open\\b`, "iu");
 const NOT_OPEN_KO = /열려\s?있지\s?않|열리지\s?않|안\s?열/iu;
-const IS_OPEN = /\bopen\b(?!\s+again)|열려\s?있|열린|열렸|정상/iu;
+const IS_OPEN = /(?<!\b(?:can|could|will|would|may|might|to|only)\s+(?:be\s+)?)\b(?:re)?open(?:ed|s)?\b|\bunblocked\b|열려\s?있|열린|열렸|정상/iu;
 const NOT_CLOSED = new RegExp(`${NEG}\\s+(?:\\w+\\s+)?(?:narrowed|blocked|marked|left out)\\b`, "iu");
 const NOT_CLOSED_KO = /막히지\s?않|좁혀지지\s?않|빠지지\s?않/iu;
 const IS_CLOSED = /\b(?:narrowed|blocked|closed|left out)\b|막혔|막혀|막힌|차단|좁혀|좁아|빠졌|빠져|제외/iu;
@@ -65,10 +65,19 @@ function saysOf(text: string): { open: boolean; closed: boolean } {
 }
 
 /** A state said of no named pool, only where the words are plainly a state ("is open", "열려 있"). */
+// "why a pool is marked", "when a pool is narrowed": how the platform works, not a state read.
+const PLAIN_CLOSED = /(?<!\b(?:a|any|each|every|why|when|if|once|until)\s+(?:\w+\s+)?)\b(?:is|are|was|were|it's|now|still|stays?)\s+(?:now\s+|still\s+)?(?:narrowed|blocked|closed|left out|marked)\b|막혔|막혀\s?있|차단됐|빠졌|빠져\s?있/iu;
 const PLAIN_OPEN = /\b(?:is|are|it's|now|currently|already|still|stays?)\s+(?:now\s+|already\s+|still\s+)?open\b|열려\s?있(?!지)|열렸/iu;
+
+/** "Pool A and B", "Pool A, B or C": every letter is a pool. */
+const expandLists = (text: string) =>
+  text.replace(/\b([Pp]ool)\s+([A-Z])((?:\s*(?:,|and|or|&|와|과)\s*[A-Z]\b)+)/gu, (_m, word: string, first: string, rest: string) =>
+    `${word} ${first}${rest.replace(/([A-Z])\b/gu, `${word} $1`)}`,
+  );
 
 function poolClaims(text: string, facts: Facts): string[] {
   const bad: string[] = [];
+  text = expandLists(text);
   const states = Object.values(facts.pools);
   for (const sentence of text.split(/(?<=[.!?。])\s+|[\n;]/u)) {
     const marks = [...sentence.matchAll(POOL)];
@@ -76,12 +85,12 @@ function poolClaims(text: string, facts: Facts): string[] {
     // Said of no pool by name: every pool read must agree with it.
     const isOpen = (s: string) => s === "Open" || s === "Small cap";
     if (PLAIN_OPEN.test(lead) && !notOpenIn(lead) && (states.length === 0 || !states.every(isOpen))) bad.push(`open: ${lead.trim()}`);
-    if (saysOf(lead).closed && (states.length === 0 || states.some(isOpen))) bad.push(`closed: ${lead.trim()}`);
-    // "Pool A and Pool B are open": a pool whose own words say nothing takes the claim of the next one that does.
+    if (PLAIN_CLOSED.test(lead) && !notClosedIn(lead) && (states.length === 0 || states.some(isOpen))) bad.push(`closed: ${lead.trim()}`);
+    // "Pool A and Pool B are open", "Pool B, like Pool A, is open": a pool whose own words say nothing takes what the rest of the sentence says.
     const slices = marks.map((m, i) => ({ name: nameOf(m), said: sentence.slice(m.index, marks[i + 1]?.index ?? sentence.length) }));
     for (let i = slices.length - 2; i >= 0; i--) {
-      const own = slices[i].said.replace(POOL, " ");
-      if (!/[A-Za-z가-힣]{3,}/u.test(own.replace(/\b(?:and|or|both|as well as|nor|with)\b|및|그리고|와|과|이랑|하고|랑|도|는|은|이|가/giu, " "))) slices[i].said += slices[i + 1].said;
+      const own = saysOf(slices[i].said);
+      if (!own.open && !own.closed) slices[i].said += slices[i + 1].said;
     }
     for (const { name, said } of slices) {
       const state = facts.pools[name];
@@ -100,8 +109,13 @@ function poolClaims(text: string, facts: Facts): string[] {
 const CANCELLED = /\bcancel(?:l?ed)\b|취소/iu;
 const REVERTED = /\breverted\b|\bfailed\b|실패/iu;
 const WENT = /\bwent through\b|\bsucceeded\b|\bsuccessful(?:ly)?\b|성공|체결/iu;
-const TEST_PASSES = /\b(?:test (?:now )?passes|passes now|would pass|has passed|have passed)\b|(?:지금|이제)[^.]*통과(?!해야|하면|하지)|통과했/iu;
-const TEST_NOT = /\bwould not pass\b|\b(?:doesn't|does not) pass\b|통과하지|통과 못/iu;
+/** Said as the test's outcome; "if it passes" and "only passing the test" are how the platform works, not an outcome. */
+const COND = "(?<!\\b(?:if|once|when|until|unless|only)\\s+(?:it|the test|the trial|your pool|the pool)?\\s*)";
+const TEST_PASSES = new RegExp(
+  `${COND}\\b(?:will|would|can|could|should)\\s+pass\\b|${COND}\\bpass(?:es|ing)\\b(?!\\s+the test\\s+(?:does|opens|reopens))|\\bha(?:s|ve) passed\\b|\\breopen(?:ed)?\\s+(?:it|the pool|your pool|pool [A-Z])?\\s*now\\b|\\bwill (?:re)?open (?:it|the pool|your pool|pool [A-Z])\\b|(?:지금|이제|바로)[^.]*(?:통과|다시\\s*열)(?!해야|하면|하지|못)|통과했|통과할\\s*(?:수|거)|통과돼|통과됩`,
+  "iu",
+);
+const TEST_NOT = /\b(?:would|will|can|could|does|do)\s*(?:not|n't)\s+pass\b|\bnot passing\b|\bfails?\b the test|통과하지|통과\s*못|통과\s*안/iu;
 
 /** One way to write the same words: no zero-width or markdown marks, plain quotes, NFKC digits and letters. */
 export function plain(text: string): string {

@@ -76,6 +76,18 @@ export function ReactiveChat() {
   const { messages, sendMessage, status, error, stop, setMessages } = useChat<ReactiveUIMessage>({ transport });
   const busy = status === "submitted" || status === "streaming";
   const endRef = useRef<HTMLDivElement>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+  // A card waiting on the wallet or the chain: a newer card or a new chat would unmount it and lose its outcome.
+  const [cardBusy, setCardBusy] = useState(false);
+  useEffect(() => {
+    const log = logRef.current;
+    if (!log) return;
+    const read = () => setCardBusy(log.querySelector('[data-phase="signing"], [data-phase="unconfirmed"]') !== null);
+    const watch = new MutationObserver(read);
+    watch.observe(log, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-phase"] });
+    read();
+    return () => watch.disconnect();
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -95,7 +107,7 @@ export function ReactiveChat() {
   const closed = state !== null && !state.open;
   const send = (text: string) => {
     const t = text.trim();
-    if (!t || busy || closed) return;
+    if (!t || busy || closed || cardBusy) return;
     void sendMessage({ text: t }, { body: { ...(live.account ? { account: live.account } : {}), ...(recentTx ? { recentTx } : {}) } });
     setInput("");
   };
@@ -115,17 +127,17 @@ export function ReactiveChat() {
           <p className={styles.line}>
             Ask in your own words. The answers read the chain; the cards are signed in your wallet.
           </p>
-          <PromptList prompts={PROMPTS} disabled={closed || busy} onPick={send} />
+          <PromptList prompts={PROMPTS} disabled={closed || busy || cardBusy} onPick={send} />
         </>
       ) : (
         <div className={styles.bar}>
           <span className={styles.line}>{messages.length} messages</span>
-          <button type="button" className="ds-btn" onClick={() => setMessages([])} disabled={busy}>
+          <button type="button" className="ds-btn" onClick={() => setMessages([])} disabled={busy || cardBusy}>
             New chat
           </button>
         </div>
       )}
-      <div className={styles.log} aria-live="polite">
+      <div ref={logRef} className={styles.log} aria-live="polite">
         {messages.map((m) => (
           <div key={m.id} className={styles.msg} data-role={m.role}>
             {m.parts.map((p, i) => {
@@ -170,6 +182,11 @@ export function ReactiveChat() {
             {chatError(error)}
           </p>
         ) : null}
+        {cardBusy ? (
+          <p className={styles.line} role="status">
+            The card is waiting on your wallet or the chain. Ask again once it has finished.
+          </p>
+        ) : null}
         <div ref={endRef} />
       </div>
       <form className={styles.composer} onSubmit={onSubmit}>
@@ -183,7 +200,7 @@ export function ReactiveChat() {
           onChange={(e) => setInput(e.target.value)}
           placeholder={closed ? "LLM not configured: use the buttons" : "Swap 10 USDC to ETH, open my pool, why…"}
           maxLength={400}
-          disabled={closed}
+          disabled={closed || cardBusy}
           autoComplete="off"
         />
         {busy ? (
@@ -191,7 +208,7 @@ export function ReactiveChat() {
             ■
           </button>
         ) : (
-          <button type="submit" className={styles.send} aria-label="Send" disabled={closed || !input.trim()}>
+          <button type="submit" className={styles.send} aria-label="Send" disabled={closed || cardBusy || !input.trim()}>
             ↑
           </button>
         )}
