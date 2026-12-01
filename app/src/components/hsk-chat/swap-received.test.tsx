@@ -113,6 +113,9 @@ describe("the finished swap card", () => {
     expect(row(html)).toMatch(/^Received.*\+0\.00117429/u);
     expect(html).toContain("0.00117429");
     expect(html).not.toContain("as simulated");
+    // What the receipt shows is WETH by its address, so it has that logo; no promise is here to say it for the simulation.
+    expect(html.match(/<div class="ds-flow" data-row="received">.*?<\/div>/u)?.[0]).toContain('data-logo="weth"');
+    expect(html.match(/<div class="ds-flow" data-row="receives">.*?<\/div>/u)?.[0]).not.toContain("data-logo");
     expect(confirmed).toHaveBeenCalledWith({ kind: "swap", chainId: 8453, hash: SWAP });
   });
 

@@ -432,8 +432,11 @@ function Opened({ card, promise }: { card: Uncompared; promise: ReturnType<typeo
           <div className="ds-rows">
             <Row k="Seller" note="opened after payment">
               <span>
-                {card.seller.name}, routes through <Logo name={routeLogo(card.seller.source, card.route?.to)} />
-                {card.seller.source}
+                {card.seller.name}, routes through{" "}
+                <span className="hsk-source">
+                  <Logo name={routeLogo(card.seller.source, card.route?.to)} />
+                  {card.seller.source}
+                </span>
               </span>
             </Row>
           </div>

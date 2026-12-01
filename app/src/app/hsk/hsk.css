@@ -12,7 +12,7 @@
 .is-assistant .hsk-bubble { justify-self: start; background: var(--ds-tint-1); border: 1px solid var(--ds-line-2); }
 .hsk-tool-line { margin: 0; font-size: 12.5px; color: var(--ds-fg-dim); }
 .hsk-error { color: var(--ds-danger); }
-.hsk-amount { font-size: 18px; font-weight: 600; color: var(--ds-fg-bright); font-variant-numeric: tabular-nums; }
+.hsk-amount { font-size: 18px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; color: var(--ds-fg-bright); font-variant-numeric: tabular-nums; }
 
 .hsk-card { width: 100%; max-width: var(--ds-card-w); }
 .hsk-swap { display: grid; grid-template-columns: minmax(0, var(--ds-card-w)); min-width: 0; }
@@ -20,9 +20,19 @@
 .hsk-badge { padding: 2px 8px; border-radius: var(--ds-r-pill); border: 1px dashed var(--ds-warn); font-size: 11px; color: var(--ds-fg); }
 /* One size, and no taller than a line: a row or a table line keeps its height with or without one. */
 .hsk-logo { flex: none; width: var(--ds-logo-md); height: var(--ds-logo-md); margin-block: -3px; vertical-align: middle; }
-.hsk-table .hsk-logo, .ds-flow-v span > .hsk-logo { margin-right: 6px; }
-.hsk-net { display: inline-flex; align-items: center; gap: 6px; }
+.hsk-table .hsk-logo, .hsk-source .hsk-logo { margin-right: 6px; }
+.hsk-source { white-space: nowrap; }
+.hsk-net { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; }
 .hsk-testnet { padding: 0 6px; border-radius: var(--ds-r-pill); border: 1px solid var(--ds-line-4); font-size: 11px; line-height: 1.5; }
+/* The payment's amount stays on one line; its note is beside it, or below where there is no room. */
+.hsk-card .ds-flow[data-row="amount"] { flex-wrap: wrap; }
+.hsk-card .ds-flow[data-row="amount"] .ds-flow-v { flex: 1 0 auto; }
+.hsk-card .ds-flow[data-row="amount"] .ds-flow-u { margin-left: auto; }
+/* On a narrow card a network, or the long note beside what comes back, has the line below. */
+@media (max-width: 480px) {
+  .hsk-card .ds-flow:has(.hsk-net), .hsk-card .ds-flow[data-row="you get back"] { flex-wrap: wrap; }
+  .hsk-card .ds-flow:has(.hsk-net) .ds-flow-u, .hsk-card .ds-flow[data-row="you get back"] .ds-flow-u { flex: 1 0 100%; padding-bottom: 6px; }
+}
 .hsk-basis { margin: 0; font-size: 12px; color: var(--ds-fg-dim); }
 .hsk-table td:nth-child(2), .hsk-table td:nth-child(3), .hsk-table th:nth-child(2), .hsk-table th:nth-child(3) { text-align: right; white-space: nowrap; }
 .hsk-table tr[data-sold] td { color: var(--ds-fg-bright); }
@@ -52,7 +62,7 @@ body:has(.hsk-chat) .lab-header { background: var(--ds-bg); }
   }
 
 /* Card heads in the chat column: let the scope drop under the title instead of cutting it off. */
-.hsk-card .ds-card-head { flex-wrap: wrap; row-gap: 4px; }
+.hsk-card .ds-card-head, .hsk-swap .ds-card-head { flex-wrap: wrap; row-gap: 4px; }
 .hsk-card .ds-card-title { flex-wrap: wrap; row-gap: 0; }
 .hsk-card .ds-card-title > span { white-space: normal; }
 
