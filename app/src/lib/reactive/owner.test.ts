@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fresh, narrowed, OWNER, pool, T } from "./fixture";
-import { FAIR_FEE, HIGH_FEE, lateReasons, markWaitLine, OUTCOMES, outcomeOf, ownerNow, stepStates, type OwnerFacts } from "./owner";
+import { FAIR_FEE, HIGH_FEE, lateReasons, markWaitLine, OUTCOMES, outcomeOf, ownerNow, readingProblem, stepStates, type OwnerFacts } from "./owner";
 
 const passes = { outcome: "Passed", retryAt: null, lossBps: 10 } as const;
 const facts = (over: Partial<OwnerFacts> = {}): OwnerFacts => ({
@@ -99,5 +99,18 @@ describe("a late mark", () => {
     expect(lateReasons({ ...fine, reflexFunds: 0n })[0]).toContain("no lREACT left");
     expect(lateReasons({ ...fine, reflexDebt: null, reflexFunds: null })).toEqual([]);
     expect(lateReasons(null)[0]).toContain("could not be read");
+  });
+});
+
+describe("a read that keeps failing", () => {
+  const fine = { board: true, boardFailing: false, pool: true, poolRead: true, poolError: null };
+  it("says what failed and what to do, and nothing while a read is only slow", () => {
+    expect(readingProblem(fine)).toBeNull();
+    expect(readingProblem({ ...fine, poolRead: false, poolError: null })).toBeNull();
+    expect(readingProblem({ ...fine, poolRead: false, poolError: new Error("execution reverted\nmore") })).toEqual({
+      title: "Your pool's test could not be read (execution reverted)",
+      next: "The page reads it again every 3 seconds. If this stays, reload the page.",
+    });
+    expect(readingProblem({ ...fine, board: false, boardFailing: true })?.title).toBe("The pools could not be read");
   });
 });

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { hookAbi } from "./abi";
 import { indexLogs, loadHistory, type Fetch } from "./history-source";
 import { HOOK, PLATFORM } from "./fixture";
+import { LASNA_LOG_WINDOW, LASNA_RPCS } from "./rpc";
 
 const POOL = pad("0x01");
 const feeTopics = (change: bigint) => encodeEventTopics({ abi: hookAbi, eventName: "FeeUpdated", args: { poolId: POOL, change } }) as Hex[];
@@ -52,5 +53,25 @@ describe("the history read", () => {
     expect(answer.source).toBe("RPC");
     expect(answer.history.read).toEqual({ fees: true, marks: false, tests: true, reactions: true });
     expect(answer.history.gaps).toEqual(["marks on Base Sepolia (boom)"]);
+  });
+  it("reads only Lasna's last windows when the watch is old, and never asks a range backwards", async () => {
+    const lasnaHead = PLATFORM.lasnaFromBlock + 60n * LASNA_LOG_WINDOW;
+    const asked: [bigint, bigint][] = [];
+    const fetcher: Fetch = async (url, init) => {
+      if (!init?.body) return reply({}, 429);
+      const { method, params } = JSON.parse(String(init.body)) as { method: string; params: [{ fromBlock: Hex; toBlock: Hex }] };
+      const lasna = LASNA_RPCS.includes(url);
+      if (method === "eth_blockNumber") return reply({ jsonrpc: "2.0", id: 1, result: lasna ? `0x${lasnaHead.toString(16)}` : "0x64" });
+      if (lasna && method === "eth_getLogs") asked.push([BigInt(params[0].fromBlock), BigInt(params[0].toBlock)]);
+      return reply({ jsonrpc: "2.0", id: 1, result: [] });
+    };
+    const answer = await loadHistory(PLATFORM, fetcher, () => 7);
+    if (!answer.ok) throw new Error(answer.why);
+    const start = lasnaHead - 48n * LASNA_LOG_WINDOW;
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every(([from, to]) => from <= to && from >= start)).toBe(true);
+    expect(asked.length).toBeLessThanOrEqual(49);
+    expect(answer.history.read.reactions).toBe(true);
+    expect(answer.history.gaps).toEqual([`reactions on Reactive Lasna before block ${start} (not read)`]);
   });
 });

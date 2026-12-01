@@ -13,8 +13,9 @@ export function watchLine(h: WatchHealth | null, failing: boolean): WatchLine {
   if (!h) return failing ? { tone: "warn", title: "Watch not checked", detail: "The watch's balances could not be read." } : { tone: "plain", title: "Checking the watch", detail: null };
   const owes = [h.guardDebt > 0n ? "PoolGuard owes the callback proxy" : null, h.reflexDebt !== null && h.reflexDebt > 0n ? "PoolReflex owes the Reactive network" : null].filter(Boolean);
   if (owes.length > 0) {
-    // PoolReflex pays its debt itself from the next lREACT it receives; PoolGuard's is paid by a WatchTank top-up.
-    const pays = h.reflexDebt !== null && h.reflexDebt > 0n ? " PoolReflex pays its own debt from the next lREACT sent to it." : "";
+    // PoolReflexV2's receive() pays its debt when the transfer carries COVER_GAS (the tank's faucet delivery does); a
+    // bare 2,300-gas transfer leaves it for coverDebt(). PoolGuard's is paid by a WatchTank top-up.
+    const pays = h.reflexDebt !== null && h.reflexDebt > 0n ? " PoolReflex pays its own debt from the next lREACT the watch's faucet sends it, or anyone can call coverDebt() on it on Lasna." : "";
     return { tone: "stop", title: "Watch stopped: a pool that changes now is not swapped through", detail: `${owes.join(", and ")}. Marks resume once that is paid.${pays}` };
   }
   if (h.guardFunds === 0n || h.reflexFunds === 0n) {

@@ -74,13 +74,12 @@ export const PAGE = 50;
 export const FIRST_POOLS = 10;
 export const NEWEST_POOLS = 40;
 
-/** Which pool positions to read when the hook has `total` of them. */
-export function pagesFor(total: number): { start: number; count: number }[] {
+/** Which pool positions to read when the hook has `total` of them; `extra` positions (a visitor's own pools) too. */
+export function pagesFor(total: number, extra: readonly number[] = []): { start: number; count: number }[] {
   if (total <= PAGE) return [{ start: 0, count: PAGE }];
-  return [
-    { start: 0, count: FIRST_POOLS },
-    { start: total - NEWEST_POOLS, count: NEWEST_POOLS },
-  ];
+  const newest = total - NEWEST_POOLS;
+  const between = [...new Set(extra)].filter((i) => i >= FIRST_POOLS && i < newest).sort((a, b) => a - b);
+  return [{ start: 0, count: FIRST_POOLS }, ...between.map((start) => ({ start, count: 1 })), { start: newest, count: NEWEST_POOLS }];
 }
 
 const NO_TX = /^0x0{64}$/u;
@@ -96,11 +95,19 @@ export type BoardClient = Pick<PublicClient, "multicall">;
  * Reads the board: one eth_call, so everything on it is from one block. A pool the last board did not have takes a
  * second one, as does the first read. `amountIn`: USDC units each pool is asked a price for.
  */
-export async function readBoard(client: BoardClient, platform: Platform, amountIn: bigint, previous: Board | null = null, nowMs: () => number = Date.now): Promise<Board> {
+/** `extra`: pool positions to read besides the first and newest ones, such as the visitor's own (see readOwnPoolPositions). */
+export async function readBoard(
+  client: BoardClient,
+  platform: Platform,
+  amountIn: bigint,
+  previous: Board | null = null,
+  nowMs: () => number = Date.now,
+  extra: readonly number[] = [],
+): Promise<Board> {
   let refs: readonly Ref[] = previous?.pools ?? [];
   let expected = previous?.total ?? 0;
   for (let round = 0; round < 4; round++) {
-    const pages = pagesFor(expected);
+    const pages = pagesFor(expected, extra);
     const results = await client.multicall({
       multicallAddress: MULTICALL3,
       contracts: [
@@ -169,6 +176,30 @@ export async function readBoard(client: BoardClient, platform: Platform, amountI
   throw new Error("the pool list kept changing while it was read");
 }
 
+/**
+ * Where `owner`'s pools are on the hook, when it has more than the board reads at once: without this, an owner whose
+ * pool is neither among the first nor the newest would not find it, and be offered to open (and pay for) another.
+ * Empty when the board reads every pool anyway.
+ */
+export async function readOwnPoolPositions(client: BoardClient, platform: Platform, owner: Address): Promise<number[]> {
+  const call = async (contracts: readonly unknown[]) => {
+    const answers = (await client.multicall({ multicallAddress: MULTICALL3, contracts: contracts as never, allowFailure: true, batchSize: 0 })) as readonly (
+      | { status: "success"; result: unknown }
+      | { status: "failure"; error: Error }
+    )[];
+    return answers.map((r) => {
+      if (r.status !== "success") throw new Error("could not read the pool list");
+      return r.result;
+    });
+  };
+  const [count] = await call([{ address: platform.hook, abi: hookAbi, functionName: "poolCount" }]);
+  const total = Number(count as bigint);
+  if (total <= PAGE) return [];
+  const starts = Array.from({ length: Math.ceil(total / PAGE) }, (_, i) => i * PAGE);
+  const pages = await call(starts.map((start) => ({ address: platform.hook, abi: hookAbi, functionName: "pools", args: [BigInt(start), BigInt(PAGE)] })));
+  return pages.flatMap((page, i) => (page as readonly View[]).flatMap((view, j) => (isAddressEqual(view.owner, owner) ? [starts[i] + j] : [])));
+}
+
 /** "Pool A" to "Pool Z" for the first 26, then "Pool #27". */
 export function poolName(index: number): string {
   return index < 26 ? `Pool ${String.fromCharCode(65 + index)}` : `Pool #${index + 1}`;
@@ -218,7 +249,13 @@ export function bestQuote(board: Board): Quote | null {
   return best ? { pool: best, amountIn: board.amountIn, expectedOut: best.pays, block: board.block } : null;
 }
 
-export function boardGate(board: Board | null, failing: boolean, nowMs: number, signing = false): ContestGate {
+/**
+ * Whether the card may quote. `wanted`, when given, is the amount typed now (null: the text is not an amount): a board
+ * read for another amount, kept on screen while the new one is read, is never quoted.
+ */
+export function boardGate(board: Board | null, failing: boolean, nowMs: number, signing = false, wanted?: bigint | null): ContestGate {
+  if (wanted === null) return { state: "hold", title: "Enter an amount", items: "· more than 0, with at most 6 decimals" };
+  if (board && wanted !== undefined && board.amountIn !== wanted) return { state: "pending", label: "a quote for this amount" };
   if (!board) return failing ? { state: "hold", title: "Could not read the pools", items: "· nothing is quoted until PoolGuard answers" } : { state: "pending", label: "the pools" };
   // While signing, the read right before each transaction decides, not the polling's age.
   if (failing || (!signing && nowMs - board.receivedAt > BOARD_MAX_AGE_MS)) return { state: "pending", label: "a fresh read of the pools" };
