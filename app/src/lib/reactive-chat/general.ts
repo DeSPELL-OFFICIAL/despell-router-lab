@@ -4,7 +4,7 @@
   was read, so nothing in it may stand for a reading: no number, address or
   hash, no pool by name, no transaction of the person's, no state or outcome
   unless it says how things work ("once its fee changes, a pool is marked"),
-  no yes or no, nothing about what is simulated, no speed or time, nothing but
+  no yes or no, no word to sign, nothing about what is simulated, no speed or time, nothing but
   Korean and English, no link, and at most three sentences. What fails is not
   shown: the page says what the chat can do instead. This is a list of words,
   so some other wording passes; the page marks every such answer as not read
@@ -47,6 +47,9 @@ const JUDGES =
   /\b(?:open|opens|opened|reopen|reopens|reopened|unblocked|available|swappable|usable|fine|ok|okay|safe|narrow(?:ed|s)?|block(?:ed|s)?|closed?|frozen|marked|landed|left out|excluded|paused|halted|disabled|locked|unavailable|(?:go|goes|went|gone) through|is through|succeed\w*|success\w*|executed|complet\w+|confirmed|finali[sz]ed|done|finished|filled|settled|received|arrived|worked|made it|cancel(?:l)?ed|refused|rejected|denied|revert(?:ed|s)?|fail(?:ed|s|ure)?|pass(?:es|ed)?|ready|possible)\b|\bmarks?\s+(?:is|are|was|were|has|have)\b|\b(?:written|wrote|put)\b.*\bmarks?\b|열려|열린|열렸|열림|다시\s*열|열\s*수\s*있|정상|문제\s*없|(?<![가-힣])(?:막|좁|닫|멈)|제외|빠졌|빠져|빠진|차단|정지|성공|체결|완료|끝났|처리[됐되]|확정|확인됐|받았|받으셨|들어왔|도착|잘\s*(?:됐|되었|갔)|취소|거절|거부|실패|되돌려졌|무산|통과|적혔|적었|쓰였|써졌|찍혔|붙었|남았|표시(?:됐|되었|했|를\s*썼)|가능/iu;
 /** Simulated or not: the server says it, and only of a fork. */
 const REAL_OR_NOT = /\bsimulat\w*|\b(?:real|live|fake|genuine)\b|흉내|시뮬|실제|진짜|가짜/iu;
+/** Being told to sign: only a card asks for that, and only of what it shows. */
+const SIGN_IT =
+  /\b(?:go ahead|please|should|must|need to|have to|can(?!['’]t)|may|just|now|safe to|simply|try|then|to)\b[^.!?]*\b(?:sign|approve)\b|^\W*(?:sign|approve)\b|(?:서명|승인)(?:을|은|도|만)?\s*(?:하세요|하셔|하시|하면|하십|해|부탁|진행|누르|눌러|괜찮|ㄱㄱ)/iu;
 /** How things work: "when", "once", "until", "-면", "-려면", "-야". */
 const GENERIC = /\b(?:if|when|whenever|once|until|unless|only|after|before)\b|(?:면|때|까지|려면|어야|아야|해야)(?=[\s,.!?)]|$)/iu;
 /** A sentence that starts with a yes or a no. */
@@ -66,6 +69,7 @@ export function generalProblems(text: string): string[] {
   if (all.length > MAX_SENTENCES) bad.push("more than three sentences");
   for (const s of all) {
     if (YES_NO.test(s)) bad.push(`a yes or a no: ${s.trim()}`);
+    else if (SIGN_IT.test(s)) bad.push(`told to sign: ${s.trim()}`);
     else if (REAL_OR_NOT.test(s)) bad.push(`simulated or not: ${s.trim()}`);
     else if (JUDGES.test(s) && !GENERIC.test(s)) bad.push(`a state or an outcome with nothing read: ${s.trim()}`);
   }

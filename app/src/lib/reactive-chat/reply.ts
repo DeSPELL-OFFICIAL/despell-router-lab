@@ -57,6 +57,9 @@ export function koAge(seconds: number): string {
 
 export const words = (en: string, ko: string, key?: string): Words => ({ en, ko, ...(key ? { key } : {}) });
 
+/** A question back to the person: said last, in place of a next step that has no card. */
+export const ASK_KEY = "ask";
+
 /** One answer from every tool's reply: what was found, why, and one next step. With a swap card, the only quote said is the card's amount. */
 export function compose(replies: readonly { reply: Reply; card?: Card }[], lang: Lang): string {
   const seen = new Set<string>();
@@ -68,8 +71,11 @@ export function compose(replies: readonly { reply: Reply; card?: Card }[], lang:
     seen.add(k);
     return true;
   };
-  const what = replies.flatMap((r) => r.reply.what).filter(once);
+  const all = replies.flatMap((r) => r.reply.what).filter(once);
+  const what = all.filter((w) => w.key !== ASK_KEY);
+  const ask = all.filter((w) => w.key === ASK_KEY);
   const why = replies.flatMap((r) => r.reply.why).filter(once);
-  const next = replies.findLast((r) => r.card && r.reply.next)?.reply.next ?? replies.findLast((r) => r.reply.next)?.reply.next ?? null;
-  return [...what, ...why, ...(next ? [next] : [])].map((w) => w[lang]).join(" ");
+  const carded = replies.findLast((r) => r.card && r.reply.next)?.reply.next ?? null;
+  const next = carded ?? (ask.length > 0 ? null : (replies.findLast((r) => r.reply.next)?.reply.next ?? null));
+  return [...what, ...why, ...(next ? [next] : []), ...ask].map((w) => w[lang]).join(" ");
 }

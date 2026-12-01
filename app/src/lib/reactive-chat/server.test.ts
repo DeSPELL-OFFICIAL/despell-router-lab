@@ -4,12 +4,22 @@ import { describe, expect, it } from "vitest";
 import { chatLimits } from "@/lib/hsk-chat/guard";
 import { PLATFORM } from "@/lib/reactive/fixture";
 import { BUDGET_SHARE, reactiveLimits, reactiveModelConfig } from "./config";
-import { askOf, intentOf } from "./intent";
+import { askOf, intentOf, swapAsked } from "./intent";
 import { SCRIPTED_HELP, scriptedModel } from "./scripted";
 import { compose } from "./reply";
 import { finalText, handleReactiveChat, HELP, type ChatDeps, type Reads } from "./server";
 import { A, fakeReads, SWAP_TX } from "./test-kit";
-import { TOOL_NAMES } from "./tools";
+import { ASK_SWAP, TOOL_NAMES } from "./tools";
+
+/** The review's six, and others: no card for any of them. */
+const NOT_PLAIN = [
+  "I have 100 USDC, swap 10 of it to ETH", "100 USDC 중에 10만 ETH로 바꿔줘", "Swap half of my 100 USDC to ETH", "100 USDC의 절반을 ETH로 바꿔줘",
+  "Buy 10 USDC with ETH", "ETH 팔아서 10 USDC 받고 싶어", "I want 10 USDC, I have ETH", "Sell 10 USDC for ETH", "10 USDC어치 ETH를 팔아줘", "ETH를 10 USDC로 바꿔줘", "Swap ETH for 10 USDC",
+  "Swap 10 USDC to DAI", "10 USDC를 DAI로 바꿔줘", "Swap 10 USDC to BTC", "Swap 10 DAI to ETH", "Swap 10 USDC to ETH and DAI",
+  "Swap 1 050 USDC to ETH", "Swap 1,050 USDC to ETH", "Swap 5e1 USDC to ETH", "1 050 USDC를 ETH로 바꿔줘", "10만 USDC를 ETH로 바꿔줘", "Swap 10² USDC to ETH", "Swap -10 USDC to ETH", "Swap 1_0 USDC to ETH", "Swap 10k USDC to ETH",
+  "Don't swap 10 USDC to ETH", "Do not swap 10 USDC to ETH", "10 USDC를 ETH로 바꾸지 마", "10 USDC를 ETH로 바꾸지 말고 기다려", "Swap 10 USDC to ETH? No.", "Never swap 10 USDC to ETH",
+  "What happens if I swap 10 USDC to ETH?", "If it is safe, swap 10 USDC to ETH", "10 USDC를 ETH로 바꾸면 어떻게 돼?", "풀이 열리면 10 USDC를 ETH로 바꿔줘", "Swap 10 USDC to ETH, or 20", "Swap 10 to ETH", "Swap ten USDC to ETH", "10 USDC 바꿔줘",
+];
 
 const LIMITS = chatLimits({});
 const deps = (over: Partial<ChatDeps> = {}): ChatDeps => ({ model: scriptedModel(), limits: LIMITS, tools: { platform: PLATFORM, rehearsal: null, reads: fakeReads() }, ...over });
@@ -110,7 +120,7 @@ describe("/api/reactive/chat", () => {
 
   it("makes one answer of several tools: what each found, why once, and the card's next step", async () => {
     const { model } = modelSaying([["why_pool", { pool: "Pool A" }], ["swap_card", { amountUsdc: "10" }]], {}, "");
-    const r = await answer(await handleReactiveChat(ask("풀 A는 왜 막혔고, 지금 10 USDC 바꿀 수 있어?"), deps({ model })));
+    const r = await answer(await handleReactiveChat(ask("풀 A는 왜 막혔어? 10 USDC를 ETH로 바꿔줘"), deps({ model })));
     expect(r.reads?.results.map((x) => x.tool).sort()).toEqual(["swap_card", "why_pool"]);
     // Pool A's state is said once, though both tools read it; the next step is the swap card's.
     expect(r.text.match(/풀 A는/gu)).toHaveLength(1);
@@ -151,7 +161,7 @@ describe("/api/reactive/chat", () => {
     expect(plain.text).toBe("The test makes a small trial trade inside one transaction; if it passes, PoolGuard opens the pool.");
     expect(plain.general).toEqual({ replaced: false });
     expect(plain.reads).toBeUndefined();
-    const made = await answer(await handleReactiveChat(ask("고마워, 다 된 거지?"), deps({ model: modelWords("네, 스왑이 완료됐어요.") })));
+    const made = await answer(await handleReactiveChat(ask("고마워, 잘 있어"), deps({ model: modelWords("네, 스왑이 완료됐어요.") })));
     expect(made.text).toBe(HELP.ko);
     expect(made.general).toEqual({ replaced: true });
     expect(finalText("Pool A is open.", [], false, "en")).toEqual({ text: HELP.en, general: { replaced: true } });
@@ -185,13 +195,19 @@ describe("/api/reactive/chat", () => {
     // The tool the server runs has its time too.
     const hang = await answer(await handleReactiveChat(ask("Swap 10 USDC to ETH"), deps({ model: modelWords("Sure."), toolTimeoutMs: 50, tools: { platform: PLATFORM, rehearsal: null, reads: fakeReads({ board: () => new Promise(() => {}) }) } })));
     expect(hang.text).toBe("The chain did not answer just now. Ask again in a moment.");
-    // A swap with no amount, two amounts, or the other way round: what the chat can do, and no card.
+    // Words that do not plainly ask for one amount of USDC to ETH: asked again in one line, and no card.
     for (const text of ["Swap USDC to ETH", "Swap 10 USDC, no, 20 USDC to ETH", "Swap 1,050 USDC to ETH", "Swap ETH to 10 USDC"]) {
       const r = await answer(await handleReactiveChat(ask(text), deps({ model: modelWords("When you swap, you sign in your wallet.") })));
-      expect(r.text, text).toBe(HELP.en);
+      expect(r.text, text).toBe(ASK_SWAP.en);
       expect(r.general, text).toEqual({ replaced: true });
       expect(r.card, text).toBeUndefined();
     }
+  });
+
+  it("takes a plain ask for one amount of USDC to ETH as its amount", () => {
+    for (const t of ["10 USDC를 ETH로 바꿔줘", "10usdc를 eth로 바꿔 주세요.", "지금 10 USDC를 이더로 바꾸고 싶어요", "10 USDC를 ETH로 교환해줘", "Swap 10 USDC to ETH", "please swap 10 test USDC for ETH!", "Can you swap 10 USDC to ETH now?", "I'd like to convert 10 USDC into ETH, thanks", "왜 풀 A는 막혔어? 10 USDC를 ETH로 바꿔줘"]) expect(swapAsked(t), t).toBe("10");
+    expect(swapAsked("Swap 0.5 USDC to ETH")).toBe("0.5");
+    for (const t of NOT_PLAIN) expect(swapAsked(t), t).toBeNull();
   });
 
   it("leaves questions about how it works to the general answer", () => {
@@ -211,6 +227,68 @@ describe("/api/reactive/chat", () => {
     expect(o.card).toEqual({ kind: "swap", amountIn: "10000000" });
     expect(o.text).toContain("10 USDC gets");
     expect(o.text).not.toContain("99");
+  });
+
+  it("shows no swap card the person's words did not plainly ask for, whoever picked it", async () => {
+    for (const text of NOT_PLAIN) {
+      const ko = /[가-힣]/u.test(text);
+      // The server's own path (the model picked none) ...
+      const own = await answer(await handleReactiveChat(ask(text), deps({ model: modelWords("Sure.") })));
+      expect(own.card, text).toBeUndefined();
+      // ... and the model's, with each amount it could take from the words.
+      for (const amountUsdc of ["10", "50", "100", "99", ""]) {
+        const { model } = modelSaying("swap_card", { amountUsdc, buyToken: "ETH" }, "");
+        const r = await answer(await handleReactiveChat(ask(text), deps({ model })));
+        expect(r.card, `${text} ${amountUsdc}`).toBeUndefined();
+        expect(r.text, `${text} ${amountUsdc}`).toBe(ko ? ASK_SWAP.ko : ASK_SWAP.en);
+      }
+    }
+    // The model names another amount than the person did.
+    const { model } = modelSaying("swap_card", { amountUsdc: "99" }, "");
+    const r = await answer(await handleReactiveChat(ask("Swap 10 USDC to ETH"), deps({ model })));
+    expect(r.card).toBeUndefined();
+    expect(r.text).toBe(ASK_SWAP.en);
+    expect(r.reads?.results).toMatchObject([{ tool: "swap_card", ok: false }]);
+    // An earlier message's amount is not this one's.
+    const { model: again } = modelSaying("swap_card", { amountUsdc: "10" }, "");
+    const messages = [{ id: "u1", role: "user", parts: [{ type: "text", text: "Swap 10 USDC to ETH" }] }, { id: "a1", role: "assistant", parts: [{ type: "text", text: "ok" }] }, { id: "u2", role: "user", parts: [{ type: "text", text: "and again" }] }];
+    expect((await answer(await handleReactiveChat({ messages }, deps({ model: again })))).card).toBeUndefined();
+    // Beside another tool the question comes last, in place of that tool's next step.
+    const two = modelSaying([["swap_card", { amountUsdc: "99" }], ["why_pool", { pool: "Pool A" }]], {}, "");
+    const t = await answer(await handleReactiveChat(ask("풀 A는 왜 막혔어? 10 USDC를 ETH로 바꿔줘"), deps({ model: two.model })));
+    expect(t.text.startsWith("Base Sepolia 블록 10 기준으로 풀 A는")).toBe(true);
+    expect(t.text.endsWith(ASK_SWAP.ko)).toBe(true);
+    expect(t.card).toBeUndefined();
+  });
+
+  it("reads the transaction when asked how it went with nothing named; with none known, says so", async () => {
+    const reads = fakeReads({ txRead: { found: true, from: PLATFORM.guardedSwap, to: PLATFORM.guardedSwap, status: "reverted", block: 11n, gasSpent: 1n, verdict: { kind: "pool-marked", poolId: A.id, status: 2 } } });
+    for (const [text, words] of [
+      ["됐어?", "됐어요."],
+      ["성공했어?", "지금까지 잘 됐어요."],
+      ["다 된 거야?", "그럼요."],
+      ["ETH 들어왔어?", "들어왔어요."],
+      ["내 돈 어디 갔어?", "지갑에 있어요."],
+      ["결과 어때?", "좋아요."],
+      ["내 ETH 안전해?", "안심하세요."],
+      ["Did it go through?", "It did."],
+      ["Did that work?", "All good."],
+      ["Is it done?", "It went through once the pool reopened."],
+      ["Where is my ETH?", "The ETH is in your wallet."],
+      ["Where are my funds", "With you."],
+      ["Is my money safe?", "You got the ETH."],
+      ["Did I get it?", "You did."],
+      ["All good?", "All good."],
+    ] as const) {
+      const deps1 = deps({ model: modelWords(words), tools: { platform: PLATFORM, rehearsal: null, reads } });
+      const ko = /[가-힣]/u.test(text);
+      const r = await answer(await handleReactiveChat(ask(text, { recentTx: SWAP_TX }), deps1));
+      expect(r.reads?.results.map((x) => x.tool), text).toEqual(["why_tx"]);
+      expect(r.text.startsWith(ko ? "그 스왑은 Base Sepolia 블록 11에서 취소됐어요." : "That swap was cancelled at Base Sepolia block 11"), text).toBe(true);
+      const none = await answer(await handleReactiveChat(ask(text), deps1));
+      expect(none.text, text).toBe(ko ? "이 채팅의 카드가 보낸 거래가 아직 없어요. 거래 해시를 붙여 넣어 주세요." : "No transaction from a card in this chat is known. Paste its hash.");
+      expect(none.reads?.results, text).toMatchObject([{ tool: "why_tx", ok: false }]);
+    }
   });
 
   it("never lets a general answer on a fork say it is not simulated", async () => {

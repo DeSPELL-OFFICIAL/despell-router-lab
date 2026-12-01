@@ -11,7 +11,7 @@ import { tookText, UNREPORTED, type Change, type Took } from "@/lib/reactive/tra
 import { parseUsdc } from "@/lib/reactive/swap-view";
 import { fmtEth, fmtFee, fmtUsdc, short } from "@/lib/swap/format";
 import { koWait, OUTCOME_KO, STEP_TITLE_KO, STEP_WHAT_KO } from "./owner-words";
-import { koAge, koPool, listEn, listKo, subject, topic, words, type Reply, type Words } from "./reply";
+import { ASK_KEY, koAge, koPool, listEn, listKo, subject, topic, words, type Reply, type Words } from "./reply";
 
 /*
   What the chat's tools do. Each one reads the chain (through `ChainReads`, so
@@ -154,7 +154,7 @@ export function findNamed(board: Board, name: string): Pool | undefined {
   return undefined;
 }
 
-function amountOf(text: string | undefined): bigint | null {
+export function amountOf(text: string | undefined): bigint | null {
   if (text === undefined || text.trim() === "") return DEFAULT_USDC;
   return parseUsdc(text.replace(/\s*usdc$/iu, ""));
 }
@@ -199,6 +199,12 @@ const ASK_AMOUNT = words(
   "To swap, say an amount: the card quotes through the best open pool, and you sign in your own wallet.",
   "바꾸시려면 금액을 말씀해 주세요. 카드가 가장 좋은 열린 풀로 견적을 내고, 서명은 본인 지갑에서 해요.",
 );
+/** No card is shown unless the person's own words plainly ask for that amount (intent.ts). */
+export const ASK_SWAP = words(
+  'How many USDC should be swapped to ETH? Say it in one line, for example "Swap 10 USDC to ETH".',
+  "몇 USDC를 ETH로 바꿀까요? 「10 USDC를 ETH로 바꿔줘」처럼 한 줄로 말씀해 주세요.",
+  ASK_KEY,
+);
 const ASK_TEST = words(
   'To open it again, ask "can it open again?": the owner card shows the test, which anyone may send.',
   "다시 열려면 「다시 열 수 있어?」라고 물어보세요. 풀 주인 카드에서 시험을 보여 드려요. 시험은 누구나 보낼 수 있어요.",
@@ -240,9 +246,12 @@ export async function poolsTool(ctx: ToolContext, input: { amountUsdc?: string }
   return ok("pools", ctx, say, { what, why, next: ASK_AMOUNT });
 }
 
+/** The buy token a swap card can have: ETH, also when none is named. */
+export const buysEth = (token: string | undefined) => !token || /^w?eth$/iu.test(token.trim());
+
 export async function swapTool(ctx: ToolContext, input: { amountUsdc: string; buyToken?: string }): Promise<ToolResult> {
   if (!ctx.platform) return no("swap_card", ctx, NOT_DEPLOYED);
-  if (input.buyToken && !/^w?eth$/iu.test(input.buyToken.trim())) return no("swap_card", ctx, words("This platform swaps USDC for ETH on Base Sepolia only.", "이 플랫폼은 Base Sepolia에서 USDC를 ETH로만 바꿔요."));
+  if (!buysEth(input.buyToken)) return no("swap_card", ctx, words("This platform swaps USDC for ETH on Base Sepolia only.", "이 플랫폼은 Base Sepolia에서 USDC를 ETH로만 바꿔요."));
   const amountIn = amountOf(input.amountUsdc);
   if (amountIn === null || amountIn > MAX_USDC) return no("swap_card", ctx, words("Swap an amount from 0.000001 to 100 test USDC.", "0.000001에서 100 테스트 USDC 사이의 금액만 바꿀 수 있어요."));
   const board = await readBoard(ctx, amountIn);

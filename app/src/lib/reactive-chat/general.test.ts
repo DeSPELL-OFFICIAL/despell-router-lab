@@ -73,6 +73,11 @@ describe("a general answer, with nothing read", () => {
       turnedAway(t);
   });
 
+  it("turns away being told to sign", () => {
+    for (const t of ["Go ahead and sign.", "You should sign the card.", "Sign it.", "It is safe to sign.", "Please approve it in your wallet.", "서명하셔도 돼요.", "서명하세요.", "서명해 주세요.", "그냥 서명하면 돼요.", "승인하세요."]) turnedAway(t);
+    for (const t of ["You sign in your own wallet.", "The chat never signs or sends.", "서명은 언제나 본인 지갑에서 해요."]) passes(t);
+  });
+
   it("turns away a speed or a time, other letters, links and long answers", () => {
     for (const t of [
       "Reactive reacts instantly.",

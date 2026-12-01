@@ -171,7 +171,9 @@ export function ReactiveChat() {
             {m.parts.map((p, i) => {
               if (p.type === "text") return p.text.trim() ? <p key={i} className={styles.bubble}>{p.text}</p> : null;
               if (p.type === "data-reads") {
-                const { results } = p.data;
+                const results = p.data.results.filter((r) => r.ok);
+                // A refusal, or a chain that did not answer: the sentence is the server's, and nothing was read for it.
+                if (results.length === 0) return <p key={i} className={styles.line} data-row="unread">Nothing was read from the chain for this answer.</p>;
                 return (
                   <details key={i} className={styles.reads} data-row="reads">
                     <summary>
@@ -196,7 +198,7 @@ export function ReactiveChat() {
                 return (
                   <p key={i} className={`${styles.line} ${styles.general}`} data-row="general">
                     {p.data.replaced
-                      ? "Not read from the chain: the model's words were set aside, and this is what the chat can do."
+                      ? "Not read from the chain: the model's words were set aside, and this is the chat's own line."
                       : "Not read from the chain: a general answer from the model."}
                   </p>
                 );

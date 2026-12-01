@@ -2,10 +2,10 @@ import { createUIMessageStream, createUIMessageStreamResponse, generateText, isS
 import { z } from "zod";
 import type { ChatLimits } from "@/lib/hsk-chat/guard";
 import { generalProblems } from "./general";
-import { askOf, type Intent } from "./intent";
-import { compose, langOf, words, type Lang } from "./reply";
+import { askOf, swapAsked, type Intent } from "./intent";
+import { compose, langOf, words, type Lang, type Words } from "./reply";
 import { SCRIPTED_HELP } from "./scripted";
-import { isWant, no, NOT_READ, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool, type Card, type ToolContext, type ToolName, type ToolResult } from "./tools";
+import { amountOf, ASK_SWAP, buysEth, isWant, no, NOT_READ, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool, type Card, type ToolContext, type ToolName, type ToolResult } from "./tools";
 
 /*
   POST /api/reactive/chat, without the Next.js wrapper so tests can run it.
@@ -91,7 +91,9 @@ export const HELP = words(
 
 const jsonError = (status: number, error: string, message: string) => Response.json({ error, message }, { status });
 
-export function buildTools(ctx: ToolContext, ran: ToolResult[], toolMs = TOOL_TIMEOUT_MS): ToolSet {
+/** `said`: the person's words now. A swap card is shown only for the amount they plainly name, whoever picked the tool. */
+export function buildTools(ctx: ToolContext, ran: ToolResult[], said: string, toolMs = TOOL_TIMEOUT_MS): ToolSet {
+  const named = swapAsked(said);
   const seen = ({ output }: { output: unknown }) => {
     const r = output as ToolResult;
     return { type: "json" as const, value: { ok: r.ok, simulated: r.simulated, say: r.say, ...(r.card ? { cardShown: r.card.kind } : {}) } };
@@ -109,7 +111,7 @@ export function buildTools(ctx: ToolContext, ran: ToolResult[], toolMs = TOOL_TI
       return r;
     });
   };
-  let swapAsked = false;
+  let cardTaken = false;
   return {
     pools: tool({
       description: "Read every pool on the watched hook: its state (Open, Narrowed, ...), fee and what it pays for an amount of USDC, and the best open pool.",
@@ -122,9 +124,10 @@ export function buildTools(ctx: ToolContext, ran: ToolResult[], toolMs = TOOL_TI
       inputSchema: z.object({ amountUsdc: z.string().max(20).describe("USDC amount as a decimal string"), buyToken: z.string().max(10).optional().describe("ETH") }),
       // One swap card in one answer: the first asked for, so the words and the card name the same amount.
       execute: async (input) => {
-        if (swapAsked) return no("swap_card", ctx, words("One swap card at a time.", "스왑 카드는 한 번에 하나예요."));
-        swapAsked = true;
-        return keep("swap_card", () => swapTool(ctx, input));
+        if (cardTaken) return no("swap_card", ctx, words("One swap card at a time.", "스왑 카드는 한 번에 하나예요."));
+        cardTaken = true;
+        const plain = named !== null && amountOf(input.amountUsdc) === amountOf(named);
+        return keep("swap_card", async () => (buysEth(input.buyToken) && !plain ? no("swap_card", ctx, ASK_SWAP) : swapTool(ctx, input)));
       },
       toModelOutput: seen,
     }),
@@ -154,17 +157,17 @@ const textOf = (m: z.infer<typeof messageSchema>) => m.parts.map((p) => (p.type 
 
 /**
   The words sent. When a tool ran: the tools' answer, written on the server (reply.ts), whatever the model said. With no tool: the
-  model's words if they pass as a general answer, or what the chat can do (always that with `helpOnly`). On a fork they always start by saying it is simulated.
+  model's words if they pass as a general answer, or what the chat can do; with `line`, that line instead. On a fork they always start by saying it is simulated.
 */
-export function finalText(modelText: string, results: readonly ToolResult[], rehearsal: boolean, lang: Lang, helpOnly = false): { text: string; general: General | null } {
+export function finalText(modelText: string, results: readonly ToolResult[], rehearsal: boolean, lang: Lang, line: Words | null = null): { text: string; general: General | null } {
   let text: string;
   let general: General | null = null;
   if (results.length > 0) {
     text = compose(results, lang);
   } else {
     const clean = modelText.trim();
-    if (helpOnly) {
-      text = HELP[lang];
+    if (line) {
+      text = line[lang];
       general = { replaced: true };
     } else if (clean === "") text = SLOW_LINE[lang];
     else if (clean === HELP.en || clean === HELP.ko) {
@@ -223,9 +226,9 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
 
   const ran: ToolResult[] = [];
   const ctx: ToolContext = { ...deps.tools, account: (parsed.data.account as `0x${string}` | undefined) ?? null, recentTx: (parsed.data.recentTx as `0x${string}` | undefined) ?? null };
-  const tools = buildTools(ctx, ran, deps.toolTimeoutMs);
+  const tools = buildTools(ctx, ran, textOf(last), deps.toolTimeoutMs);
   let modelText = "";
-  let helpOnly = false;
+  let line: Words | null = null;
   let picked: Reads["picked"] = "model";
   const timeout = AbortSignal.timeout(deps.timeoutMs ?? TIMEOUT_MS);
   try {
@@ -250,7 +253,7 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
     settle({ inputTokens: result.totalUsage.inputTokens, outputTokens: result.totalUsage.outputTokens });
     if (ran.length === 0) {
       const ask = askOf(textOf(last));
-      if (ask === "short") helpOnly = true;
+      if (ask === "short") line = ASK_SWAP;
       else if (ask) {
         picked = "server";
         await runAsked(tools, ask);
@@ -262,7 +265,7 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
 
   // What had come back by now: a tool that answers later is not in this answer.
   const done = [...ran];
-  const { text, general } = finalText(modelText, done, deps.tools.rehearsal !== null, langOf(textOf(last)), helpOnly);
+  const { text, general } = finalText(modelText, done, deps.tools.rehearsal !== null, langOf(textOf(last)), line);
   const card = done.findLast((r) => r.card)?.card;
   const stream = createUIMessageStream<ReactiveUIMessage>({
     execute: ({ writer }) => {
