@@ -68,6 +68,8 @@ describe("/api/reactive/chat", () => {
     expect(intentOf("Why is Pool A blocked?")).toEqual({ tool: "why_pool", input: { pool: "Pool A" } });
     expect(intentOf("방금 거래 왜 취소됐어?")).toEqual({ tool: "why_tx", input: {} });
     expect(intentOf("write me a poem")).toBeNull();
+    expect(intentOf("비트코인 시세 알려 주고 시 한 편 써 줘")).toBeNull();
+    expect(intentOf("Pool B quote for 5 USDC")).toEqual({ tool: "pools", input: { amountUsdc: "5" } });
   });
 
   it("answers a swap ask with the tool's quote and the swap card, and nothing that sends", async () => {

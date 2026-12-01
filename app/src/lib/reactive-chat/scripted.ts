@@ -16,6 +16,8 @@ const HEX64 = /0x[0-9a-f]{64}/iu;
 /** The tool and input the words ask for; null when none fits. Exported for tests. */
 export function intentOf(text: string): { tool: ToolName; input: Record<string, unknown> } | null {
   const t = text.toLowerCase();
+  // Another coin, or nothing to do with the platform: no tool, the one-line answer of what it can do.
+  if (/비트코인|bitcoin|\bbtc\b|\bsol(?:ana)?\b|도지|doge|\bpoem\b|\b시\s*(?:한\s*편|써)|날씨|weather|주식|stock/u.test(t)) return null;
   const hash = HEX64.exec(text)?.[0];
   const why = /왜|why|how come|이유/u.test(t);
   if (hash || (why && /취소|cancel|revert|되돌려졌|되돌아|fail|실패|거래|trade|swap/u.test(t))) return { tool: "why_tx", input: hash ? { hash } : {} };
@@ -31,7 +33,7 @@ export function intentOf(text: string): { tool: ToolName; input: Record<string, 
   if (/유동성|liquidity/u.test(t)) return want("liquidity");
   if (/수수료|fee/u.test(t) && /올려|올리|raise|10\s*%|인상/u.test(t)) return want("raise");
   if (/풀\s*(을\s*)?열|내\s*풀|my pool|open (a |my )?pool/u.test(t)) return want(/열|open/u.test(t) ? "open" : "where");
-  if (/풀|pool|견적|quote|시세/u.test(t)) return { tool: "pools", input: amount ? { amountUsdc: amount } : {} };
+  if (/풀|pool|견적|quote/u.test(t)) return { tool: "pools", input: amount ? { amountUsdc: amount } : {} };
   return null;
 }
 
