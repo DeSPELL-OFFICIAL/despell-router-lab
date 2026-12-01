@@ -47,6 +47,20 @@ describe("what the model says is what the tools read", () => {
     for (const t of ["Pool A is open.", "Pool B is narrowed.", "풀 A는 열려 있어요.", "풀 B는 막혔어요.", "Pool A is not narrowed.", "Pool A is Blocked.", "Pool C is open.", "Pool A is open and Pool B is narrowed."]) caught(t, r);
   });
 
+  it("gives a listed pool the claim said of the list, and reads past marks, quotes and spacing", async () => {
+    const r = [await poolsTool(ctxWith(), {})];
+    for (const t of ["Pool A and Pool B are open.", "Pool A, Pool B are both open.", "풀 A와 풀 B 모두 열려 있어요.", "**Pool A** is open.", "Pool\u200B A is open.", "Pool A is ‘open’.", "Pool B isn’t open.", "Pool B aren't open.", "The pools are open."]) caught(t, r);
+    for (const t of ["Pool B isn’t narrowed.", "Pool A and Pool B are both on the hook; Pool B is open."]) clean(t, r);
+  });
+
+  it("allows nothing a tool echoed back from a request it turned away", async () => {
+    const away = await whyPoolTool(ctxWith(), { pool: "Pool 7 in 9 seconds" });
+    expect(away.ok).toBe(false);
+    expect(away.say.join(" ")).not.toContain("9");
+    const big = await swapTool(ctxWith(), { amountUsdc: "500" });
+    caught("Swap an amount from 0.000001 to 100 test USDC.", [big]);
+  });
+
   it("holds a transaction and the test to what was read", async () => {
     const read = (status: "success" | "reverted", verdict: object | null) => fakeReads({ txRead: { found: true, from: OWNER, to: PLATFORM.guardedSwap, status, block: 11n, gasSpent: 1n, verdict: verdict as never } });
     const cancelled = [await whyTxTool(ctxWith({ recentTx: SWAP_TX, reads: read("reverted", { kind: "pool-marked", poolId: A.id, status: 2 }) }), {})];

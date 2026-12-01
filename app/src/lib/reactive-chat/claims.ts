@@ -45,15 +45,21 @@ const nameOf = (m: RegExpMatchArray) => {
   return /^\d+$/u.test(n) ? `Pool #${n}` : `Pool ${n.toUpperCase()}`;
 };
 
-const NOT_OPEN = /\b(?:not|isn't|never|cannot be|no longer)\s+(?:\w+\s+)?open\b|열려\s?있지\s?않|열리지\s?않|안\s?열/iu;
+const NEG = "(?:\\bnot|n't|\\bnever|\\bcannot be|\\bno longer)";
+const NOT_OPEN = new RegExp(`${NEG}\\s+(?:\\w+\\s+)?open\\b`, "iu");
+const NOT_OPEN_KO = /열려\s?있지\s?않|열리지\s?않|안\s?열/iu;
 const IS_OPEN = /\bopen\b(?!\s+again)|열려\s?있|열린|열렸|정상/iu;
-const NOT_CLOSED = /\b(?:not|isn't|no longer)\s+(?:\w+\s+)?(?:narrowed|blocked|marked|left out)|막히지\s?않|좁혀지지\s?않|빠지지\s?않/iu;
+const NOT_CLOSED = new RegExp(`${NEG}\\s+(?:\\w+\\s+)?(?:narrowed|blocked|marked|left out)\\b`, "iu");
+const NOT_CLOSED_KO = /막히지\s?않|좁혀지지\s?않|빠지지\s?않/iu;
 const IS_CLOSED = /\b(?:narrowed|blocked|closed|left out)\b|막혔|막혀|막힌|차단|좁혀|좁아|빠졌|빠져|제외/iu;
 
 /** What a stretch of words says about a pool: open, closed, both or nothing. */
+const notOpenIn = (t: string) => NOT_OPEN.test(t) || NOT_OPEN_KO.test(t);
+const notClosedIn = (t: string) => NOT_CLOSED.test(t) || NOT_CLOSED_KO.test(t);
+
 function saysOf(text: string): { open: boolean; closed: boolean } {
-  const notOpen = NOT_OPEN.test(text);
-  const notClosed = NOT_CLOSED.test(text);
+  const notOpen = notOpenIn(text);
+  const notClosed = notClosedIn(text);
   return { open: notClosed || (!notOpen && IS_OPEN.test(text)), closed: notOpen || (!notClosed && IS_CLOSED.test(text)) };
 }
 
@@ -66,18 +72,26 @@ function poolClaims(text: string, facts: Facts): string[] {
   for (const sentence of text.split(/(?<=[.!?。])\s+|[\n;]/u)) {
     const marks = [...sentence.matchAll(POOL)];
     const lead = marks.length > 0 ? sentence.slice(0, marks[0].index) : sentence;
-    if (PLAIN_OPEN.test(lead) && !NOT_OPEN.test(lead) && !states.includes("Open")) bad.push(`open: ${lead.trim()}`);
-    const closed = saysOf(lead).closed && !NOT_OPEN.test(lead);
-    if (closed && !states.some((s) => s !== "Open")) bad.push(`closed: ${lead.trim()}`);
-    marks.forEach((m, i) => {
-      const name = nameOf(m);
+    // Said of no pool by name: every pool read must agree with it.
+    const isOpen = (s: string) => s === "Open" || s === "Small cap";
+    if (PLAIN_OPEN.test(lead) && !notOpenIn(lead) && (states.length === 0 || !states.every(isOpen))) bad.push(`open: ${lead.trim()}`);
+    if (saysOf(lead).closed && (states.length === 0 || states.some(isOpen))) bad.push(`closed: ${lead.trim()}`);
+    // "Pool A and Pool B are open": a pool whose own words say nothing takes the claim of the next one that does.
+    const slices = marks.map((m, i) => ({ name: nameOf(m), said: sentence.slice(m.index, marks[i + 1]?.index ?? sentence.length) }));
+    for (let i = slices.length - 2; i >= 0; i--) {
+      const own = slices[i].said.replace(POOL, " ");
+      if (!/[A-Za-z가-힣]{3,}/u.test(own.replace(/\b(?:and|or|both|as well as|nor|with)\b|및|그리고|와|과|이랑|하고|랑|도|는|은|이|가/giu, " "))) slices[i].said += slices[i + 1].said;
+    }
+    for (const { name, said } of slices) {
       const state = facts.pools[name];
-      const said = sentence.slice(m.index, marks[i + 1]?.index ?? sentence.length);
-      if (!state) return void bad.push(name);
+      if (!state) {
+        bad.push(name);
+        continue;
+      }
       const { open, closed: shut } = saysOf(said);
-      if ((open && state !== "Open") || (shut && (state === "Open" || state === "Small cap"))) bad.push(said.trim());
-      if (/\bblocked\b|차단/iu.test(said) && state !== "Blocked" && !NOT_CLOSED.test(said)) bad.push(said.trim());
-    });
+      if ((open && !isOpen(state)) || (shut && isOpen(state))) bad.push(said.trim());
+      if (/\bblocked\b|차단/iu.test(said) && state !== "Blocked" && !notClosedIn(said)) bad.push(said.trim());
+    }
   }
   return bad;
 }
@@ -88,14 +102,26 @@ const WENT = /\bwent through\b|\bsucceeded\b|\bsuccessful(?:ly)?\b|성공|체결
 const TEST_PASSES = /\b(?:test (?:now )?passes|passes now|would pass|has passed|have passed)\b|(?:지금|이제)[^.]*통과(?!해야|하면|하지)|통과했/iu;
 const TEST_NOT = /\bwould not pass\b|\b(?:doesn't|does not) pass\b|통과하지|통과 못/iu;
 
+/** One way to write the same words: no zero-width or markdown marks, plain quotes, NFKC digits and letters. */
+export function plain(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/[\u200B-\u200F\u2060\uFEFF\u00AD]/gu, "")
+    .replace(/[\u2018\u2019\u02BC\u2032]/gu, "'")
+    .replace(/[\u201C\u201D]/gu, '"')
+    .replace(/[*_`~]+/gu, "");
+}
+
 /** Everything in the answer the tools did not read; empty when it is clean. */
 export function notRead(answer: string, results: readonly ToolResult[]): string[] {
-  const says = results.flatMap((r) => r.say);
+  // Only what was read: a tool that turned the request away read nothing, and may echo the model's own input.
+  const read = results.filter((r) => r.ok);
+  const says = read.map((r) => r.say.map(plain)).flat();
   // A tool's sentence repeated as it is needs no further reading.
-  let rest = answer;
+  let rest = plain(answer);
   for (const s of [...says].sort((a, b) => b.length - a.length)) rest = rest.split(s).join(" ");
   rest = rest.replace(/uniswap\s+v4/giu, "Uniswap");
-  const facts: Facts = { pools: Object.assign({}, ...results.map((r) => r.facts?.pools ?? {})), tx: results.findLast((r) => r.facts?.tx)?.facts?.tx, test: results.findLast((r) => r.facts?.test)?.facts?.test };
+  const facts: Facts = { pools: Object.assign({}, ...read.map((r) => r.facts?.pools ?? {})), tx: read.findLast((r) => r.facts?.tx)?.facts?.tx, test: read.findLast((r) => r.facts?.test)?.facts?.test };
   const bad = madeUp(rest, allowedFrom(says));
   const units = withUnits(says.join("\n"));
   for (const u of withUnits(rest)) if (!units.has(u)) bad.push(u);

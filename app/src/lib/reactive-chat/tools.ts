@@ -258,7 +258,7 @@ export async function whyPoolTool(ctx: ToolContext, input: { pool?: string }): P
   const board = await readBoard(ctx, DEFAULT_USDC);
   if (!board) return no("why_pool", ctx, NOT_READ);
   let pool = input.pool ? findNamed(board, input.pool) : undefined;
-  if (input.pool && !pool) return no("why_pool", ctx, `No pool called "${input.pool.slice(0, 40)}" is on the watched hook. The pools are named Pool A, Pool B and so on.`);
+  if (input.pool && !pool) return no("why_pool", ctx, "No pool by that name is on the watched hook. The pools are named Pool A, Pool B and so on.");
   if (!pool) {
     const mine = ctx.account ? board.pools.filter((p) => isAddressEqual(p.owner, ctx.account!) && !isOpenPool(p)) : [];
     const closed = [...mine, ...leftOutPools(board), ...board.pools.filter((p) => !isOpenPool(p))];
