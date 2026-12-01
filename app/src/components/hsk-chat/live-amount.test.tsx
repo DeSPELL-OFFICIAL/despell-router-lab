@@ -1,9 +1,9 @@
-import { createRelayHspClient } from "@despell-lab/hsk";
+import { createRelayHspClient, feeInRange as toolsFeeInRange, FEE_SLACK_BPS as TOOLS_SLACK } from "@despell-lab/hsk";
 import { renderToStaticMarkup } from "react-dom/server";
 import { getAddress, hashTypedData, keccak256, stringToBytes } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
-import { checkPaymentToSign, checkVerdict, feeInRange } from "@/lib/hsk-chat/checks";
+import { checkPaymentToSign, checkVerdict, FEE_SLACK_BPS, feeInRange } from "@/lib/hsk-chat/checks";
 import { hskMetadataSchema } from "@/lib/hsk-chat/messages";
 import { finalizePayment, nextOf, submitPayment, type Held, type PayIo, type PayPhase, type Prepared } from "@/lib/hsk-chat/payment-steps";
 import { runStubTool } from "@/lib/hsk-chat/stub-tools";
@@ -98,6 +98,11 @@ describe("the amount HSP asks to be signed", () => {
       expect(feeInRange(v, "100000"), v).toBe(false);
       expect(checkPaymentToSign({ ...prepOf("100000"), amount: { raw: v } }, card, offers, BUYER).ok, v).toBe(false);
     }
+  });
+
+  it("has the tools' own range", () => {
+    expect(FEE_SLACK_BPS).toBe(TOOLS_SLACK);
+    for (const v of [0n, 98_999n, 99_000n, 99_001n, 100_000n, 100_021n, 100_999n, 101_000n, 101_001n, 10n ** 12n]) expect(feeInRange(v.toString(), "100000"), String(v)).toBe(toolsFeeInRange(v, 6));
   });
 
   it("is refused when the document asks for another one, also inside the 1%", () => {
