@@ -64,7 +64,7 @@ pnpm dev            # the app on http://localhost:3000, the chat at /hsk
 pnpm verify         # secret scan, lint, typecheck, tests, build (CI runs the same)
 ```
 
-Environment variable names are listed in `.env.example`; values live only in the Vercel project. Without a model key the chat says "LLM not configured" and stays closed, and the cards can be seen with the scripted model and stand-in tools (`HSK_CHAT_STUB_MODEL=1`, local only). The public demo has small limits on requests, conversation size and model budget (`HSK_CHAT_*`).
+Environment variable names are listed in `.env.example`; the app's values live only in the Vercel project, and the relay's on its own server. Without a model key the chat says "LLM not configured" and stays closed, and the cards can be seen with the scripted model and stand-in tools (`HSK_CHAT_STUB_MODEL=1`, local only). The public demo has small limits on requests, conversation size and model budget (`HSK_CHAT_*`).
 
 ## Folders
 
@@ -85,7 +85,7 @@ Environment variable names are listed in `.env.example`; values live only in the
 
 ## Before and during
 
-DeSpell, an AI wallet with a public beta at [app.despell.io](https://app.despell.io), its MCP server and its routing engine existed before and are not in this repository. The repository was started in the open on 2026-11-25; this entry (`hsk/`, `/hsk` and `/hsk/proof`) is in its history from 2026-11-30. The idea was prototyped earlier in the hackathon in DeSpell's private repository and moved here with changes.
+DeSpell, an AI wallet with a public beta at [app.despell.io](https://app.despell.io), its MCP server and its routing engine existed before and are not in this repository. The repository was started on 2026-11-25; this entry (`hsk/`, `/hsk` and `/hsk/proof`) is in its history from 2026-11-30. The idea was prototyped earlier in the hackathon in DeSpell's private repository and moved here with changes.
 
 ## License
 
