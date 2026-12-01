@@ -1,77 +1,77 @@
 import { describe, expect, it } from "vitest";
-import { pairChanges, summarizeTook, tookBetween, tookText, type FeeLog, type MarkLog, type ReflexLog } from "./trace";
+import { pairChanges, summarizeTook, tookBetween, tookText, type FeeLog, type MarkLog, type ReflexLog, type Where } from "./trace";
 
-const A = `0x${"aa".repeat(32)}` as const;
-const B = `0x${"bb".repeat(32)}` as const;
-const tx = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as const;
-
-const fee = (n: number, block: bigint, over: Partial<FeeLog> = {}): FeeLog => ({ poolId: A, tx: tx(n), block, logIndex: 1, at: Number(block), atMs: null, oldFee: 500, newFee: 100_000, ...over });
-const mark = (origin: number, n: number, block: bigint, over: Partial<MarkLog> = {}): MarkLog => ({ poolId: A, originTx: tx(origin), tx: tx(n), block, logIndex: 1, at: Number(block), atMs: null, kind: "marked", oldStatus: 0, newStatus: 2, ...over });
-const reflex = (origin: number, n: number, block: bigint, over: Partial<ReflexLog> = {}): ReflexLog => ({ poolId: A, originTx: tx(origin), tx: tx(n), block, logIndex: 1, at: 0, atMs: null, ...over });
+const H = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as const;
+const A = H(0xaa);
+const B = H(0xbb);
+const where = (block: number, tx: number, over: Partial<Where> = {}): Where => ({ tx: H(tx), block: BigInt(block), logIndex: 0, at: 1_000 + block, atMs: null, ...over });
+const fee = (poolId: typeof A, block: number, tx: number, change: number, over: Partial<Where> = {}): FeeLog => ({ ...where(block, tx, over), poolId, change, oldFee: 500, newFee: 100_000 });
+const mark = (poolId: typeof A, block: number, tx: number, change: number, originTx: number, over: Partial<MarkLog> = {}): MarkLog => ({
+  ...where(block, tx),
+  poolId,
+  change,
+  originTx: H(originTx),
+  kind: "marked",
+  oldStatus: 0,
+  newStatus: 2,
+  reason: "fee_changed",
+  ...over,
+});
+const reflex = (poolId: typeof A, tx: number, change: number, originTx: number): ReflexLog => ({ ...where(9, tx), poolId, change, originTx: H(originTx) });
 
 describe("pairing a change with its reaction and its mark", () => {
-  it("pairs by pool and origin transaction, newest change first", () => {
-    const out = pairChanges([fee(1, 100n), fee(2, 200n)], [reflex(2, 12, 9n), reflex(1, 11, 5n)], [mark(1, 21, 105n), mark(2, 22, 207n)]);
-    expect(out.map((c) => [c.change.tx, c.detect?.tx, c.mark?.tx])).toEqual([
-      [tx(2), tx(12), tx(22)],
-      [tx(1), tx(11), tx(21)],
+  it("takes the same pool, change number and origin transaction", () => {
+    const [second, first] = pairChanges(
+      [fee(A, 10, 1, 1), fee(A, 20, 2, 2)],
+      [reflex(A, 11, 2, 2), reflex(A, 12, 1, 1)],
+      [mark(A, 26, 22, 2, 2), mark(A, 14, 21, 1, 1)],
+    );
+    expect([first.change.tx, first.detect?.tx, first.mark?.tx]).toEqual([H(1), H(12), H(21)]);
+    expect([second.change.tx, second.detect?.tx, second.mark?.tx]).toEqual([H(2), H(11), H(22)]);
+    expect(second.took).toEqual({ blocks: 6, seconds: 6, precision: "s" });
+  });
+
+  it("keeps two changes of one transaction apart, and two pools", () => {
+    const changes = pairChanges([fee(A, 10, 1, 2), fee(A, 10, 1, 3, { logIndex: 1 }), fee(B, 10, 1, 2)], [], [mark(A, 16, 5, 3, 1), mark(A, 17, 6, 2, 1)]);
+    expect(changes.map((c) => [c.poolId, c.change.change, c.mark?.tx ?? null])).toEqual([
+      [A, 3, H(5)],
+      [B, 2, null],
+      [A, 2, H(6)],
     ]);
-    expect(out[0].took).toEqual({ blocks: 7, seconds: 7, precision: "s" });
   });
 
-  it("a change with no mark yet has none, and no seconds", () => {
-    const [c] = pairChanges([fee(1, 100n)], [], []);
-    expect(c.mark).toBeNull();
-    expect(c.detect).toBeNull();
-    expect(c.took).toBeNull();
-    expect(tookText(c.took)).toBe("not measured");
+  it("a mark for another change, another origin, or from before the change is not its mark", () => {
+    const noMark = (m: MarkLog) => pairChanges([fee(A, 10, 1, 2)], [], [m])[0].mark;
+    expect(noMark(mark(A, 16, 5, 1, 1))).toBeNull();
+    expect(noMark(mark(A, 16, 5, 2, 9))).toBeNull();
+    expect(noMark(mark(A, 9, 5, 2, 1))).toBeNull();
+    expect(noMark(mark(A, 16, 5, 1, 0, { reason: "unreported_change" }))).toBeNull();
   });
 
-  it("another pool's mark for the same transaction is not this pool's mark", () => {
-    const [c] = pairChanges([fee(1, 100n)], [reflex(1, 11, 5n, { poolId: B })], [mark(1, 21, 105n, { poolId: B })]);
-    expect(c.mark).toBeNull();
-    expect(c.detect).toBeNull();
-  });
-
-  it("two changes of one pool in one transaction get one answer each, in log order", () => {
-    const fees = [fee(1, 100n, { logIndex: 1 }), fee(1, 100n, { logIndex: 5, oldFee: 100_000, newFee: 500 })];
-    const out = pairChanges(fees, [], [mark(1, 21, 104n), mark(1, 22, 106n, { kind: "kept" })]);
-    expect(out[1].mark?.tx).toBe(tx(21));
-    expect(out[0].mark?.tx).toBe(tx(22));
-    const one = pairChanges(fees, [], [mark(1, 21, 104n)]);
-    expect(one[1].mark?.tx).toBe(tx(21));
-    expect(one[0].mark, "one mark is never shown as two answers").toBeNull();
-  });
-
-  it("a mark in an earlier block than the change is not its answer", () => {
-    expect(pairChanges([fee(1, 100n)], [], [mark(1, 21, 99n)])[0].mark).toBeNull();
-  });
-
-  it("hash case does not matter", () => {
-    const upper = `0x${"AB".repeat(32)}` as const;
-    const [c] = pairChanges([fee(1, 100n, { tx: upper })], [], [mark(1, 21, 105n, { originTx: upper.toLowerCase() as typeof upper })]);
-    expect(c.mark?.tx).toBe(tx(21));
+  it("uses the first of two answers to one change", () => {
+    const [c] = pairChanges([fee(A, 10, 1, 1)], [], [mark(A, 30, 8, 1, 1, { kind: "kept" }), mark(A, 16, 7, 1, 1)]);
+    expect(c.mark?.tx).toBe(H(7));
   });
 });
 
-describe("seconds", () => {
-  const at = (block: bigint, s: number | null, ms: number | null) => ({ tx: tx(1), block, logIndex: 0, at: s, atMs: ms });
-  it("uses block milliseconds only when both ends have them", () => {
-    expect(tookBetween(at(1n, 10, 10_400), at(7n, 11, 11_600))).toEqual({ blocks: 6, seconds: 1.2, precision: "ms" });
-    expect(tookBetween(at(1n, 10, 10_400), at(7n, 11, null))).toEqual({ blocks: 6, seconds: 1, precision: "s" });
+describe("time to mark", () => {
+  it("uses block milliseconds when both ends have them, and says so", () => {
+    const from = where(10, 1, { at: 100, atMs: 100_200 });
+    const to = where(16, 2, { at: 101, atMs: 101_400 });
+    expect(tookBetween(from, to)).toEqual({ blocks: 6, seconds: 1.2, precision: "ms" });
+    expect(tookText(tookBetween(from, to))).toBe("1.2 s · 6 blocks");
+    expect(tookText(tookBetween(from, { ...to, atMs: null }))).toBe("1 s · 6 blocks (whole-second block times)");
   });
-  it("says when it is not measured, and never goes negative", () => {
-    expect(tookBetween(at(1n, null, null), at(7n, 11, null))).toBeNull();
-    expect(tookBetween(at(7n, 11, null), at(1n, 10, null))).toBeNull();
+  it("is not a number when it was not measured", () => {
+    expect(tookBetween(where(10, 1, { at: null }), where(16, 2))).toBeNull();
+    expect(tookBetween(where(16, 1), where(10, 2))).toBeNull();
+    expect(tookText(null)).toBe("not measured");
+    expect(summarizeTook(pairChanges([fee(A, 10, 1, 1)], [], []))).toBeNull();
   });
-  it("text states the precision", () => {
-    expect(tookText({ blocks: 6, seconds: 1.2, precision: "ms" })).toBe("1.2 s · 6 blocks");
-    expect(tookText({ blocks: 1, seconds: 1, precision: "s" })).toBe("1 s · 1 block (whole-second block times)");
-  });
-  it("summarises one precision at a time", () => {
-    const c = (seconds: number, precision: "ms" | "s") => ({ took: { blocks: 1, seconds, precision } }) as never;
-    expect(summarizeTook([c(1, "s"), c(1.2, "ms"), c(2.4, "ms")])).toEqual({ n: 2, median: 1.7999999999999998, min: 1.2, max: 2.4, precision: "ms" });
-    expect(summarizeTook([c(3, "s")])).toEqual({ n: 1, median: 3, min: 3, max: 3, precision: "s" });
-    expect(summarizeTook([])).toBeNull();
+  it("summarises only measured gaps of one precision", () => {
+    const ms = (change: number, gap: number) => pairChanges([fee(A, 10, change, change, { atMs: 10_000 })], [], [mark(A, 16, 50 + change, change, change, { atMs: 10_000 + gap })])[0];
+    const s = pairChanges([fee(A, 10, 9, 9)], [], [mark(A, 99, 59, 9, 9)])[0];
+    expect(summarizeTook([ms(1, 1_000), ms(2, 1_400), ms(3, 2_000), s])).toEqual({ n: 3, median: 1.4, min: 1, max: 2, precision: "ms" });
+    expect(summarizeTook([s])).toEqual({ n: 1, median: 89, min: 89, max: 89, precision: "s" });
   });
 });

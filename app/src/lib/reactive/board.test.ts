@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { bestQuote, BOARD_MAX_AGE_MS, boardGate, isOpenPool, leftOutPools, newlyOut, pagesFor, poolName, quotable, stateLine, usdcPerEth } from "./board";
-import { board, fresh, HOOK, narrowed, pool, T } from "./fixture";
-import { DYNAMIC_FEE, ETH, poolIdOf, USDC } from "./platform";
+import { stringToHex } from "viem";
+import { bestQuote, BOARD_MAX_AGE_MS, boardGate, isOpenPool, leftOutPools, newlyOut, pagesFor, poolName, quotable, readBoard, stateLine, usdcPerEth, type BoardClient, type Pool } from "./board";
+import { board, fresh, HOOK, narrowed, PLATFORM, pool, T } from "./fixture";
+import { DYNAMIC_FEE, ETH, poolIdOf, USDC, type PoolKey } from "./platform";
 
 describe("pool ids", () => {
   it("are the hash of the key, as on chain (the first test pool)", () => {
@@ -82,12 +83,103 @@ describe("what it says", () => {
     expect(usdcPerEth(0n)).toBeNull();
   });
   it("reads the first pools and the newest ones when there are many", () => {
-    expect(pagesFor(0)).toEqual([]);
-    expect(pagesFor(3)).toEqual([{ start: 0, count: 3 }]);
+    expect(pagesFor(0)).toEqual([{ start: 0, count: 50 }]);
     expect(pagesFor(50)).toEqual([{ start: 0, count: 50 }]);
     expect(pagesFor(51)).toEqual([
       { start: 0, count: 10 },
       { start: 11, count: 40 },
     ]);
+  });
+});
+
+describe("reading the board", () => {
+  type Call = { functionName: string; args?: readonly unknown[] };
+  /** A chain with these pools, one eth_call at a time. */
+  function chain(pools: () => Pool[], over: (c: Call) => { status: "failure"; error: Error } | null = () => null) {
+    const calls: Call[][] = [];
+    const answer = (c: Call): unknown => {
+      const all = pools();
+      const byId = () => all.find((p) => p.id === c.args?.[0])!;
+      switch (c.functionName) {
+        case "getBlockNumber":
+          return 77n;
+        case "getCurrentBlockTimestamp":
+          return BigInt(T);
+        case "poolCount":
+          return BigInt(all.length);
+        case "pools": {
+          const [start, count] = c.args as [bigint, bigint];
+          return all.slice(Number(start), Number(start + count)).map((p) => ({ poolId: p.id, key: p.key, owner: p.owner, change: BigInt(p.change), lastChangeAt: BigInt(p.changedAt), openedAtBlock: p.openedAtBlock, fee: p.lpFee }));
+        }
+        case "markOf": {
+          const { mark } = byId();
+          return { ...mark, change: BigInt(mark.change), reason: stringToHex(mark.reason, { size: 32 }), originTx: mark.originTx ?? `0x${"00".repeat(32)}` };
+        }
+        case "getSlot0":
+          return [byId().sqrtPriceX96, byId().tick, 0, byId().lpFee];
+        default: {
+          const { poolKey } = c.args![0] as { poolKey: PoolKey };
+          const { pays } = all.find((p) => p.id === poolIdOf(poolKey))!;
+          if (pays === 0n) throw new Error("NotEnoughLiquidity");
+          return [pays, 1n];
+        }
+      }
+    };
+    const client = {
+      multicall: async ({ contracts }: { contracts: readonly Call[] }) => {
+        calls.push([...contracts]);
+        return contracts.map((c) => {
+          const failed = over(c);
+          if (failed) return failed;
+          try {
+            return { status: "success", result: answer(c) };
+          } catch (error) {
+            return { status: "failure", error };
+          }
+        });
+      },
+    } as unknown as BoardClient;
+    return { client, calls };
+  }
+
+  it("takes two calls the first time and one after that, and reads back the same pools", async () => {
+    const want = [pool(0), narrowed(1, 12), fresh(2)];
+    const { client, calls } = chain(() => want);
+    const first = await readBoard(client, PLATFORM, 10_000_000n, null, () => 5);
+    expect(calls).toHaveLength(2);
+    expect(first).toEqual({ block: 77n, timestamp: T, receivedAt: 5, amountIn: 10_000_000n, pools: want, total: 3 });
+    const second = await readBoard(client, PLATFORM, 10_000_000n, first);
+    expect(calls).toHaveLength(3);
+    expect(second.pools).toEqual(want);
+  });
+
+  it("picks up a pool opened since the last read", async () => {
+    let pools = [pool(0)];
+    const { client } = chain(() => pools);
+    const first = await readBoard(client, PLATFORM, 10_000_000n);
+    pools = [pool(0), fresh(1)];
+    expect((await readBoard(client, PLATFORM, 10_000_000n, first)).pools.map((p) => p.index)).toEqual([0, 1]);
+  });
+
+  it("with more than a page, reads the first pools and the newest ones", async () => {
+    const pools = Array.from({ length: 63 }, (_, i) => pool(i));
+    const { client } = chain(() => pools);
+    const first = await readBoard(client, PLATFORM, 10_000_000n);
+    expect([first.total, first.pools.length, first.pools[9].index, first.pools[10].index, first.pools[49].index]).toEqual([63, 50, 9, 23, 62]);
+    const { client: again, calls } = chain(() => pools);
+    await readBoard(again, PLATFORM, 10_000_000n, first);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a pool that cannot fill the amount pays 0; a mark that could not be read fails the read", async () => {
+    const none = chain(() => [pool(0, { pays: 0n })]);
+    expect((await readBoard(none.client, PLATFORM, 10_000_000n)).pools[0].pays).toBe(0n);
+    for (const functionName of ["markOf", "getSlot0", "pools", "poolCount", "getBlockNumber"]) {
+      const broken = chain(
+        () => [pool(0)],
+        (c) => (c.functionName === functionName ? { status: "failure", error: new Error("x") } : null),
+      );
+      await expect(readBoard(broken.client, PLATFORM, 10_000_000n), functionName).rejects.toThrow(/could not read/u);
+    }
   });
 });

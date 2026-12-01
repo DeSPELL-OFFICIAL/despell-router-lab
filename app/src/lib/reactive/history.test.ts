@@ -1,6 +1,6 @@
 import { encodeAbiParameters, encodeEventTopics, getAddress, parseAbiParameters, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
-import { guardEvents, hookAbi, reflexEvents, testerAbi } from "./abi";
+import { guardAbi, hookAbi, reflexAbi, testerAbi } from "./abi";
 import { readHistory, readLogs, windows, type GetLogs, type RawLog } from "./history";
 
 const POOL = `0x${"aa".repeat(32)}` as Hex;
@@ -16,13 +16,17 @@ function log(address: Hex, topics: Hex[], data: Hex, block: number, tx: number, 
 }
 const fee = (block: number, tx: number, change: bigint, oldFee: number, newFee: number) =>
   log(HOOK, encodeEventTopics({ abi: hookAbi, eventName: "FeeUpdated", args: { poolId: POOL, change } }) as Hex[], encodeAbiParameters(parseAbiParameters("uint24, uint24"), [oldFee, newFee]), block, tx, { blockTimestampMs: hex((1_000 + block) * 1000 + 200) });
-const marked = (block: number, tx: number, origin: number) =>
-  log(GUARD, encodeEventTopics({ abi: guardEvents, eventName: "Marked", args: { poolId: POOL, originTx: H(origin) } }) as Hex[], encodeAbiParameters(parseAbiParameters("uint8, uint8, bytes32, uint256"), [0, 2, `0x${"00".repeat(32)}`, 5n]), block, tx, { blockTimestampMs: hex((1_000 + block) * 1000 + 600) });
-const reopened = (block: number, tx: number) => log(GUARD, encodeEventTopics({ abi: guardEvents, eventName: "Reopened", args: { poolId: POOL } }) as Hex[], encodeAbiParameters(parseAbiParameters("uint8"), [2]), block, tx);
+const ZERO32 = `0x${"00".repeat(32)}` as Hex;
+const FEE_CHANGED = `0x${Buffer.from("fee_changed").toString("hex").padEnd(64, "0")}` as Hex;
+const FLAGGED = `0x${Buffer.from("unreported_change").toString("hex").padEnd(64, "0")}` as Hex;
+const marked = (block: number, tx: number, change: bigint, originTx: Hex, reason = FEE_CHANGED) =>
+  log(GUARD, encodeEventTopics({ abi: guardAbi, eventName: "Marked", args: { poolId: POOL, originTx } }) as Hex[], encodeAbiParameters(parseAbiParameters("uint8, uint8, bytes32, uint64, uint256"), [0, 2, reason, change, 5n]), block, tx, { blockTimestampMs: hex((1_000 + block) * 1000 + 600) });
+const reopened = (block: number, tx: number) =>
+  log(GUARD, encodeEventTopics({ abi: guardAbi, eventName: "Reopened", args: { poolId: POOL, by: TESTER, originTx: H(1) } }) as Hex[], encodeAbiParameters(parseAbiParameters("uint8, uint64, bool"), [2, 1n, true]), block, tx);
 const tested = (block: number, tx: number) =>
   log(TESTER, encodeEventTopics({ abi: testerAbi, eventName: "PoolTested", args: { poolId: POOL, caller: HOOK } }) as Hex[], encodeAbiParameters(parseAbiParameters("uint64, uint24, uint256, uint256, uint256"), [1n, 500, 1n, 2n, 12n]), block, tx);
-const reflex = (block: number, tx: number, origin: number) =>
-  log(REFLEX, encodeEventTopics({ abi: reflexEvents, eventName: "Reflex", args: { poolId: POOL, originTx: H(origin) } }) as Hex[], encodeAbiParameters(parseAbiParameters("bytes32, uint8, uint24, uint24, uint256"), [`0x${"00".repeat(32)}`, 2, 500, 100_000, 5n]), block, tx, { blockTimestamp: undefined });
+const reflex = (block: number, tx: number, change: bigint, origin: number) =>
+  log(REFLEX, encodeEventTopics({ abi: reflexAbi, eventName: "Reflex", args: { poolId: POOL, originTx: H(origin) } }) as Hex[], encodeAbiParameters(parseAbiParameters("bytes32, uint8, uint64, uint24, uint24, uint256"), [FEE_CHANGED, 2, change, 500, 100_000, 5n]), block, tx, { blockTimestamp: undefined });
 
 describe("reading logs in windows", () => {
   it("covers the range exactly", () => {
@@ -48,9 +52,9 @@ describe("reading logs in windows", () => {
 describe("the history", () => {
   const logs: Record<string, RawLog[]> = {
     [HOOK]: [fee(100, 1, 1n, 0, 500), fee(200, 2, 2n, 500, 100_000)],
-    [GUARD]: [marked(206, 12, 2), reopened(150, 13)],
+    [GUARD]: [marked(206, 12, 2n, H(2)), reopened(150, 13), marked(280, 14, 1n, ZERO32, FLAGGED)],
     [TESTER]: [tested(150, 13)],
-    [REFLEX]: [reflex(9_000, 22, 2)],
+    [REFLEX]: [reflex(9_000, 22, 2n, 2)],
   };
   const getLogs: GetLogs = async (q) => logs[q.address].filter((l) => BigInt(l.blockNumber) >= q.fromBlock && BigInt(l.blockNumber) <= q.toBlock);
   const places = { hook: HOOK, guard: GUARD, tester: TESTER, reflex: REFLEX, fromBlock: 1n, lasnaFromBlock: 1n };
@@ -65,7 +69,8 @@ describe("the history", () => {
     expect(raise.mark?.tx).toBe(H(12));
     expect(raise.took).toEqual({ blocks: 6, seconds: 6.4, precision: "ms" });
     expect(open.mark).toBeNull();
-    expect(h.reopens).toEqual([expect.objectContaining({ tx: H(13), oldStatus: 2, tested: { lossBps: 12, caller: HOOK } })]);
+    expect(h.reopens).toEqual([expect.objectContaining({ tx: H(13), oldStatus: 2, change: 1, tested: true, lossBps: 12, by: HOOK })]);
+    expect(h.flags.map((f) => [f.tx, f.reason])).toEqual([[H(14), "unreported_change"]]);
   });
 
   it("says what it could not read, and never fills it in", async () => {
@@ -76,6 +81,6 @@ describe("the history", () => {
     const h = await readHistory({ base: { getLogs: failing, head: async () => 300n, window: 50n }, lasna: null }, places);
     expect(h.gaps).toEqual(["marks on Base Sepolia (HTTP 429)", "reactions on Reactive Lasna (not read)"]);
     expect(h.changes.every((c) => c.mark === null && c.detect === null && c.took === null)).toBe(true);
-    expect(h.reopens).toEqual([]);
+    expect([h.reopens, h.flags]).toEqual([[], []]);
   });
 });

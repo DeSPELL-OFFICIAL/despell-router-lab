@@ -1,0 +1,78 @@
+import type { TransactionReceipt } from "viem";
+import { describe, expect, it } from "vitest";
+import { runSigning, type SignDeps, type WaitResult } from "@/lib/swap/sign-loop";
+import { bestQuote } from "./board";
+import { board, OWNER, PLATFORM, pool, T } from "./fixture";
+import { buildOpenPlan, DEFAULT_SQRT_PRICE } from "./owner-plan";
+import { afterCheck, afterRun, asSigningPlan, isBusy, phaseNow, stillApproved } from "./run";
+import { buildSwapPlan } from "./swap-plan";
+
+const quote = bestQuote(board([pool(0)]))!;
+const swap = buildSwapPlan(PLATFORM, quote, { account: OWNER, usdc: 10n ** 7n, eth: 10n ** 16n, allowance: 0n }, T);
+const open = buildOpenPlan(PLATFORM, OWNER, { sqrtPriceX96: DEFAULT_SQRT_PRICE, fee: 500, watchFee: 1n }, T);
+const H = `0x${"ab".repeat(32)}` as const;
+const receipt = (status: "success" | "reverted" = "success") => ({ status, transactionHash: H, blockNumber: 5n, logs: [] }) as unknown as TransactionReceipt;
+
+function deps(over: Partial<SignDeps> = {}): SignDeps {
+  return {
+    simulate: async () => ({ ok: true }),
+    send: async () => H,
+    wait: async (): Promise<WaitResult> => ({ receipt: receipt(), replacement: null }),
+    nonceOf: async () => 1,
+    stopReason: () => null,
+    onPhase: () => {},
+    nowMs: () => T * 1000,
+    sleep: async () => {},
+    ...over,
+  };
+}
+
+describe("the lab's signing loop on this page's plans", () => {
+  it("signs every transaction and ends on the last", async () => {
+    const sent: string[] = [];
+    const run = (plan: typeof swap | typeof open) => runSigning(asSigningPlan(plan), deps({ send: async (tx) => (sent.push(tx.to), H) }));
+    expect(await run(swap)).toMatchObject({ kind: "done", step: 1 });
+    expect(await run(open)).toMatchObject({ kind: "done", step: 0 });
+    expect(sent).toEqual([...swap.steps, ...open.steps].map((s) => s.tx.to));
+  });
+  it("stops before the wallet when the fresh check says the pool changed", async () => {
+    const result = await runSigning(asSigningPlan(swap), deps({ freshCheck: async () => "Pool A just changed" }));
+    const update = afterRun(swap, result, 9);
+    expect(update).toMatchObject({ frozen: "release", note: null, phase: { kind: "blocked", at: 9, problem: { title: "Stopped before your wallet: Pool A just changed" } } });
+  });
+});
+
+describe("after signing", () => {
+  it("done and reverted keep the plan on screen", () => {
+    expect(afterRun(open, { kind: "done", step: 0, hash: H, receipt: receipt() }, 1)).toMatchObject({ frozen: "keep", phase: { kind: "done" } });
+    expect(afterRun(swap, { kind: "reverted", step: 1, hash: H }, 1)).toMatchObject({ frozen: "keep", phase: { kind: "reverted", step: 1, total: 2 }, note: stillApproved(swap, 1) });
+    expect(afterRun(open, { kind: "reverted", step: 0, hash: H }, 1).note).toBeNull();
+  });
+  it("a declined signature says nothing was sent; a confirmed approval is named", () => {
+    const declined = { code: 4001, message: "User rejected the request." };
+    expect(afterRun(swap, { kind: "error", step: 0, error: declined }, 1)).toMatchObject({ frozen: "release", note: null, phase: { kind: "blocked", problem: { kind: "declined" } } });
+    expect(afterRun(swap, { kind: "error", step: 1, error: declined }, 1).note).toContain("may still take 10 USDC");
+    expect(stillApproved(open, 1)).toBeNull();
+  });
+  it("not confirmed keeps the card locked until it is checked again", () => {
+    const u = afterRun(open, { kind: "unconfirmed", step: 0, hash: H, nonce: 3, error: new Error("timeout") }, 1);
+    expect(u).toMatchObject({ frozen: "keep", phase: { kind: "unconfirmed", nonce: 3 } });
+    expect(isBusy(u.phase!)).toBe(true);
+  });
+});
+
+describe("after [Check again]", () => {
+  it("settles, keeps waiting, or releases without offering a new plan", () => {
+    expect(afterCheck(open, 0, { kind: "pending", reason: "x" }, 1)).toMatchObject({ phase: null, frozen: "keep" });
+    const released = afterCheck(open, 0, { kind: "released", reason: "dropped" }, 1);
+    expect(released).toMatchObject({ frozen: "release", phase: { kind: "blocked" } });
+    expect(phaseNow(released.phase!, 10 ** 15).kind).toBe("blocked");
+    expect(afterCheck(open, 0, { kind: "confirmed", hash: H, receipt: receipt() }, 1)).toMatchObject({ phase: { kind: "done" } });
+    const approved = afterCheck(swap, 0, { kind: "confirmed", hash: H, receipt: receipt() }, 5);
+    expect(approved).toMatchObject({ frozen: "release", phase: { kind: "blocked", at: 5 } });
+    expect(phaseNow(approved.phase!, 4).kind).toBe("blocked");
+    expect(phaseNow(approved.phase!, 6).kind).toBe("idle");
+    expect(afterCheck(swap, 1, { kind: "reverted", hash: H }, 1)).toMatchObject({ phase: { kind: "reverted" } });
+    expect(afterCheck(swap, 1, { kind: "stopped", reason: "cancelled" }, 1)).toMatchObject({ frozen: "release" });
+  });
+});

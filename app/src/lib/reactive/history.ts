@@ -1,6 +1,6 @@
-import { decodeEventLog, encodeEventTopics, hexToString, type Abi, type Address, type Hex } from "viem";
-import { guardEvents, hookAbi, reflexEvents, testerAbi } from "./abi";
-import { pairChanges, type Change, type FeeLog, type MarkLog, type ReflexLog, type ReopenLog, type Where } from "./trace";
+import { decodeEventLog, type Abi, type Address, type Hex } from "viem";
+import { guardAbi, hookAbi, reflexAbi, testerAbi } from "./abi";
+import { pairChanges, reasonText, UNREPORTED, type Change, type FeeLog, type MarkLog, type ReflexLog, type ReopenLog, type Where } from "./trace";
 
 /*
   The platform's whole history, read from the chains' logs: every fee change
@@ -29,11 +29,12 @@ export type RawLog = {
 export type LogQuery = { address: Address; topics: (Hex | Hex[] | null)[]; fromBlock: bigint; toBlock: bigint };
 export type GetLogs = (q: LogQuery) => Promise<RawLog[]>;
 
-export type Reopen = ReopenLog & { tested: { lossBps: number; caller: Address } | null };
-
 export type History = {
+  /** Newest first. */
   changes: Change[];
-  reopens: Reopen[];
+  reopens: ReopenLog[];
+  /** Marks nobody's callback wrote: someone flagged a change Reactive had not reported. */
+  flags: MarkLog[];
   /** Highest block read on each chain. */
   head: { base: bigint; lasna: bigint | null };
   /** What could not be read; empty when everything was. */
@@ -73,8 +74,6 @@ export async function readLogs(getLogs: GetLogs, q: Omit<LogQuery, "fromBlock" |
   return out.flat().filter((l) => !l.removed);
 }
 
-const topic = (abi: Abi, eventName: string) => encodeEventTopics({ abi, eventName } as never)[0] as Hex;
-
 function decode<T>(abi: Abi, log: RawLog): T | null {
   try {
     return decodeEventLog({ abi, data: log.data, topics: log.topics as [Hex, ...Hex[]] }) as T;
@@ -85,53 +84,46 @@ function decode<T>(abi: Abi, log: RawLog): T | null {
 
 export function feeLogs(logs: readonly RawLog[]): FeeLog[] {
   return logs.flatMap((log) => {
-    const ev = decode<{ eventName: string; args: { poolId: Hex; oldFee: number; newFee: number } }>(hookAbi, log);
-    return ev?.eventName === "FeeUpdated" ? [{ ...whereOf(log), poolId: ev.args.poolId, oldFee: ev.args.oldFee, newFee: ev.args.newFee }] : [];
+    const ev = decode<{ eventName: string; args: { poolId: Hex; change: bigint; oldFee: number; newFee: number } }>(hookAbi, log);
+    return ev?.eventName === "FeeUpdated" ? [{ ...whereOf(log), poolId: ev.args.poolId, change: Number(ev.args.change), oldFee: ev.args.oldFee, newFee: ev.args.newFee }] : [];
   });
 }
 
 export function markLogs(logs: readonly RawLog[]): MarkLog[] {
   return logs.flatMap((log): MarkLog[] => {
-    const ev = decode<{ eventName: string; args: Record<string, unknown> }>(guardEvents, log);
-    if (ev?.eventName === "Marked") {
-      const a = ev.args as { poolId: Hex; oldStatus: number; newStatus: number; originTx: Hex };
-      return [{ ...whereOf(log), poolId: a.poolId, originTx: a.originTx, kind: "marked", oldStatus: a.oldStatus, newStatus: a.newStatus }];
-    }
-    if (ev?.eventName === "MarkKept") {
-      const a = ev.args as { poolId: Hex; status: number; originTx: Hex };
-      return [{ ...whereOf(log), poolId: a.poolId, originTx: a.originTx, kind: "kept", oldStatus: a.status, newStatus: a.status }];
-    }
-    return [];
+    const ev = decode<{ eventName: string; args: Record<string, unknown> }>(guardAbi, log);
+    if (ev?.eventName !== "Marked" && ev?.eventName !== "MarkKept") return [];
+    const a = ev.args as { poolId: Hex; oldStatus: number; newStatus: number; status: number; change: bigint; reason: Hex; originTx: Hex };
+    const kind = ev.eventName === "Marked" ? "marked" : "kept";
+    const base = { ...whereOf(log), poolId: a.poolId, change: Number(a.change), originTx: a.originTx, reason: reasonText(a.reason) };
+    return [kind === "marked" ? { ...base, kind, oldStatus: a.oldStatus, newStatus: a.newStatus } : { ...base, kind, oldStatus: a.status, newStatus: a.status }];
   });
 }
 
-export function reopenLogs(guardLogs: readonly RawLog[], testerLogs: readonly RawLog[]): Reopen[] {
+export function reopenLogs(guardLogs: readonly RawLog[], testerLogs: readonly RawLog[]): ReopenLog[] {
   const tests = testerLogs.flatMap((log) => {
     const ev = decode<{ eventName: string; args: { poolId: Hex; caller: Address; lossBps: bigint } }>(testerAbi, log);
     return ev?.eventName === "PoolTested" ? [{ tx: log.transactionHash, poolId: ev.args.poolId, caller: ev.args.caller, lossBps: Number(ev.args.lossBps) }] : [];
   });
-  return guardLogs
-    .flatMap((log): Reopen[] => {
-      const ev = decode<{ eventName: string; args: { poolId: Hex; oldStatus: number } }>(guardEvents, log);
+  return newestFirst(
+    guardLogs.flatMap((log): ReopenLog[] => {
+      const ev = decode<{ eventName: string; args: { poolId: Hex; oldStatus: number; change: bigint; tested: boolean; by: Address } }>(guardAbi, log);
       if (ev?.eventName !== "Reopened") return [];
-      const test = tests.find((t) => t.tx.toLowerCase() === log.transactionHash.toLowerCase() && t.poolId.toLowerCase() === ev.args.poolId.toLowerCase());
-      return [{ ...whereOf(log), poolId: ev.args.poolId, oldStatus: ev.args.oldStatus, tested: test ? { lossBps: test.lossBps, caller: test.caller } : null }];
-    })
-    .sort((a, b) => (a.block === b.block ? b.logIndex - a.logIndex : a.block > b.block ? -1 : 1));
+      const { poolId, oldStatus, change, tested, by } = ev.args;
+      const test = tests.find((t) => t.tx.toLowerCase() === log.transactionHash.toLowerCase() && t.poolId.toLowerCase() === poolId.toLowerCase());
+      return [{ ...whereOf(log), poolId, oldStatus, change: Number(change), tested, by: test?.caller ?? by, lossBps: test?.lossBps ?? null }];
+    }),
+  );
 }
 
 export function reflexLogs(logs: readonly RawLog[]): ReflexLog[] {
   return logs.flatMap((log) => {
-    // poolId and originTx are the first two indexed fields; the rest of the event is not needed to pair it.
-    if (log.topics.length < 3) return [];
-    const ev = decode<{ eventName: string }>(reflexEvents, log);
-    return ev ? [{ ...whereOf(log), poolId: log.topics[1], originTx: log.topics[2] }] : [];
+    const ev = decode<{ eventName: string; args: { poolId: Hex; change: bigint; originTx: Hex } }>(reflexAbi, log);
+    return ev?.eventName === "Reflex" ? [{ ...whereOf(log), poolId: ev.args.poolId, change: Number(ev.args.change), originTx: ev.args.originTx }] : [];
   });
 }
 
-export const TOPICS = {
-  feeUpdated: () => topic(hookAbi, "FeeUpdated"),
-};
+const newestFirst = <T extends Where>(logs: T[]): T[] => logs.sort((a, b) => (a.block === b.block ? b.logIndex - a.logIndex : a.block > b.block ? -1 : 1));
 
 export type HistorySource = {
   base: { getLogs: GetLogs; head: () => Promise<bigint>; window: bigint };
@@ -161,16 +153,9 @@ export async function readHistory(src: HistorySource, at: HistoryPlaces): Promis
       gaps.push(`reactions on Reactive Lasna (${why(e)})`);
     }
   } else gaps.push("reactions on Reactive Lasna (not read)");
-  const changes = hookL ? pairChanges(feeLogs(hookL), reflexL ? reflexLogs(reflexL) : [], guardL ? markLogs(guardL) : []) : [];
+  const marks = guardL ? markLogs(guardL) : [];
+  const changes = hookL ? pairChanges(feeLogs(hookL), reflexL ? reflexLogs(reflexL) : [], marks) : [];
   const reopens = guardL ? reopenLogs(guardL, testerL ?? []) : [];
-  return { changes, reopens, head: { base: head, lasna: lasnaHead }, gaps };
-}
-
-/** "fee_changed" from a bytes32 reason. */
-export function reasonText(reason: Hex): string {
-  try {
-    return hexToString(reason, { size: 32 });
-  } catch {
-    return "";
-  }
+  const flags = newestFirst(marks.filter((m) => m.reason === UNREPORTED));
+  return { changes, reopens, flags, head: { base: head, lasna: lasnaHead }, gaps };
 }

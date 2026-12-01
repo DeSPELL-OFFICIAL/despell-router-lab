@@ -2,46 +2,46 @@ import { describe, expect, it } from "vitest";
 import { confirmRevert, type Replayed, type RevertDeps } from "./revert";
 
 const POOL = `0x${"aa".repeat(32)}` as const;
-const notOpen: Replayed = { ok: false, error: { name: "PoolNotOpen", args: [POOL, 2] } };
-const tooLittle: Replayed = { ok: false, error: { name: "TooLittleReceived", args: [1n, 2n] } };
-const TX = { block: 100n, index: 7 };
+const marked: Replayed = { ok: false, error: { name: "PoolNotOpen", args: [POOL, 2] } };
+const changed: Replayed = { ok: false, error: { name: "PoolChangeNotReported", args: [POOL, 2n, 1n] } };
+const ok: Replayed = { ok: true };
+const tx = { block: 100n, index: 5 };
 
-const deps = (before: Replayed | Error, after: Replayed | Error = { ok: true }, marks: readonly number[] | Error = []): RevertDeps => ({
-  callAt: async (block) => {
-    const r = block === 99n ? before : after;
-    if (r instanceof Error) throw r;
-    return r;
-  },
-  marksIn: async () => {
-    if (marks instanceof Error) throw marks;
-    return marks;
-  },
-});
+/** `states`: what the call does on the end state of each block. */
+function deps(states: Record<number, Replayed | Error>, events: number[] | Error = []): RevertDeps {
+  return {
+    callAt: async (block) => {
+      const s = states[Number(block)];
+      if (s instanceof Error) throw s;
+      return s;
+    },
+    eventsIn: async () => {
+      if (events instanceof Error) throw events;
+      return events;
+    },
+  };
+}
 
-describe("why a transaction reverted", () => {
-  it("the pool error on the state it started from is the reason", async () => {
-    expect(await confirmRevert(TX, deps(notOpen))).toEqual({ kind: "pool-not-open", poolId: POOL, status: 2 });
+describe("why a swap reverted", () => {
+  it("is the pool only when the contract's own error says so on the state it ran on", async () => {
+    expect(await confirmRevert(tx, deps({ 99: marked }))).toEqual({ kind: "pool-marked", poolId: POOL, status: 2 });
+    expect(await confirmRevert(tx, deps({ 99: changed }))).toEqual({ kind: "pool-changed", poolId: POOL, change: 2, reported: 1 });
   });
 
-  it("the pool error only at the end of the block counts when the mark came before the transaction", async () => {
-    expect(await confirmRevert(TX, deps({ ok: true }, notOpen, [3]))).toEqual({ kind: "pool-not-open", poolId: POOL, status: 2 });
+  it("is confirmed inside one block only by a change or mark before the transaction", async () => {
+    expect(await confirmRevert(tx, deps({ 99: ok, 100: changed }, [4]))).toMatchObject({ kind: "pool-changed" });
+    expect(await confirmRevert(tx, deps({ 99: ok, 100: marked }, [2, 9]))).toMatchObject({ kind: "pool-marked" });
+    expect(await confirmRevert(tx, deps({ 99: ok, 100: changed }, [6]))).toMatchObject({ kind: "not-confirmed" });
+    expect(await confirmRevert(tx, deps({ 99: ok, 100: changed }, []))).toMatchObject({ kind: "not-confirmed" });
+    expect(await confirmRevert(tx, deps({ 99: ok, 100: changed }, new Error("429")))).toMatchObject({ kind: "not-confirmed" });
   });
 
-  it("a mark after the transaction in the same block is not the reason", async () => {
-    expect((await confirmRevert(TX, deps({ ok: true }, notOpen, [9]))).kind).toBe("not-confirmed");
-    expect((await confirmRevert(TX, deps({ ok: true }, notOpen, []))).kind).toBe("not-confirmed");
-  });
-
-  it("another contract error is named as itself, never as a pool change", async () => {
-    expect(await confirmRevert(TX, deps(tooLittle))).toEqual({ kind: "contract-error", name: "TooLittleReceived", args: [1n, 2n] });
-    expect(await confirmRevert(TX, deps({ ok: true }, tooLittle))).toEqual({ kind: "contract-error", name: "TooLittleReceived", args: [1n, 2n] });
-  });
-
-  it("an unreadable state, an unknown error or a call that passes is not confirmed", async () => {
-    expect((await confirmRevert(TX, deps(new Error("429")))).kind).toBe("not-confirmed");
-    expect((await confirmRevert(TX, deps({ ok: true }, new Error("429")))).kind).toBe("not-confirmed");
-    expect((await confirmRevert(TX, deps({ ok: true }, notOpen, new Error("429")))).kind).toBe("not-confirmed");
-    expect((await confirmRevert(TX, deps({ ok: false, error: null }))).kind).toBe("not-confirmed");
-    expect((await confirmRevert(TX, deps({ ok: true }, { ok: true }))).kind).toBe("not-confirmed");
+  it("names any other error the contract gave, and guesses none", async () => {
+    expect(await confirmRevert(tx, deps({ 99: { ok: false, error: { name: "Expired", args: [1n] } } }))).toEqual({ kind: "contract-error", name: "Expired", args: [1n] });
+    expect(await confirmRevert(tx, deps({ 99: ok, 100: { ok: false, error: { name: "TooLittleReceived", args: [2n, 1n] } } }))).toMatchObject({ kind: "contract-error", name: "TooLittleReceived" });
+    expect(await confirmRevert(tx, deps({ 99: { ok: false, error: null } }))).toMatchObject({ kind: "not-confirmed" });
+    expect(await confirmRevert(tx, deps({ 99: ok, 100: ok }))).toMatchObject({ kind: "not-confirmed" });
+    expect(await confirmRevert(tx, deps({ 99: new Error("missing trie node") }))).toEqual({ kind: "not-confirmed", why: "the state it ran on could not be read" });
+    expect(await confirmRevert(tx, deps({ 99: ok, 100: new Error("429") }))).toEqual({ kind: "not-confirmed", why: "the state it ran on could not be read" });
   });
 });

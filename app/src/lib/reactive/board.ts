@@ -1,9 +1,10 @@
-import { hexToString, isAddressEqual, type Address, type Hex, type PublicClient } from "viem";
+import { isAddressEqual, type Address, type Hex, type PublicClient } from "viem";
 import { fmtFee, short } from "@/lib/swap/format";
 import type { ContestGate } from "@/lib/swap/view";
-import { guardAbi, hookAbi, quoterAbi, stateViewAbi } from "./abi";
-import { UNISWAP, type Platform, type PoolKey } from "./platform";
+import { guardAbi, hookAbi, multicall3Abi, quoterAbi, stateViewAbi } from "./abi";
+import { MULTICALL3, UNISWAP, type Platform, type PoolKey } from "./platform";
 import { ago, NARROWED, statusName, type StatusTone } from "./status";
+import { reasonText } from "./trace";
 
 /*
   The pools the page shows: every pool opened on the watched hook, each with
@@ -67,17 +68,15 @@ export type Board = {
 export const BOARD_POLL_MS = 2_000;
 /** Three polls missed. */
 export const BOARD_MAX_AGE_MS = 6_000;
-/** The first pools and the newest ones; the hook returns at most 50 a call. */
+/** The hook returns at most this many a call. */
+export const PAGE = 50;
+/** With more pools than that: the first ones and the newest ones. */
 export const FIRST_POOLS = 10;
 export const NEWEST_POOLS = 40;
 
 /** Which pool positions to read when the hook has `total` of them. */
 export function pagesFor(total: number): { start: number; count: number }[] {
-  if (total <= FIRST_POOLS + NEWEST_POOLS) {
-    const pages = [];
-    for (let start = 0; start < total; start += 50) pages.push({ start, count: Math.min(50, total - start) });
-    return pages;
-  }
+  if (total <= PAGE) return [{ start: 0, count: PAGE }];
   return [
     { start: 0, count: FIRST_POOLS },
     { start: total - NEWEST_POOLS, count: NEWEST_POOLS },
@@ -86,70 +85,88 @@ export function pagesFor(total: number): { start: number; count: number }[] {
 
 const NO_TX = /^0x0{64}$/u;
 
-function reasonText(reason: Hex): string {
-  try {
-    return hexToString(reason, { size: 32 });
-  } catch {
-    return "";
-  }
-}
+type View = { poolId: Hex; key: PoolKey; owner: Address; change: bigint; lastChangeAt: bigint; openedAtBlock: bigint; fee: number };
+type RawMark = { status: number; markedAt: number; lastChangeAt: number; change: bigint; originBlock: bigint; reason: Hex; originTx: Hex };
+type Ref = { id: Hex; key: PoolKey; index: number };
 
-/** Reads the board at one block. `amountIn`: USDC units each pool is asked a price for. */
-export async function readBoard(client: PublicClient, platform: Platform, amountIn: bigint, nowMs: () => number = Date.now): Promise<Board> {
-  const head = await client.getBlock({ blockTag: "latest" });
-  const blockNumber = head.number;
-  const total = Number(await client.readContract({ address: platform.hook, abi: hookAbi, functionName: "poolCount", blockNumber }));
-  const pages = pagesFor(total);
-  const views = (
-    await Promise.all(
-      pages.map(async ({ start, count }) => {
-        const page = await client.readContract({ address: platform.hook, abi: hookAbi, functionName: "pools", args: [BigInt(start), BigInt(count)], blockNumber });
-        return page.map((view, i) => ({ view, index: start + i }));
-      }),
-    )
-  ).flat();
-  if (views.length === 0) return { block: blockNumber, timestamp: Number(head.timestamp), receivedAt: nowMs(), amountIn, pools: [], total };
-  const results = await client.multicall({
-    blockNumber,
-    contracts: views.flatMap(({ view }) => [
-      { address: platform.guard, abi: guardAbi, functionName: "markOf", args: [view.poolId] } as const,
-      { address: UNISWAP.stateView, abi: stateViewAbi, functionName: "getSlot0", args: [view.poolId] } as const,
-      { address: UNISWAP.quoter, abi: quoterAbi, functionName: "quoteExactInputSingle", args: [{ poolKey: view.key, zeroForOne: false, exactAmount: amountIn, hookData: "0x" }] } as const,
-    ]),
-    // A pool that cannot fill the amount makes its quote revert; that is an answer. The other two must answer.
-    allowFailure: true,
-    batchSize: 0,
-  });
-  const pools = views.map(({ view, index }, i): Pool => {
-    const [markR, slotR, quoteR] = results.slice(i * 3, i * 3 + 3);
-    if (markR.status !== "success" || slotR.status !== "success") throw new Error(`could not read ${poolName(index)}`);
-    const mark = markR.result as { status: number; markedAt: number; lastChangeAt: number; change: bigint; originBlock: bigint; reason: Hex; originTx: Hex };
-    const [sqrtPriceX96, tick] = slotR.result as readonly [bigint, number, number, number];
-    const pays = quoteR.status === "success" ? (quoteR.result as readonly [bigint, bigint])[0] : 0n;
-    return {
-      id: view.poolId,
-      key: view.key,
-      index,
-      owner: view.owner,
-      openedAtBlock: view.openedAtBlock,
-      change: Number(view.change),
-      changedAt: Number(view.lastChangeAt),
-      lpFee: view.fee,
-      sqrtPriceX96,
-      tick,
-      mark: {
-        status: mark.status,
-        markedAt: mark.markedAt,
-        lastChangeAt: mark.lastChangeAt,
-        change: Number(mark.change),
-        originBlock: mark.originBlock,
-        reason: reasonText(mark.reason),
-        originTx: NO_TX.test(mark.originTx) ? null : mark.originTx,
-      },
-      pays,
+/** The part of a viem client the board needs. */
+export type BoardClient = Pick<PublicClient, "multicall">;
+
+/**
+ * Reads the board: one eth_call, so everything on it is from one block. A pool the last board did not have takes a
+ * second one, as does the first read. `amountIn`: USDC units each pool is asked a price for.
+ */
+export async function readBoard(client: BoardClient, platform: Platform, amountIn: bigint, previous: Board | null = null, nowMs: () => number = Date.now): Promise<Board> {
+  let refs: readonly Ref[] = previous?.pools ?? [];
+  let expected = previous?.total ?? 0;
+  for (let round = 0; round < 4; round++) {
+    const pages = pagesFor(expected);
+    const results = await client.multicall({
+      multicallAddress: MULTICALL3,
+      contracts: [
+        { address: MULTICALL3, abi: multicall3Abi, functionName: "getBlockNumber" },
+        { address: MULTICALL3, abi: multicall3Abi, functionName: "getCurrentBlockTimestamp" },
+        { address: platform.hook, abi: hookAbi, functionName: "poolCount" },
+        ...pages.map(({ start, count }) => ({ address: platform.hook, abi: hookAbi, functionName: "pools", args: [BigInt(start), BigInt(count)] }) as const),
+        ...refs.flatMap(({ id, key }) => [
+          { address: platform.guard, abi: guardAbi, functionName: "markOf", args: [id] } as const,
+          { address: UNISWAP.stateView, abi: stateViewAbi, functionName: "getSlot0", args: [id] } as const,
+          { address: UNISWAP.quoter, abi: quoterAbi, functionName: "quoteExactInputSingle", args: [{ poolKey: key, zeroForOne: false, exactAmount: amountIn, hookData: "0x" }] } as const,
+        ]),
+      ] as never,
+      // A pool that cannot fill the amount makes its quote revert; that is an answer. Everything else must answer.
+      allowFailure: true,
+      batchSize: 0,
+    });
+    const answers = results as readonly ({ status: "success"; result: unknown } | { status: "failure"; error: Error })[];
+    const must = <T>(i: number, what: string): T => {
+      const r = answers[i];
+      if (r?.status !== "success") throw new Error(`could not read ${what}`);
+      return r.result as T;
     };
-  });
-  return { block: blockNumber, timestamp: Number(head.timestamp), receivedAt: nowMs(), amountIn, pools, total };
+    const block = must<bigint>(0, "the block");
+    const timestamp = Number(must<bigint>(1, "the block's time"));
+    const total = Number(must<bigint>(2, "the pool count"));
+    const views = pages.flatMap(({ start }, i) => must<readonly View[]>(3 + i, "the pool list").map((view, j) => ({ view, index: start + j })));
+    const same = total === expected || (total <= PAGE && expected <= PAGE);
+    if (!same || views.length !== refs.length || views.some(({ view }, i) => !sameId(view.poolId, refs[i].id))) {
+      // Pools this read did not ask about. Ask again with them in.
+      expected = total;
+      if (same) refs = views.map(({ view, index }) => ({ id: view.poolId, key: view.key, index }));
+      else refs = [];
+      continue;
+    }
+    const at = 3 + pages.length;
+    const pools = views.map(({ view, index }, i): Pool => {
+      const mark = must<RawMark>(at + i * 3, `${poolName(index)}'s mark`);
+      const [sqrtPriceX96, tick] = must<readonly [bigint, number, number, number]>(at + i * 3 + 1, `${poolName(index)}'s price`);
+      const quote = answers[at + i * 3 + 2];
+      return {
+        id: view.poolId,
+        key: view.key,
+        index,
+        owner: view.owner,
+        openedAtBlock: view.openedAtBlock,
+        change: Number(view.change),
+        changedAt: Number(view.lastChangeAt),
+        lpFee: view.fee,
+        sqrtPriceX96,
+        tick,
+        mark: {
+          status: mark.status,
+          markedAt: mark.markedAt,
+          lastChangeAt: mark.lastChangeAt,
+          change: Number(mark.change),
+          originBlock: mark.originBlock,
+          reason: reasonText(mark.reason),
+          originTx: NO_TX.test(mark.originTx) ? null : mark.originTx,
+        },
+        pays: quote.status === "success" ? (quote.result as readonly [bigint, bigint])[0] : 0n,
+      };
+    });
+    return { block, timestamp, receivedAt: nowMs(), amountIn, pools, total };
+  }
+  throw new Error("the pool list kept changing while it was read");
 }
 
 /** "Pool A" to "Pool Z" for the first 26, then "Pool #27". */

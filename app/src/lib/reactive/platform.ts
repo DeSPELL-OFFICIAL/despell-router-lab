@@ -24,6 +24,7 @@ export const UNISWAP = {
   poolManager: getAddress("0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408"),
   stateView: getAddress("0x571291b572ed32ce6751a2Cb2486EbEe8DEfB9B4"),
   quoter: getAddress("0x5e6B8B8AFA7e5CEF6C09dd2A67aBA9FB12C75623"),
+  positionManager: getAddress("0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80"),
 } as const;
 
 /** Multicall3, the same address on every chain. */

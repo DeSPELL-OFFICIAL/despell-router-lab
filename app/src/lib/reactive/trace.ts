@@ -1,4 +1,4 @@
-import type { Hex } from "viem";
+import { hexToString, type Address, type Hex } from "viem";
 
 /*
   One pool change and what answered it: the change on Base Sepolia, the
@@ -22,10 +22,11 @@ export type Where = {
   atMs: number | null;
 };
 
-export type FeeLog = Where & { poolId: Hex; oldFee: number; newFee: number };
-export type MarkLog = Where & { poolId: Hex; originTx: Hex; kind: "marked" | "kept"; oldStatus: number; newStatus: number };
-export type ReflexLog = Where & { poolId: Hex; originTx: Hex };
-export type ReopenLog = Where & { poolId: Hex; oldStatus: number };
+/** A pool's fee was set; `change` counts the pool's changes from 1, its opening. */
+export type FeeLog = Where & { poolId: Hex; change: number; oldFee: number; newFee: number };
+export type MarkLog = Where & { poolId: Hex; change: number; originTx: Hex; kind: "marked" | "kept"; oldStatus: number; newStatus: number; reason: string };
+export type ReflexLog = Where & { poolId: Hex; change: number; originTx: Hex };
+export type ReopenLog = Where & { poolId: Hex; change: number; oldStatus: number; tested: boolean; by: Address; lossBps: number | null };
 
 export type Took = {
   blocks: number;
@@ -60,24 +61,29 @@ export function tookText(took: Took | null): string {
   return took.precision === "ms" ? `${took.seconds.toFixed(1)} s · ${blocks}` : `${took.seconds} s · ${blocks} (whole-second block times)`;
 }
 
+/** Reason of a mark that nobody's callback wrote: PoolTester.flagUnreported. */
+export const UNREPORTED = "unreported_change";
+
+/** PoolGuard's reason as text: right-padded ASCII in a bytes32, "" when there is none. */
+export const reasonText = (reason: Hex) => hexToString(reason).replace(/\0+$/u, "");
+
+const inOrder = <T extends Where>(logs: readonly T[]) => [...logs].sort((a, b) => (a.block === b.block ? a.logIndex - b.logIndex : a.block < b.block ? -1 : 1));
+
 /**
- * Pairs every fee change with its reaction and its mark, by pool and origin transaction. A transaction that changes the
- * same pool's fee twice is paired in log order: first change, first answer.
+ * Pairs every fee change with its reaction and its mark: the same pool, the same change number, and the change's own
+ * transaction as the origin. Newest change first. A second answer to the same change is not used.
  */
 export function pairChanges(fees: readonly FeeLog[], reflexes: readonly ReflexLog[], marks: readonly MarkLog[]): Change[] {
-  const usedReflex = new Set<ReflexLog>();
-  const usedMark = new Set<MarkLog>();
-  const inOrder = <T extends Where>(logs: readonly T[]) => [...logs].sort((a, b) => (a.block === b.block ? a.logIndex - b.logIndex : a.block < b.block ? -1 : 1));
+  const answers = (log: { poolId: Hex; change: number; originTx: Hex }, f: FeeLog) => same(log.poolId, f.poolId) && log.change === f.change && same(log.originTx, f.tx);
   const reflexesInOrder = inOrder(reflexes);
   const marksInOrder = inOrder(marks);
-  const changes = inOrder(fees).map((change): Change => {
-    const detect = reflexesInOrder.find((r) => !usedReflex.has(r) && same(r.poolId, change.poolId) && same(r.originTx, change.tx)) ?? null;
-    if (detect) usedReflex.add(detect);
-    const mark = marksInOrder.find((m) => !usedMark.has(m) && same(m.poolId, change.poolId) && same(m.originTx, change.tx) && m.block >= change.block) ?? null;
-    if (mark) usedMark.add(mark);
-    return { poolId: change.poolId, change, detect, mark, took: mark ? tookBetween(change, mark) : null };
-  });
-  return changes.reverse();
+  return inOrder(fees)
+    .map((change): Change => {
+      const detect = reflexesInOrder.find((r) => answers(r, change)) ?? null;
+      const mark = marksInOrder.find((m) => answers(m, change) && m.block >= change.block) ?? null;
+      return { poolId: change.poolId, change, detect, mark, took: mark ? tookBetween(change, mark) : null };
+    })
+    .reverse();
 }
 
 export type TookSummary = { n: number; median: number; min: number; max: number; precision: "ms" | "s" } | null;
