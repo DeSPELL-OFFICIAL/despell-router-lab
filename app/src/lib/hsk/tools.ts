@@ -53,8 +53,8 @@ function url(value: string | undefined, fallback: string): string {
   return v && /^https?:\/\//u.test(v) ? v : fallback;
 }
 
-function refusingHsp(reason: string): HspClient {
-  const refuse = async () => ({ ok: false as const, error: "hsp_not_configured", message: reason });
+function refusingHsp(reason: string, error = "hsp_not_configured"): HspClient {
+  const refuse = async () => ({ ok: false as const, error, message: reason });
   return { mode: "live", routerAddress: refuse, createOrder: refuse, prepare: refuse, finalize: refuse, submit: refuse, status: refuse };
 }
 
@@ -68,6 +68,8 @@ function lazyRelayHsp(config: { url: string; secret: string; escrow: Address | n
   async function get(): Promise<HspClient> {
     if (client) return client;
     const deployment = config.rpc && config.escrow ? await readDeployment(config.rpc, config.escrow, config.chainId) : null;
+    // Not read is not missing: the next call reads again.
+    if (deployment?.status === "unknown") return refusingHsp("The settlement network could not be read just now. Try again in a moment.", "settlement_unread");
     if (!deployment || deployment.status !== "deployed" || !config.escrow) {
       return refusingHsp("HSP relay mode needs the settlement escrow deployed and its RPC set.");
     }
