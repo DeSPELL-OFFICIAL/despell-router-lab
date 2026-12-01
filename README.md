@@ -13,7 +13,7 @@ An agent payment checks that the payment arrived as promised: the right payee, t
 ## How it goes
 
 1. **You say it.** In plain words, such as "Swap 4 USDC to WETH on Base". The model reads the request and calls one tool the server has opened; every number on a card comes from the tools, never from the model.
-2. **Sealed offers.** Three sellers answer at Base block N. Before you pay you see each one's name, how close to the best it will be, and the hash of its promise. The route, its source and the promised amount stay sealed. The buyer's own quotes are taken at the same moment and sealed too.
+2. **Sealed offers.** Three sellers are asked at Base block N, and each that has an offer makes a promise there. Before you pay you see their names and, for each offer, how close to the best it will be and the hash of its promise. The route, its source and the promised amount stay sealed. The buyer's own quotes are taken at the same moment and sealed too.
 3. **The block picks.** The hash of block N picks the seller, and the card counts the pick again.
 4. **You pay through HSP.** One signed transfer (EIP-3009) to the settlement escrow, not to the seller, and a second confirmation before it is submitted.
 5. **Same-block check.** The promise is opened and must match the hash you saw. The sold route, the seller's other routes and your quotes are all measured again at block N (`eth_simulateV1`).
@@ -22,7 +22,7 @@ An agent payment checks that the payment arrived as promised: the right payee, t
 8. **Record.** The same verdict, with its comparison inside, can be written on HashKey Chain (177), from your wallet, once per order.
 9. **Swap.** You sign the swap on Base. It is quoted again for your wallet and simulated, so what you get can differ from the promise, which is about block N.
 
-Three demo sellers, **run by DeSpell**, answer: Alder (LI.FI), Birch (OpenOcean) and Cedar (Uniswap v3). They are not a market of independent sellers, and none is told to sell badly.
+Three demo sellers, **run by DeSpell**, are asked: Alder (LI.FI), Birch (OpenOcean) and Cedar (Uniswap v3). One with no offer that time sells nothing. They are not a market of independent sellers, and none is told to sell badly.
 
 ## Where HSP is used
 

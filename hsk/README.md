@@ -8,7 +8,7 @@ an escrow settles. The same signed verdict, with the same-block comparison insid
 HashKey Chain (177).
 
 **Today** (2026-12-01): the quotes, the simulation at block N and the buyer's signature over the verdict are real. The
-sellers are three demo sellers run by DeSpell. Each is bound by the hash of its promise, shown before paying; the router
+sellers are three demo sellers run by DeSpell. Each that has an offer is bound by the hash of its promise, shown before paying; the router
 signs the promise when its fee is ordered. The deployed app uses the relay and HSP QA on Ethereum Sepolia with Circle's
 test USDC (a test network: no real money), where the settlement escrow is deployed. Three orders have gone all the way there,
 on 2026-12-01, paid from a test wallet of ours and not by a user, each for a price of 0.10 USD:
