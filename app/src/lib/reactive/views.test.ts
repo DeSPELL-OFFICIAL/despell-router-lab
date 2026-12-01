@@ -1,4 +1,4 @@
-import { encodeErrorResult } from "viem";
+import { encodeErrorResult, type TransactionReceipt } from "viem";
 import { describe, expect, it } from "vitest";
 import { guardedSwapAbi, positionManagerAbi, tankAbi, testerAbi } from "./abi";
 import { bestQuote } from "./board";
@@ -118,6 +118,20 @@ describe("the owner's cards", () => {
     const card = ownerCard({ platform: PLATFORM, board: b, params: PARAMS, action: { do: "test" }, pool: A, phase: { kind: "idle" }, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan: test, sim: passed(test) }, prepError: null, stale: false });
     expect(card.route?.note).toBe("trial 1 USDC");
     expect(JSON.stringify(card.check)).toContain("loses at most 2.5%, and the fee is at most 1%");
+  });
+  it("a signed card keeps the name of the pool it was signed for when another pool is chosen", () => {
+    const test = buildOwnerPlan(PLATFORM, OWNER, { do: "test" }, A, { board: b, params: PARAMS }, T);
+    const hash = `0x${"ab".repeat(32)}` as const;
+    const done = { kind: "done", hash, receipt: { status: "success", transactionHash: hash } as TransactionReceipt } as const;
+    const card = ownerCard({ platform: PLATFORM, board: b, params: PARAMS, action: { do: "test" }, pool: B, phase: done, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan: test, sim: passed(test) }, prepError: null, stale: false });
+    expect(card.title).toBe("Test Pool A");
+    expect(card.route?.label).toMatch(/^Pool A · /u);
+    expect(JSON.stringify(card.check)).toContain(`Pool A ${A.id}`);
+    expect(JSON.stringify(card)).not.toContain("Pool B");
+    // A plan's pool not on the board: no name rather than another pool's.
+    const gone = ownerCard({ platform: PLATFORM, board: board([B]), params: PARAMS, action: { do: "test" }, pool: B, phase: done, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan: test, sim: passed(test) }, prepError: null, stale: false });
+    expect(gone.title).toBe("Test your pool");
+    expect(JSON.stringify(gone)).not.toContain("Pool B");
   });
   it("open: the first pool starts at the platform's first price; a later one copies it, or waits for it", () => {
     const first = buildOwnerPlan(PLATFORM, OWNER, { do: "open" }, null, { board: board([]), params: PARAMS }, T);

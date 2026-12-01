@@ -142,11 +142,22 @@ const price = (sqrtPriceX96: bigint) => {
   return p === null ? "—" : `${p.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC per ETH`;
 };
 
+/**
+ * The pool the card is about: the plan's, once there is one. A signed card (done, reverted) stays on screen while the
+ * visitor may choose another pool, and it still names the pool it was signed for. Before a plan, the chosen pool.
+ */
+function cardPool(s: Pick<OwnerState, "board" | "pool" | "prepared">): Pool | null {
+  const facts = s.prepared?.plan.facts;
+  if (!facts || !("poolId" in facts)) return s.pool;
+  if (s.pool?.id === facts.poolId) return s.pool;
+  return s.board?.pools.find((p) => p.id === facts.poolId) ?? null;
+}
+
 type Words = { title: string; sign: string; ok: string; sends: SignCardProps["sends"]; receives: SignCardProps["receives"]; routeNote?: string };
 
-function wordsFor(s: OwnerState): Words {
+function wordsFor(s: OwnerState, pool: Pool | null): Words {
   const { action, params } = s;
-  const name = s.pool ? poolName(s.pool.index) : "your pool";
+  const name = pool ? poolName(pool.index) : "your pool";
   const fee = params ? fmtEth(params.watchFee) : "…";
   const watch: SignCardProps["sends"] = { amount: `-${fee}`, token: "ETH", note: "watch fee, to WatchTank" };
   switch (action.do) {
@@ -163,7 +174,7 @@ function wordsFor(s: OwnerState): Words {
         sign: `Set the fee to ${fmtFee(action.fee)}`,
         ok: `· OpenFeeHook · ${name} · watch fee ${fee} ETH`,
         sends: watch,
-        receives: { amount: `Fee ${fmtFee(action.fee)}`, token: "", note: s.pool ? `now ${fmtFee(s.pool.lpFee)}` : undefined },
+        receives: { amount: `Fee ${fmtFee(action.fee)}`, token: "", note: pool ? `now ${fmtFee(pool.lpFee)}` : undefined },
       };
     case "liquidity":
       return {
@@ -199,12 +210,13 @@ function wordsFor(s: OwnerState): Words {
 }
 
 export function ownerCard(s: OwnerState): OwnerCardModel {
-  const w = wordsFor(s);
+  const on = cardPool(s);
+  const w = wordsFor(s, on);
   const parts = (): CheckParts => {
     const prepared = s.prepared!;
     const d = decodeOwnerPlan(s.platform, prepared.plan);
     const { facts } = prepared.plan;
-    const pool = "poolId" in facts ? ([["Pool", `${s.pool ? `${poolName(s.pool.index)} ` : ""}${facts.poolId}`]] as const) : ([] as const);
+    const pool = "poolId" in facts ? ([["Pool", `${on ? `${poolName(on.index)} ` : ""}${facts.poolId}`]] as const) : ([] as const);
     return {
       ok: { title: "Checked", items: w.ok },
       detail: [
@@ -237,7 +249,7 @@ export function ownerCard(s: OwnerState): OwnerCardModel {
     status: statusPill(s.phase, "Ready to check"),
     sends: w.sends,
     receives: w.receives,
-    route: { label: s.pool ? `${poolName(s.pool.index)} · ${isOpenPool(s.pool) ? "Open" : "Narrowed"}` : "New pool on OpenFeeHook", note: w.routeNote },
+    route: { label: on ? `${poolName(on.index)} · ${isOpenPool(on) ? "Open" : "Narrowed"}` : "New pool on OpenFeeHook", note: w.routeNote },
     cost: costOf(s.prepared),
     check: checkFor(s, parts),
     signLabel: w.sign,
