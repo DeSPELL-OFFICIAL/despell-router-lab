@@ -6,6 +6,7 @@ import { reactiveLimits, reactiveModelConfig } from "@/lib/reactive-chat/config"
 import { scriptedModel } from "@/lib/reactive-chat/scripted";
 import { handleReactiveChat } from "@/lib/reactive-chat/server";
 import type { ChainReads } from "@/lib/reactive-chat/tools";
+import { createWaitClock } from "@/lib/reactive-chat/wait";
 
 /*
   The /reactive chat. The /hsk chat's model setting and limits (config.ts), with its own counters: this gate and
@@ -15,6 +16,7 @@ import type { ChainReads } from "@/lib/reactive-chat/tools";
 export const maxDuration = 60;
 
 const take = createChatGate();
+const wait = createWaitClock();
 const budget = createBudget();
 const MAX_BODY_BYTES = 256 * 1024;
 const tooLarge = () => Response.json({ error: "too_large", message: "This conversation is too long. Start a new one." }, { status: 413 });
@@ -31,9 +33,12 @@ export async function POST(req: Request) {
   const config = reactiveModelConfig();
   if (config.kind === "off") return Response.json({ ok: false, error: "llm_not_configured", message: "LLM not configured" }, { status: 503 });
   const limits = reactiveLimits();
-  if (!take(callerAddress(req.headers), limits)) {
-    return Response.json({ error: "rate_limited", message: "Too many messages just now. Try again in a minute." }, { status: 429 });
+  const caller = callerAddress(req.headers);
+  if (!take(caller, limits)) {
+    const seconds = wait.secondsLeft(caller, limits.perAddressPerMinute);
+    return Response.json({ error: "rate_limited", message: `Too many messages just now. Try again in ${seconds} s.`, retryAfter: seconds }, { status: 429, headers: { "retry-after": String(seconds) } });
   }
+  wait.took(caller, limits.perAddressPerMinute);
   const declared = Number(req.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return tooLarge();
   const text = await req.text();

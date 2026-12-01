@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fresh, OWNER, PLATFORM, pool, T } from "@/lib/reactive/fixture";
 import { UNISWAP } from "@/lib/reactive/platform";
 import { A, B, BOARD, CHANGE_TX, ctxWith, fakeReads, SWAP_TX } from "./test-kit";
-import { findNamed, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool } from "./tools";
+import { findNamed, isOurs, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool } from "./tools";
 
 const text = (r: { say: string[] }) => r.say.join(" ");
 
@@ -103,5 +103,21 @@ describe("the chat's tools", () => {
     expect(text(liquidity)).toContain("DeadlinePassed");
     const elsewhere = await whyTxTool(ctxWith({ reads: fakeReads({ txRead: { ...reverted, to: OWNER } }) }), { hash: SWAP_TX });
     expect(text(elsewhere)).toContain("not sent to this platform's contracts");
+    // A hash the chain does not know is not a read: no sentence of it may back the model's words.
+    const unknown = await whyTxTool(ctxWith(), { hash: SWAP_TX });
+    expect(unknown).toMatchObject({ ok: false, say: ["That transaction is not on Base Sepolia."] });
+    expect(isOurs(PLATFORM, UNISWAP.positionManager)).toBe(true);
+    expect(isOurs(PLATFORM, OWNER)).toBe(false);
+    expect(isOurs(PLATFORM, null)).toBe(false);
+  });
+
+  it("name the judgement sentences the answer always carries, and the time only as measured", async () => {
+    const swap = await swapTool(ctxWith(), { amountUsdc: "10" });
+    expect(swap.verdict).toEqual(swap.say.slice(0, 2));
+    expect(swap.say[2]).not.toMatch(/\d/u);
+    const why = await whyPoolTool(ctxWith(), { pool: "Pool A" });
+    expect(why.verdict.join(" ")).toContain("PoolGuard wrote the mark at block 10");
+    expect(why.facts?.took).toEqual({ keys: ["dur:s:2", "dur:block:2"], pool: "Pool A" });
+    for (const v of why.verdict) expect(why.say).toContain(v);
   });
 });

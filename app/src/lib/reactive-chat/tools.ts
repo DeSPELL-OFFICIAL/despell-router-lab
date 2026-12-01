@@ -10,12 +10,14 @@ import { NARROWED, SMALL_CAP, age, statusName } from "@/lib/reactive/status";
 import { tookText, type Change } from "@/lib/reactive/trace";
 import { parseUsdc } from "@/lib/reactive/swap-view";
 import { fmtEth, fmtFee, fmtUsdc, short } from "@/lib/swap/format";
+import { valuesIn } from "./numbers";
 
 /*
   What the chat's tools do. Each one reads the chain (through `ChainReads`, so
   the tests hand in their own) and answers with sentences written here, from
-  the values read: the model may repeat them, and every number it says must
-  be one of them (numbers.ts). Two tools also name a card for the page to
+  the values read. Some of them are the judgement itself (a pool's state, a
+  swap's or the test's outcome, how long a mark took): the server always puts
+  those in the answer, whatever the model wrote (server.ts, claims.ts). Two tools also name a card for the page to
   show: the swap card or the owner's path. A card names no transaction; the
   page builds and checks the bytes itself (swap-plan, owner-plan), and only
   the person signs.
@@ -33,6 +35,8 @@ export type Facts = {
   /** `reverted`: it reverted and why is not confirmed as the pool. */
   tx?: "cancelled" | "reverted" | "success" | "pending" | "other";
   test?: "passes" | "fails";
+  /** How long the mark took, as measured ("dur:s:2", "dur:block:2"), and the pool it was measured on. */
+  took?: { keys: string[]; pool: string };
 };
 
 export type ToolResult = {
@@ -42,6 +46,8 @@ export type ToolResult = {
   simulated: boolean;
   /** The answer in our words, from the chain's values. */
   say: string[];
+  /** The sentences of `say` that judge: always in the answer. */
+  verdict: string[];
   facts?: Facts;
   card?: Card;
 };
@@ -83,10 +89,10 @@ export const DEFAULT_USDC = 10_000_000n;
 export const MAX_USDC = 100_000_000n;
 
 const NOT_DEPLOYED = "The platform's contracts are not deployed on Base Sepolia yet, so there is nothing to read.";
-const NOT_READ = "The chain did not answer just now. Ask again in a moment.";
+export const NOT_READ = "The chain did not answer just now. Ask again in a moment.";
 const SIM_TOOK = "simulated: on this local fork a script writes the mark, there is no Reactive network";
 
-const ok = (tool: ToolName, ctx: ToolContext, say: string[], facts: Facts, card?: Card): ToolResult => ({ tool, ok: true, simulated: ctx.rehearsal !== null, say, facts, ...(card ? { card } : {}) });
+const ok = (tool: ToolName, ctx: ToolContext, say: string[], facts: Facts, card?: Card, verdict: string[] = say): ToolResult => ({ tool, ok: true, simulated: ctx.rehearsal !== null, say, verdict, facts, ...(card ? { card } : {}) });
 
 /** A pool's state as the answer may say it: open only where GuardedSwap would let a swap through. */
 export function stateOf(pool: Pool): Facts["pools"][string] {
@@ -96,7 +102,12 @@ export function stateOf(pool: Pool): Facts["pools"][string] {
 }
 const factsOf = (pools: readonly Pool[], more: Omit<Facts, "pools"> = {}): Facts => ({ pools: Object.fromEntries(pools.map((p) => [poolName(p.index), stateOf(p)])), ...more });
 const none: Facts = { pools: {} };
-const no = (tool: ToolName, ctx: ToolContext, say: string): ToolResult => ({ tool, ok: false, simulated: ctx.rehearsal !== null, say: [say] });
+export const no = (tool: ToolName, ctx: ToolContext, say: string): ToolResult => ({ tool, ok: false, simulated: ctx.rehearsal !== null, say: [say], verdict: [say] });
+
+/** The contracts a card sends to: the platform's, and Uniswap's PositionManager for the owner card's liquidity steps. */
+export function isOurs(p: Platform, to: Address | null): boolean {
+  return to !== null && [p.guardedSwap, p.hook, p.tester, p.guard, UNISWAP.positionManager].some((a) => isAddressEqual(a, to));
+}
 
 /** "Open", "Narrowed · 12 s ago", with the fee and what it pays. */
 function poolLine(pool: Pool, board: Board): string {
@@ -138,11 +149,11 @@ export async function poolsTool(ctx: ToolContext, input: { amountUsdc?: string }
   if (board.pools.length === 0) return ok("pools", ctx, [`Read at Base Sepolia block ${board.block}: no pool is open on the watched hook yet.`], none);
   const best = bestQuote(board);
   const shown = board.pools.length < board.total ? ` (${board.pools.length} of ${board.total} shown: the first and the newest)` : "";
-  return ok("pools", ctx, [
-    `Read at Base Sepolia block ${board.block}${shown}:`,
+  const verdict = [
     ...board.pools.map((p) => poolLine(p, board)),
     best ? `The best open pool for ${fmtUsdc(amountIn)} USDC is ${poolName(best.pool.index)}, ≈ ${fmtEth(best.expectedOut)} ETH.` : `No open pool can fill ${fmtUsdc(amountIn)} USDC right now.`,
-  ], factsOf(board.pools));
+  ];
+  return ok("pools", ctx, [`Read at Base Sepolia block ${board.block}${shown}:`, ...verdict], factsOf(board.pools), undefined, verdict);
 }
 
 export async function swapTool(ctx: ToolContext, input: { amountUsdc: string; buyToken?: string }): Promise<ToolResult> {
@@ -160,9 +171,9 @@ export async function swapTool(ctx: ToolContext, input: { amountUsdc: string; bu
       ? `Quote at Base Sepolia block ${board.block}: ${fmtUsdc(amountIn)} USDC for ≈ ${fmtEth(best.expectedOut)} ETH through ${poolName(best.pool.index)}, fee ${fmtFee(best.pool.lpFee)}.`
       : `At Base Sepolia block ${board.block} no open pool can fill ${fmtUsdc(amountIn)} USDC, so there is no route right now.`,
     out.length > 0 ? `Left out of the route: ${out.join(", ")}.` : "No pool is left out.",
-    "The swap card below quotes again every 2 seconds, builds the transaction through GuardedSwap and checks it; the person signs it in their own wallet.",
+    "The swap card below keeps quoting, builds the transaction through GuardedSwap and checks it; the person signs it in their own wallet.",
   ];
-  return ok("swap_card", ctx, say, factsOf(board.pools), card);
+  return ok("swap_card", ctx, say, factsOf(board.pools), card, say.slice(0, 2));
 }
 
 const WANTS = ["open", "liquidity", "raise", "restore", "test", "where"] as const;
@@ -236,21 +247,25 @@ export async function ownerTool(ctx: ToolContext, input: { want: Want }): Promis
   if (step === "restore") say.push("Setting the fee back is a change too: the mark stays Narrowed until the test passes again.");
   const line = nowLine(now);
   if (line) say.push(line);
+  const verdict = [...say];
   say.push(pool && pool.mark.status >= NARROWED ? "Only the test opens a narrowed pool; setting the fee back does not." : "The card builds each step's transaction and checks it; you sign in your own wallet.");
-  return ok("my_pool", ctx, say, factsOf(pool ? [pool] : [], owner ? { test: owner.preview.outcome === "Passed" ? "passes" : "fails" } : {}), card);
+  return ok("my_pool", ctx, say, factsOf(pool ? [pool] : [], owner ? { test: owner.preview.outcome === "Passed" ? "passes" : "fails" } : {}), card, verdict);
 }
 
-/** The change behind a pool's mark, in words, with the seconds only when they were measured. */
-function changeWords(c: Change, simulated: boolean): string[] {
+/** The change behind a pool's mark, in words, with the seconds only when they were measured; `took`: those measured values. */
+function changeWords(c: Change, simulated: boolean): { lines: string[]; verdict: string[]; took: string[] } {
   const out = [`The change: fee ${fmtFee(c.change.oldFee)} → ${fmtFee(c.change.newFee)} at Base Sepolia block ${c.change.block} (transaction ${c.change.tx}).`];
   out.push(c.detect ? `Reactive Lasna saw it in transaction ${c.detect.tx}.` : simulated ? "Reactive Lasna's side is not on this fork." : "Reactive Lasna's reaction was not found among the logs read.");
+  let verdict: string[] = [];
   if (c.mark) {
     const took = tookText(c.took);
-    out.push(`PoolGuard wrote the mark at block ${c.mark.block}: ${statusName(c.mark.oldStatus)} → ${statusName(c.mark.newStatus)}${c.mark.kind === "kept" ? " (kept: it was already there)" : ""}, ${took} after the change${simulated && c.took ? ` (${SIM_TOOK})` : ""}.`);
+    verdict = [`PoolGuard wrote the mark at block ${c.mark.block}: ${statusName(c.mark.oldStatus)} → ${statusName(c.mark.newStatus)}${c.mark.kind === "kept" ? " (kept: it was already there)" : ""}, ${took} after the change${simulated && c.took ? ` (${SIM_TOOK})` : ""}.`];
+    out.push(...verdict);
   } else {
     out.push("No mark for this change was found among the logs read.");
   }
-  return out;
+  const took = c.mark && c.took ? valuesIn(tookText(c.took)).values.filter((v) => v.kind === "dur").map((v) => v.key) : [];
+  return { lines: out, verdict, took };
 }
 
 export async function whyPoolTool(ctx: ToolContext, input: { pool?: string }): Promise<ToolResult> {
@@ -273,6 +288,7 @@ export async function whyPoolTool(ctx: ToolContext, input: { pool?: string }): P
     say.push(`${name} is open: GuardedSwap lets swaps through it.`);
     return ok("why_pool", ctx, say, factsOf([pool]));
   }
+  const verdict = [say[0]];
   if (pool.mark.status < NARROWED) {
     say.push(`${name} changed (change ${pool.change}) and Reactive has reported up to change ${pool.mark.change}: until the mark for the newest change lands, GuardedSwap refuses it.`);
   } else if (pool.mark.markedAt === 0 && pool.mark.change === 0) {
@@ -280,13 +296,16 @@ export async function whyPoolTool(ctx: ToolContext, input: { pool?: string }): P
   } else {
     say.push(`PoolGuard marked ${name} ${statusName(pool.mark.status)}${pool.mark.reason ? ` (reason: ${pool.mark.reason})` : ""}. GuardedSwap refuses a pool marked Narrowed or worse inside the transaction.`);
   }
+  verdict.push(say[1]);
   const trace = await ctx.reads.trace(pool.id).catch(() => null);
   // A change not reported yet is the newest one, not the one behind the mark in force.
   const change = pool.change > pool.mark.change ? (trace?.changes.find((c) => c.change.change === pool.change) ?? null) : changeFor(trace, pool.mark.originTx);
-  if (change) say.push(...changeWords(change, ctx.rehearsal !== null));
+  const words = change ? changeWords(change, ctx.rehearsal !== null) : null;
+  if (words) say.push(...words.lines);
   else say.push(trace ? "The change behind it is older than the logs read here." : "The pool's logs could not be read just now.");
+  verdict.push(...(words?.verdict ?? []));
   say.push("Marks only tighten: setting the fee back does not open the pool; only passing the test does.");
-  return ok("why_pool", ctx, say, factsOf([pool]));
+  return ok("why_pool", ctx, say, factsOf([pool], words?.took.length ? { took: { keys: words.took, pool: name } } : {}), undefined, verdict);
 }
 
 function verdictWords(v: RevertVerdict, board: Board | null): string {
@@ -313,31 +332,40 @@ export async function whyTxTool(ctx: ToolContext, input: { hash?: string }): Pro
   if (!hash) return no("why_tx", ctx, given ? "That is not a transaction hash (0x and 64 hex digits)." : "No transaction from a card in this chat is known. Paste its hash.");
   const read = await ctx.reads.tx(hash, ctx.platform).catch(() => null);
   if (!read) return no("why_tx", ctx, NOT_READ);
-  if (!read.found) return ok("why_tx", ctx, [`Transaction ${hash} is not on Base Sepolia${ctx.rehearsal ? " (this local fork)" : ""}.`], none);
+  // Not read: a hash the chain does not know is no fact to repeat.
+  if (!read.found) return no("why_tx", ctx, `That transaction is not on Base Sepolia${ctx.rehearsal ? " (this local fork)" : ""}.`);
   const p = ctx.platform;
-  // The cards send to these, and the owner card's liquidity steps to Uniswap's PositionManager.
-  const ours = read.to !== null && [p.guardedSwap, p.hook, p.tester, p.guard, UNISWAP.positionManager].some((a) => isAddressEqual(a, read.to!));
+  const ours = isOurs(p, read.to);
   const say = [`Transaction ${hash}${read.block !== null ? ` at Base Sepolia block ${read.block}` : ""}:`];
   if (!ours) {
     say.push("It was not sent to this platform's contracts, so there is nothing here to explain about it.");
     return ok("why_tx", ctx, say, { pools: {}, tx: "other" });
   }
-  if (read.status === "pending") return ok("why_tx", ctx, [...say, "It is not in a block yet."], { pools: {}, tx: "pending" });
+  if (read.status === "pending") return ok("why_tx", ctx, [...say, "It is not in a block yet."], { pools: {}, tx: "pending" }, undefined, ["It is not in a block yet."]);
   if (read.status === "success") {
     say.push(read.to && isAddressEqual(read.to, p.guardedSwap) ? "It went through: the pool was open inside the transaction." : "It went through.");
-    return ok("why_tx", ctx, say, { pools: {}, tx: "success" });
+    return ok("why_tx", ctx, say, { pools: {}, tx: "success" }, undefined, say.slice(1));
   }
   const board = await readBoard(ctx, DEFAULT_USDC);
   say.push(read.verdict ? verdictWords(read.verdict, board) : "It reverted.");
+  const verdict = [say[1]];
   const poolVerdict = read.verdict && (read.verdict.kind === "pool-marked" || read.verdict.kind === "pool-changed") ? read.verdict : null;
+  let took: Facts["took"];
   if (poolVerdict) {
     say.push(`Nothing was swapped: the USDC stayed in the wallet${read.gasSpent !== null ? `, and only the network fee was spent (${feeText(read.gasSpent)})` : ""}.`);
+    verdict.push(say[2]);
     const trace = await ctx.reads.trace(poolVerdict.poolId).catch(() => null);
     const change = trace?.changes.find((c) => read.block !== null && c.change.block <= read.block) ?? null;
-    if (change) say.push(...changeWords(change, ctx.rehearsal !== null));
+    const words = change ? changeWords(change, ctx.rehearsal !== null) : null;
+    if (words) {
+      say.push(...words.lines);
+      verdict.push(...words.verdict);
+      const pool = board?.pools.find((x) => sameId(x.id, poolVerdict.poolId));
+      if (pool && words.took.length > 0) took = { keys: words.took, pool: poolName(pool.index) };
+    }
   } else if (read.gasSpent !== null) {
     say.push(`The network fee spent: ${feeText(read.gasSpent)}.`);
   }
   // The pool's state now, so that the answer cannot give the state it was cancelled on as today's.
-  return ok("why_tx", ctx, say, factsOf(board?.pools.filter((p) => poolVerdict && sameId(p.id, poolVerdict.poolId)) ?? [], { tx: poolVerdict ? "cancelled" : "reverted" }));
+  return ok("why_tx", ctx, say, factsOf(board?.pools.filter((p) => poolVerdict && sameId(p.id, poolVerdict.poolId)) ?? [], { tx: poolVerdict ? "cancelled" : "reverted", ...(took ? { took } : {}) }), undefined, verdict);
 }

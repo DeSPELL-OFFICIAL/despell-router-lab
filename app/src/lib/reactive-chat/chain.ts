@@ -7,7 +7,7 @@ import { readPoolTrace, type TraceSource } from "@/lib/reactive/pool-trace";
 import { readOwnerPool, readParams } from "@/lib/reactive/reads";
 import { readRevert } from "@/lib/reactive/revert-read";
 import { LASNA_LOG_WINDOW, LOG_WINDOW } from "@/lib/reactive/rpc";
-import type { ChainReads, TxRead } from "./tools";
+import { isOurs, type ChainReads, type TxRead } from "./tools";
 
 /*
   The tools' reads on the server: the same public nodes and the same read
@@ -41,7 +41,8 @@ async function readTx(hash: Hex, platform: Platform): Promise<TxRead> {
   if (receipt.status === "success") return { found: true, from: tx.from, to: tx.to, status: "success", block: receipt.blockNumber, gasSpent, verdict: null };
   // The transaction itself, replayed on the blocks around it: the same reading the swap card makes (revert-read.ts).
   const plan = { account: tx.from, steps: [{ kind: "act", tx: { to: tx.to, data: tx.input, value: tx.value } }] } as unknown as Plan;
-  const verdict = tx.to ? await readRevert({ past: pastClient, logs: logClient }, platform, plan, 0, hash) : null;
+  // Replayed only when it went to the platform: a hash of anything else costs the nodes nothing more.
+  const verdict = isOurs(platform, tx.to) ? await readRevert({ past: pastClient, logs: logClient }, platform, plan, 0, hash) : null;
   return { found: true, from: tx.from, to: tx.to, status: "reverted", block: receipt.blockNumber, gasSpent, verdict };
 }
 

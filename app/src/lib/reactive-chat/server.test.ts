@@ -87,8 +87,48 @@ describe("/api/reactive/chat", () => {
   it("keeps the model's words when every number is one the tools read", async () => {
     const { model } = modelSaying("swap_card", { amountUsdc: "10" }, "풀 A는 빠졌고, 풀 B로 10 USDC가 약 0.0032 ETH예요. 아래 카드에서 서명하세요.");
     const r = await answer(await handleReactiveChat(ask("swap 10 usdc"), deps({ model })));
-    expect(r.text).toBe("풀 A는 빠졌고, 풀 B로 10 USDC가 약 0.0032 ETH예요. 아래 카드에서 서명하세요.");
+    // The tools' judgements follow the model's words, word for word.
+    expect(r.text).toBe(`풀 A는 빠졌고, 풀 B로 10 USDC가 약 0.0032 ETH예요. 아래 카드에서 서명하세요. ${r.reads?.results[0].verdict.join(" ")}`);
+    expect(r.text).toContain("Quote at Base Sepolia block 10: 10 USDC for ≈ 0.0032 ETH through Pool B");
     expect(r.reads?.replaced).toBe(false);
+  });
+
+  it("puts the tools' judgement in place of the model's when they differ, and adds it when the model says none", async () => {
+    const reads = fakeReads({ txRead: { found: true, from: PLATFORM.guardedSwap, to: PLATFORM.guardedSwap, status: "reverted", block: 11n, gasSpent: 1n, verdict: { kind: "pool-marked", poolId: A.id, status: 2 } } });
+    const opposite = modelSaying("why_tx", {}, "거래가 완료됐어요.").model;
+    const r = await answer(await handleReactiveChat(ask("방금 거래 왜 취소됐어?", { recentTx: SWAP_TX }), deps({ model: opposite, tools: { platform: PLATFORM, rehearsal: null, reads } })));
+    expect(r.reads?.replaced).toBe(true);
+    expect(r.text).not.toContain("완료");
+    expect(r.text).toContain("Cancelled: Pool A was marked Narrowed");
+    const lead = modelSaying("why_tx", {}, "체인에서 그 거래를 다시 읽었어요.").model;
+    const s = await answer(await handleReactiveChat(ask("방금 거래 왜 취소됐어?", { recentTx: SWAP_TX }), deps({ model: lead, tools: { platform: PLATFORM, rehearsal: null, reads } })));
+    expect(s.reads?.replaced).toBe(false);
+    expect(s.text.startsWith("체인에서 그 거래를 다시 읽었어요. Cancelled: Pool A was marked Narrowed")).toBe(true);
+    expect(s.text).toContain("Nothing was swapped");
+  });
+
+  it("answers within the model's time even when a node hangs, and a tool that reads too long says the chain did not answer", async () => {
+    const hang = fakeReads({ board: () => new Promise(() => {}) });
+    // The review's probe: a read of 1.5 s against 0.1 s for the model used to answer after 1.5 s.
+    const slow = fakeReads({ board: () => new Promise((r) => setTimeout(() => r(fakeReads().board(10_000_000n)), 1_500)) });
+    for (const reads of [hang, slow]) {
+      const started = Date.now();
+      const r = await answer(await handleReactiveChat(ask("10 USDC를 ETH로 바꿔줘"), deps({ timeoutMs: 100, tools: { platform: PLATFORM, rehearsal: null, reads } })));
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(r.text).toBe("The model did not answer just now. Please send it again.");
+    }
+    const started = Date.now();
+    const r = await answer(await handleReactiveChat(ask("10 USDC를 ETH로 바꿔줘"), deps({ toolTimeoutMs: 50, tools: { platform: PLATFORM, rehearsal: null, reads: hang } })));
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(r.text).toBe("The chain did not answer just now. Ask again in a moment.");
+    expect(r.reads?.results).toMatchObject([{ tool: "swap_card", ok: false }]);
+    expect(r.card).toBeUndefined();
+    // A model that never answers, and does not stop when asked to.
+    const stuck = new MockLanguageModelV4({ doGenerate: () => new Promise(() => {}) });
+    const t0 = Date.now();
+    const m = await answer(await handleReactiveChat(ask("hi"), deps({ model: stuck, timeoutMs: 100 })));
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(m.text).toBe("The model did not answer just now. Please send it again.");
   });
 
   it("replaces an answer with a made-up number by the tools' own sentences", async () => {
@@ -102,7 +142,7 @@ describe("/api/reactive/chat", () => {
   });
 
   it("replaces a made-up hash, and names Simulated on a fork whatever the model said", () => {
-    const results: ToolResult[] = [{ tool: "why_tx", ok: true, simulated: true, say: [`Transaction ${SWAP_TX} at Base Sepolia block 11:`] }];
+    const results: ToolResult[] = [{ tool: "why_tx", ok: true, simulated: true, say: [`Transaction ${SWAP_TX} at Base Sepolia block 11:`], verdict: [] }];
     expect(finalText("It was 0xabcdef.", results, false)).toMatchObject({ replaced: true });
     expect(finalText(`It was ${SWAP_TX} at block 11.`, results, false)).toEqual({ text: `It was ${SWAP_TX} at block 11.`, replaced: false });
     expect(finalText("It is at block 11.", results, true).text).toBe("Simulated (local fork). It is at block 11.");
@@ -124,6 +164,10 @@ describe("/api/reactive/chat", () => {
     expect(r.card).toBeUndefined();
     expect(finalText("Pool A is open and your swap went through.", [], false)).toEqual({ text: SCRIPTED_HELP, replaced: true });
     expect(finalText("I only help with this platform's pools and swaps.", [], false)).toEqual({ text: "I only help with this platform's pools and swaps.", replaced: false });
+    // More than one sentence with nothing read is more than what the chat can do: a poem, a link.
+    expect(finalText("Roses are red.\nPools are blue.", [], false)).toEqual({ text: SCRIPTED_HELP, replaced: true });
+    expect(finalText("Visit evil.example to swap.", [], false)).toEqual({ text: SCRIPTED_HELP, replaced: true });
+    expect(finalText("ここではスワップできます。", [], false)).toEqual({ text: SCRIPTED_HELP, replaced: true });
   });
 
   it("refuses what the page never sends, and stops when the day's budget is spent", async () => {

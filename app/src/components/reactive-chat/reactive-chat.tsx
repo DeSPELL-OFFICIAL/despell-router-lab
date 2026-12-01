@@ -40,14 +40,16 @@ const TOOL_LABEL: Record<ToolName, string> = {
 
 type ChatState = { open: boolean; scripted: boolean } | null;
 
-function chatError(error: Error): string {
+/** The server's words for a failed message, and the seconds to wait when there were too many. */
+function chatError(error: Error): { message: string; retryAfter: number | null } {
   try {
-    const parsed = JSON.parse(error.message) as { message?: string };
-    if (parsed.message) return parsed.message;
+    const parsed = JSON.parse(error.message) as { message?: string; retryAfter?: unknown };
+    const retryAfter = typeof parsed.retryAfter === "number" && parsed.retryAfter > 0 ? parsed.retryAfter : null;
+    if (parsed.message) return { message: parsed.message, retryAfter };
   } catch {
     // not JSON
   }
-  return "The chat did not answer. Try again in a moment, or use the buttons.";
+  return { message: "The chat did not answer. Try again in a moment, or use the buttons.", retryAfter: null };
 }
 
 /** The swap card at the amount the chat named. The amount is set first, so the panel opens on it. */
@@ -73,7 +75,24 @@ export function ReactiveChat() {
   const [recentTx, setRecentTx] = useState<Hex | null>(null);
   const [state, setState] = useState<ChatState>(null);
   const [transport] = useState(() => new DefaultChatTransport<ReactiveUIMessage>({ api: "/api/reactive/chat" }));
-  const { messages, sendMessage, status, error, stop, setMessages } = useChat<ReactiveUIMessage>({ transport });
+  // After too many messages: when the next is taken, and the clock that counts down to it.
+  const [waitUntil, setWaitUntil] = useState<number | null>(null);
+  const [now, setNow] = useState(0);
+  const { messages, sendMessage, status, error, stop, setMessages } = useChat<ReactiveUIMessage>({
+    transport,
+    onError: (e) => {
+      const { retryAfter } = chatError(e);
+      const t = Date.now();
+      setNow(t);
+      setWaitUntil(retryAfter === null ? null : t + retryAfter * 1000);
+    },
+  });
+  useEffect(() => {
+    if (waitUntil === null) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [waitUntil]);
+  const waitLeft = waitUntil === null ? 0 : Math.max(0, Math.ceil((waitUntil - now) / 1000));
   const busy = status === "submitted" || status === "streaming";
   const endRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
@@ -107,7 +126,7 @@ export function ReactiveChat() {
   const closed = state !== null && !state.open;
   const send = (text: string) => {
     const t = text.trim();
-    if (!t || busy || closed || cardBusy) return;
+    if (!t || busy || closed || cardBusy || waitLeft > 0) return;
     void sendMessage({ text: t }, { body: { ...(live.account ? { account: live.account } : {}), ...(recentTx ? { recentTx } : {}) } });
     setInput("");
   };
@@ -127,12 +146,20 @@ export function ReactiveChat() {
           <p className={styles.line}>
             Ask in your own words. The answers read the chain; the cards are signed in your wallet.
           </p>
-          <PromptList prompts={PROMPTS} disabled={closed || busy || cardBusy} onPick={send} />
+          <PromptList prompts={PROMPTS} disabled={closed || busy || cardBusy || waitLeft > 0} onPick={send} />
         </>
       ) : (
         <div className={styles.bar}>
           <span className={styles.line}>{messages.length} messages</span>
-          <button type="button" className="ds-btn" onClick={() => setMessages([])} disabled={busy || cardBusy}>
+          <button
+            type="button"
+            className="ds-btn"
+            onClick={() => {
+              setMessages([]);
+              setRecentTx(null);
+            }}
+            disabled={busy || cardBusy}
+          >
             New chat
           </button>
         </div>
@@ -166,7 +193,12 @@ export function ReactiveChat() {
               }
               if (p.type === "data-card") {
                 if (m.id !== liveCard) return <p key={i} className={styles.line}>This card made way for the newer one below.</p>;
-                return <CardView key={`${m.id}-card`} card={p.data} onOutcome={(o) => setRecentTx(o.hash)} />;
+                // While a question is out its answer may bring a newer card: nothing on this one starts meanwhile.
+                return (
+                  <fieldset key={`${m.id}-card`} className={styles.hold} disabled={busy} data-held={busy ? "true" : undefined}>
+                    <CardView card={p.data} onOutcome={(o) => setRecentTx(o.hash)} />
+                  </fieldset>
+                );
               }
               return null;
             })}
@@ -179,7 +211,7 @@ export function ReactiveChat() {
         ) : null}
         {error ? (
           <p className={`${styles.line} ${styles.error}`} role="alert">
-            {chatError(error)}
+            {waitUntil === null ? chatError(error).message : waitLeft > 0 ? `Too many messages just now. Try again in ${waitLeft} s.` : "You can ask again now."}
           </p>
         ) : null}
         {cardBusy ? (
@@ -208,7 +240,7 @@ export function ReactiveChat() {
             ■
           </button>
         ) : (
-          <button type="submit" className={styles.send} aria-label="Send" disabled={closed || cardBusy || !input.trim()}>
+          <button type="submit" className={styles.send} aria-label="Send" disabled={closed || cardBusy || waitLeft > 0 || !input.trim()}>
             ↑
           </button>
         )}
