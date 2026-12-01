@@ -38,7 +38,7 @@ function amountOf(text: string): string | null {
    swap one amount of USDC to ETH. Anything more (not, if, "of it", another coin, buying USDC) does not fit. */
 const AMT = String.raw`(\d{1,9}(?:\.\d{1,6})?)`;
 const SWAP_EN = new RegExp(
-  String.raw`^(?:(?:hi|hey|hello|ok|okay|please|now|can you|could you|would you|i want to|i would like to|i['’]d like to|let['’]s|help me)[,\s]+)*(?:swap|convert|exchange|trade)\s+${AMT}\s*(?:test\s+)?usdc\s+(?:to|for|into)\s+(?:w?eth|ether)(?:\s*,?\s*(?:please|now|thanks|for me|on base sepolia))*\s*[.!?]*$`,
+  String.raw`^(?:(?:hi|hey|hello|ok|okay|please|now|can you|could you|would you|i want to|i would like to|i['’]d like to|let['’]s|help me)[,\s]+)*(?:swap|convert|exchange|trade)\s+${AMT}\s*(?:test\s+)?usdc\s+(?:to|for|into)\s+(?:w?eth|ether)(?:(?:\s*,\s*|\s+)(?:please|now|thanks|for me|on base sepolia))*\s*[.!?]*$`,
   "u",
 );
 const SWAP_KO = new RegExp(
