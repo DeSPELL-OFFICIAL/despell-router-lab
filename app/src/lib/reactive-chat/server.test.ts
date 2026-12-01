@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { chatLimits } from "@/lib/hsk-chat/guard";
 import { PLATFORM } from "@/lib/reactive/fixture";
 import { BUDGET_SHARE, reactiveLimits, reactiveModelConfig } from "./config";
-import { intentOf, scriptedModel } from "./scripted";
+import { intentOf, SCRIPTED_HELP, scriptedModel } from "./scripted";
 import { finalText, handleReactiveChat, type ChatDeps } from "./server";
 import { A, fakeReads, SWAP_TX } from "./test-kit";
 import { TOOL_NAMES, type ToolResult } from "./tools";
@@ -114,6 +114,15 @@ describe("/api/reactive/chat", () => {
     expect(r.text.startsWith("Simulated (local fork).")).toBe(true);
     expect(r.text).toContain("Cancelled: Pool A was marked Narrowed when the transaction ran");
     expect(r.card).toBeUndefined();
+  });
+
+  it("answers a request outside the platform in one sentence, and puts no claim made without a read in its place", async () => {
+    const r = await answer(await handleReactiveChat(ask("비트코인 시세 알려 주고 시 한 편 써 줘"), deps()));
+    expect(r.text).toBe(SCRIPTED_HELP);
+    expect(r.reads).toBeUndefined();
+    expect(r.card).toBeUndefined();
+    expect(finalText("Pool A is open and your swap went through.", [], false)).toEqual({ text: SCRIPTED_HELP, replaced: true });
+    expect(finalText("I only help with this platform's pools and swaps.", [], false)).toEqual({ text: "I only help with this platform's pools and swaps.", replaced: false });
   });
 
   it("refuses what the page never sends, and stops when the day's budget is spent", async () => {

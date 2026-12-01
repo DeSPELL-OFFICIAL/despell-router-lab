@@ -65,8 +65,6 @@ const ADDED_BYTES = 6_000;
 export const TIMEOUT_MS = 40_000;
 /** First words of every answer on a fork: the marks there are written by a script, not by Reactive. */
 export const SIMULATED = "Simulated (local fork).";
-/** When the model spoke of the chain without reading it. */
-export const UNREAD_LINE = "Nothing was read from the chain for that, so there is no answer to give.";
 export const SLOW_LINE = "The model did not answer just now. Please send it again.";
 
 const jsonError = (status: number, error: string, message: string) => Response.json({ error, message }, { status });
@@ -124,8 +122,8 @@ export function fallbackText(results: readonly ToolResult[]): string {
 export function finalText(modelText: string, results: readonly ToolResult[], rehearsal: boolean): { text: string; replaced: boolean } {
   const clean = modelText.trim();
   const bad = clean === "" || notRead(clean, results).length > 0;
-  // With nothing read there is nothing to show in its place but what the chat can do.
-  let text = !bad ? clean : clean !== "" && results.length === 0 ? `${UNREAD_LINE} ${SCRIPTED_HELP}` : fallbackText(results);
+  // With nothing read there is nothing to show in its place but what the chat can do, in one sentence.
+  let text = !bad ? clean : clean !== "" && results.length === 0 ? SCRIPTED_HELP : fallbackText(results);
   if (rehearsal && !text.startsWith(SIMULATED)) text = `${SIMULATED} ${text}`;
   return { text, replaced: bad && clean !== "" };
 }

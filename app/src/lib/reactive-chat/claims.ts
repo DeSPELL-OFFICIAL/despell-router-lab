@@ -39,9 +39,10 @@ const WORDED: readonly RegExp[] = [
   /즉시|실시간|순식간/u,
 ];
 
-const POOL = /\bpool\s*#?([a-z]\b|\d{1,4}\b)|(?:풀\s*([A-Za-z])(?![A-Za-z]))|(?:(?<![A-Za-z])([A-Z])\s*풀)/giu;
+/** "Pool A", "pool #3", "풀 A", "A 풀": a capital letter or a number, so "pools" or "a pool" is no name. */
+const POOL = /\b[Pp]ool\s+([A-Z])\b|\b[Pp]ool\s*#\s*(\d{1,4})\b|\b[Pp]ool\s+(\d{1,4})\b|풀\s*([A-Za-z])(?![A-Za-z])|(?<![A-Za-z])([A-Z])\s*풀/gu;
 const nameOf = (m: RegExpMatchArray) => {
-  const n = m[1] ?? m[2] ?? m[3];
+  const n = m.slice(1).find((g) => g !== undefined)!;
   return /^\d+$/u.test(n) ? `Pool #${n}` : `Pool ${n.toUpperCase()}`;
 };
 

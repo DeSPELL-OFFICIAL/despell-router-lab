@@ -50,7 +50,7 @@ describe("what the model says is what the tools read", () => {
   it("gives a listed pool the claim said of the list, and reads past marks, quotes and spacing", async () => {
     const r = [await poolsTool(ctxWith(), {})];
     for (const t of ["Pool A and Pool B are open.", "Pool A, Pool B are both open.", "풀 A와 풀 B 모두 열려 있어요.", "**Pool A** is open.", "Pool\u200B A is open.", "Pool A is ‘open’.", "Pool B isn’t open.", "Pool B aren't open.", "The pools are open."]) caught(t, r);
-    for (const t of ["Pool B isn’t narrowed.", "Pool A and Pool B are both on the hook; Pool B is open."]) clean(t, r);
+    for (const t of ["The pools are on one hook.", "Open a pool and add liquidity.", "Pool B isn’t narrowed.", "Pool A and Pool B are both on the hook; Pool B is open."]) clean(t, r);
   });
 
   it("allows nothing a tool echoed back from a request it turned away", async () => {
