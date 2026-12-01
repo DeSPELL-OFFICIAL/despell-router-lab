@@ -110,9 +110,10 @@ function modeWords(card: Record<string, unknown>): string | null {
 
 /**
  * The answer as the model reads it: what happened, not every value on the card. Every field is short and capped,
- * because the page sends earlier answers back and the model must not read an unbounded copy of them.
+ * because the page sends earlier answers back and the model must not read an unbounded copy of them. `sealed`: the fee
+ * of this answer's sale is not paid yet.
  */
-export function modelView(answer: ToolAnswer, tool = ""): Record<string, unknown> {
+export function modelView(answer: ToolAnswer, tool = "", sealed = false): Record<string, unknown> {
   if (!answer.ok) {
     // Our own words are short already; a tool's are capped.
     const text = refusalText(tool, answer);
@@ -154,6 +155,7 @@ export function modelView(answer: ToolAnswer, tool = ""): Record<string, unknown
     view.simulation = clip((card.simulation as { status?: unknown } | undefined)?.status, 20);
     view.note = "the person sends the swap from the card only if the simulation passed";
   }
+  if (sealed && (card.kind === "seller_offers" || card.kind === "hsp_payment")) view.sealed = "the route and the amount stay sealed until the fee is paid";
   const words = modeWords(card);
   if (words) view.modeWords = words;
   return view;
@@ -196,6 +198,8 @@ export function buildTools(ctx: {
   runTool: RunTool;
   /** Each commitment's signed state (state.ts): sent as args.state with every call for it, updated from each answer. */
   states?: Map<string, HskState>;
+  /** Whether this commitment's fee is still to be paid: what the model is told of its offers and payment card. */
+  unpaid?: (commitmentId: string) => boolean;
 }): ToolSet {
   const states = ctx.states ?? new Map<string, HskState>();
   const guarded = (name: ChatToolName, extra: () => Record<string, unknown>) => async (input: Record<string, unknown>) => {
@@ -214,7 +218,7 @@ export function buildTools(ctx: {
     return answer.ok ? { ...answer, commitmentId: id ?? undefined } : answer;
   };
   const current = () => ({ commitmentId: ctx.flow().commitmentId });
-  const seenByModel = (name: ChatToolName) => ({ output }: { output: unknown }) => ({ type: "json" as const, value: modelView(output as ToolAnswer, name) as never });
+  const seenByModel = (name: ChatToolName) => ({ output }: { output: unknown }) => ({ type: "json" as const, value: modelView(output as ToolAnswer, name, ctx.unpaid?.(commitmentOf(output) ?? "") ?? false) as never });
   const none = z.object({});
   return {
     seller_offers: tool({
@@ -330,7 +334,10 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
 
   let flow: FlowState = flowState([]);
   const states = new Map<string, HskState>();
-  const tools = buildTools({ flow: () => flow, account: (account as Hex | undefined) ?? null, runTool: deps.runTool, states });
+  // The sales of this conversation that are no longer sealed, or were left for another: every earlier one, and the
+  // newest once its payment is confirmed. A sale picked in this answer is none of them.
+  const opened = new Set<string>();
+  const tools = buildTools({ flow: () => flow, account: (account as Hex | undefined) ?? null, runTool: deps.runTool, states, unpaid: (id) => id !== "" && !opened.has(id) });
   // Every call as it runs, so that an answer waits only for one that does, and none is run twice: once the model was
   // left, a call of its own does not start any more.
   const runs = new Map<string, Run>();
@@ -369,6 +376,8 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   const last = messages[messages.length - 1];
   // The person just said something the flow acts on: a card's report, or the way on after a refund.
   flow = flowState(before);
+  for (const e of before) if (e.type === "tool" && e.commitmentId) opened.add(e.commitmentId);
+  if (flow.commitmentId && (flow.stage === "committed" || flow.stage === "awaiting_payment")) opened.delete(flow.commitmentId);
   const typed = last.parts.map((p) => (p.type === "text" ? p.text : "")).join(" ");
   const acted =
     last.role === "user" &&

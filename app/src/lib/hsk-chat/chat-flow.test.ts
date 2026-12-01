@@ -229,8 +229,15 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
     expect((await ask()).last).toEqual(["seller_offers:sealed", "hsp_pay:sealed"]);
     messages.splice(-2);
 
-    const sold = await paySale(messages, run, first.reply, id, key);
-    expect(sold.verdict).toBe("refund");
+    const { payer, p } = await payOnCard(id, card.flowId, stateOf(messages, id), key);
+    messages.push(user("I paid the route fee on the payment card.", { hsk: { step: "payment", commitmentId: id, flowId: card.flowId, state: { p } } }));
+    const paid = await ask();
+    expect(prompts[0]).toEqual(["seller_offers:-", "hsp_pay:-"]); // before the check, too
+    const verdict = toolParts(paid.reply)[1].output as unknown as { card: { verdict: string; typedData: TypedData } };
+    expect(verdict.card.verdict).toBe("refund");
+    const signature = await payer.signTypedData(toViemTypedData(verdict.card.typedData));
+    messages.push(user("I signed the verdict.", { hsk: { step: "verdict", commitmentId: id, signature } }));
+    await ask();
     messages.push(user("What did you find?"));
     expect((await ask()).last).toEqual(["seller_offers:-", "hsp_pay:-"]);
     // Another seller: the new sale is sealed, the one that was opened is not.
