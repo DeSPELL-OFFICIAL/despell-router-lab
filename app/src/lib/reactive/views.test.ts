@@ -156,6 +156,15 @@ describe("whether a pool has passed the test", () => {
 });
 
 describe("small amounts and gaps", () => {
+  it("says why a card has no cost, never a bare dash", async () => {
+    const { costOf } = await import("./card");
+    const plan = buildOwnerPlan(PLATFORM, OWNER, { do: "test" }, pool(0), { board: board([pool(0)]), params: PARAMS }, T);
+    const failed = (kind: "unread" | "revert" | "moves"): Simulated => ({ ok: false, planId: plan.id, block: 1n, kind, reason: "r", error: null });
+    expect(costOf(null)).toMatchObject({ total: "not estimated yet", items: [{ value: "after the simulation" }] });
+    expect(costOf({ plan, sim: failed("revert") })).toMatchObject({ total: "not estimated", items: [{ value: "none: the simulation was refused" }] });
+    expect(costOf({ plan, sim: failed("unread") }).items[0].value).toBe("none: the chain could not be read");
+    expect(costOf({ plan, sim: failed("moves") }).items[0].value).toBe("none: the simulation did not match the plan");
+  });
   it("says a fee too small for eight decimals is small, never 0", async () => {
     const { feeText } = await import("./card");
     expect(feeText(3n)).toBe("less than 0.00000001 ETH");

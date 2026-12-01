@@ -35,7 +35,7 @@ describe("the lab's signing loop on this page's plans", () => {
     expect(await run(open)).toMatchObject({ kind: "done", step: 0 });
     expect(sent).toEqual([...swap.steps, ...open.steps].map((s) => s.tx.to));
   });
-  it("stops before the wallet when the fresh check says the pool changed", async () => {
+  it("stops before the wallet when the fresh check says: the pool changed", async () => {
     const result = await runSigning(asSigningPlan(swap), deps({ freshCheck: async () => "Pool A just changed" }));
     const update = afterRun(swap, result, 9);
     expect(update).toMatchObject({ frozen: "release", note: null, phase: { kind: "blocked", at: 9, problem: { title: "Stopped before your wallet: Pool A just changed" } } });

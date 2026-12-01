@@ -8,7 +8,7 @@ import type { Problem } from "./problems";
 import type { RevertVerdict } from "./revert";
 import { statusName } from "./status";
 import type { RunPhase } from "./run";
-import type { Simulated } from "./simulate";
+import type { Failed, Simulated } from "./simulate";
 
 /*
   The parts of a signing card every action shares: which check box to show,
@@ -83,8 +83,18 @@ export function commonDetail({ plan, sim }: Prepared, deadlineOnChain: boolean):
   ];
 }
 
+const NO_ESTIMATE: Record<Failed["kind"], string> = {
+  unread: "none: the chain could not be read",
+  revert: "none: the simulation was refused",
+  moves: "none: the simulation did not match the plan",
+};
+
 export function costOf(prepared: Prepared | null, more: readonly CostItem[] = []): { total: string; items: CostItem[] } {
-  if (!prepared?.sim.ok) return { total: "—", items: [...more] };
+  // Without a passed simulation there is no gas estimate: the card says so and why, never a bare dash.
+  if (!prepared) return { total: "not estimated yet", items: [{ label: "Network fee", value: "after the simulation" }, ...more] };
+  if (!prepared.sim.ok) {
+    return { total: "not estimated", items: [{ label: "Network fee", value: NO_ESTIMATE[prepared.sim.kind] }, ...more] };
+  }
   const { gas, gasPrice } = prepared.sim;
   const used = gas.reduce((a, b) => a + b, 0n);
   const cost = used * gasPrice;

@@ -6,8 +6,8 @@ import { DYNAMIC_FEE, ETH, poolIdOf, USDC, type PoolKey } from "./platform";
 
 describe("pool ids", () => {
   it("are the hash of the key, as on chain (the first test pool)", () => {
-    const key = { currency0: ETH, currency1: USDC, fee: DYNAMIC_FEE, tickSpacing: 10, hooks: HOOK };
-    expect(poolIdOf(key)).toBe("0xfbce48fa376e45019cf2c5d4afbe45e0fbf19dd3ad442162431aad7519adbbb4");
+    const firstTestPoolId = "0xfbce48fa376e45019cf2c5d4afbe45e0fbf19dd3ad442162431aad7519adbbb4";
+    expect(poolIdOf({ currency0: ETH, currency1: USDC, fee: DYNAMIC_FEE, tickSpacing: 10, hooks: HOOK })).toBe(firstTestPoolId);
   });
 });
 
@@ -82,7 +82,7 @@ describe("what it says", () => {
     expect(usdcPerEth(sqrt)).toBeCloseTo(3000, 3);
     expect(usdcPerEth(0n)).toBeNull();
   });
-  it("reads the first pools and the newest ones when there are many", () => {
+  it("reads the first pools, and the newest ones when there are many", () => {
     expect(pagesFor(0)).toEqual([{ start: 0, count: 50 }]);
     expect(pagesFor(50)).toEqual([{ start: 0, count: 50 }]);
     expect(pagesFor(51)).toEqual([
