@@ -130,6 +130,7 @@ export const tankAbi = pick(
     "error TargetsNotSet()",
     "error NothingToSend()",
     "error NeedMoreGas()",
+    "error TopUpInProgress()",
   ]),
 );
 

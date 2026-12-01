@@ -118,8 +118,11 @@ export function ethNeeded({ plan, sim }: Prepared): bigint {
 export const TANK_GAS_LEFT = 420_000n;
 /** Room for it on top of what the call used in the simulation: the tank gets at most 63/64 of what is left. */
 const DEPOSIT_ROOM = 450_000n;
-/** And never under this: the contracts' review asks for eth_estimateGas or at least 600k (measured need: 569k to open, 482k for a fee). */
-const DEPOSIT_FLOOR = 600_000n;
+/**
+ * And never under these: reactive/platform-interface.md (contracts 843aa0a, test_visit_setsTheGasLimits) asks a wallet
+ * for eth_estimateGas or at least 700k for openPool and 600k for setFee. Measured on a fork: 569k and 482k.
+ */
+const DEPOSIT_FLOOR = { open: 700_000n, fee: 600_000n } as const;
 
 /**
  * Gas limits for the wallet, so it does not estimate again and refuse a transaction the contract should judge. Opening a
@@ -129,10 +132,11 @@ const DEPOSIT_FLOOR = 600_000n;
  */
 export function gasLimits({ plan, sim }: Prepared): (bigint | undefined)[] {
   if (!sim.ok) return plan.steps.map(() => undefined);
-  const deposits = plan.facts.action === "open" || plan.facts.action === "fee";
+  const { action } = plan.facts;
+  const floor = action === "open" || action === "fee" ? DEPOSIT_FLOOR[action] : null;
   return sim.gas.map((g) => {
-    const limit = (g * 3n) / 2n + 60_000n + (deposits ? DEPOSIT_ROOM : 0n);
-    return deposits && limit < DEPOSIT_FLOOR ? DEPOSIT_FLOOR : limit;
+    const limit = (g * 3n) / 2n + 60_000n + (floor ? DEPOSIT_ROOM : 0n);
+    return floor && limit < floor ? floor : limit;
   });
 }
 
