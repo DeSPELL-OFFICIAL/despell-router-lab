@@ -1,5 +1,5 @@
 /*
-  The four hackathons this app shows, in the order of the README table.
+  The four hackathons this app shows.
   Each one gets a route at /<slug>; its code lives in the repository folder
   of the same name and is imported into that route.
 */
