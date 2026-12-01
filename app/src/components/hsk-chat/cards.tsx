@@ -348,8 +348,10 @@ export function PaymentView({ card, ctx }: { card: PaymentCard; ctx: CardContext
       <CheckBox check={check} okTitle="Payment matches the promise" items="· router · order" detail={[["Flow", card.flowId], ["Router", `${card.router.address} · ${card.router.status}`]]} />
       {paid ? (
         <p className="ds-footline" role="status">
-          HSP confirmed the payment{txs.payment ? <> · {link(txs.payment)}</> : simulated ? " (simulated, nothing moved)" : ""}
-          {txs.register ? <> · registered with the escrow {link(txs.register)}</> : null}.
+          <span>
+            HSP confirmed the payment{txs.payment ? <> · {link(txs.payment)}</> : simulated ? " (simulated, nothing moved)" : ""}
+            {txs.register ? <> · registered with the escrow {link(txs.register)}</> : null}.
+          </span>
         </p>
       ) : (
         btn && (
