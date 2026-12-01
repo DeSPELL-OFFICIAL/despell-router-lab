@@ -124,6 +124,8 @@ describe("the watch", () => {
     expect(watchLine(ok, false).tone).toBe("ok");
     expect(watchLine({ ...ok, guardDebt: 1n }, false)).toMatchObject({ tone: "stop", title: "Watch stopped: a pool that changes now is not swapped through" });
     expect(watchLine({ ...ok, reflexDebt: 1n }, false).tone).toBe("stop");
+    expect(watchLine({ ...ok, reflexDebt: 1n }, false).detail).toContain("pays its own debt from the next lREACT");
+    expect(watchLine({ ...ok, guardDebt: 1n }, false).detail).not.toContain("lREACT");
     expect(watchLine({ ...ok, reflexFunds: 0n }, false).tone).toBe("warn");
     expect(watchLine({ ...ok, reflexDebt: null, reflexFunds: null }, false).title).toBe("Watch partly checked");
     expect(watchLine(null, true).title).toBe("Watch not checked");

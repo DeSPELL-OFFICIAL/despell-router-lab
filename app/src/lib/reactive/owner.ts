@@ -165,7 +165,7 @@ export function lateReasons(h: WatchHealth | null): string[] {
   const out: string[] = [];
   if (h.guardDebt > 0n) out.push("PoolGuard owes the callback proxy, so no mark is delivered until that is paid.");
   else if (h.guardFunds === 0n) out.push("PoolGuard has no ETH left to pay for a callback.");
-  if (h.reflexDebt !== null && h.reflexDebt > 0n) out.push("PoolReflex owes the Reactive network, so it does not run until that is paid.");
+  if (h.reflexDebt !== null && h.reflexDebt > 0n) out.push("PoolReflex owes the Reactive network, so it does not run until that is paid. It pays it from the next lREACT sent to it.");
   else if (h.reflexFunds === 0n) out.push("PoolReflex has no lREACT left to run on.");
   return out;
 }

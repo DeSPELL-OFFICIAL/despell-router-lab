@@ -1,6 +1,7 @@
 import type { SignCardProps } from "@/components/sign-card/sign-card";
 import { fmtEth, fmtFee, fmtUsdc } from "@/lib/swap/format";
-import { isOpenPool, poolName, usdcPerEth, type Board, type Pool } from "./board";
+import type { ContestGate } from "@/lib/swap/view";
+import { BOARD_MAX_AGE_MS, isOpenPool, poolName, usdcPerEth, type Board, type Pool } from "./board";
 import { checkFor, commonDetail, costOf, simulationState, statusPill, toYou, type CheckParts, type Prepared, type Shared } from "./card";
 import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan, decodeOwnerPlan, LIQUIDITY_ETH } from "./owner-plan";
 import { FAIR_FEE, HIGH_FEE, type Now, type StepId } from "./owner";
@@ -106,7 +107,7 @@ function wordsFor(s: OwnerState): Words {
     case "open": {
       const from = priceSource(s.board);
       const start = from ? price(from.sqrtPriceX96) : "—";
-      return { title: "Open your pool", sign: "Open the pool", ok: `· OpenFeeHook · watch fee ${fee} ETH · yours`, sends: watch, receives: { amount: "ETH/USDC pool", token: "", mark: null, note: "yours, starts Narrowed" }, routeNote: `starts at ${start}` };
+      return { title: "Open your pool", sign: "Open the pool", ok: `· OpenFeeHook · watch fee ${fee} ETH · yours`, sends: watch, receives: { amount: "ETH/USDC pool", token: "", note: "yours, starts Narrowed" }, routeNote: `starts at ${start}` };
     }
     case "fee":
       return {
@@ -114,7 +115,7 @@ function wordsFor(s: OwnerState): Words {
         sign: `Set the fee to ${fmtFee(action.fee)}`,
         ok: `· OpenFeeHook · ${name} · watch fee ${fee} ETH`,
         sends: watch,
-        receives: { amount: `Fee ${fmtFee(action.fee)}`, token: "", mark: null, note: s.pool ? `now ${fmtFee(s.pool.lpFee)}` : undefined },
+        receives: { amount: `Fee ${fmtFee(action.fee)}`, token: "", note: s.pool ? `now ${fmtFee(s.pool.lpFee)}` : undefined },
       };
     case "liquidity":
       return {
@@ -122,7 +123,7 @@ function wordsFor(s: OwnerState): Words {
         sign: "Add liquidity",
         ok: `· PositionManager · ${name} · the position is yours`,
         sends: { amount: `-${fmtEth(LIQUIDITY_ETH)}`, token: "ETH", note: "at most" },
-        receives: { amount: "Position", token: "", mark: null, note: "yours to take out at any time" },
+        receives: { amount: "Position", token: "", note: "yours to take out at any time" },
       };
     case "test":
       return {
@@ -130,7 +131,7 @@ function wordsFor(s: OwnerState): Words {
         sign: "Run the test",
         ok: `· PoolTester · ${name} · the test passes on this block`,
         sends: { amount: "0", token: "ETH", note: "network fee only" },
-        receives: { amount: `${name} opens`, token: "", mark: null, note: "if the trial passes" },
+        receives: { amount: `${name} opens`, token: "", note: "if the trial passes" },
         routeNote: params ? `trial of ${fmtUsdc(params.trialUsdc)} USDC, at most ${params.maxLossBps / 100}% lost, fee at most ${fmtFee(params.maxFee)}` : undefined,
       };
     case "withdraw": {
@@ -140,8 +141,8 @@ function wordsFor(s: OwnerState): Words {
         title: `Take ${name}'s liquidity out`,
         sign: "Take it out",
         ok: `· PositionManager · ${name} · ${s.prepared ? toYou(s.prepared.plan.account) : "to you"}`,
-        sends: { amount: action.tokenIds.length === 1 ? "1 position" : `${action.tokenIds.length} positions`, token: "", mark: null },
-        receives: got ? { amount: got, token: "", mark: null, note: "everything in it" } : undefined,
+        sends: { amount: action.tokenIds.length === 1 ? "1 position" : `${action.tokenIds.length} positions`, token: "" },
+        receives: got ? { amount: got, token: "", note: "everything in it" } : undefined,
       };
     }
   }
@@ -182,4 +183,25 @@ export function ownerCard(s: OwnerState): OwnerCardModel {
     signLabel: w.sign,
     simulation: simulationState(s),
   };
+}
+
+/** The owner's cards need a fresh board too, but not a route: no pools yet and every pool narrowed are fine here. */
+export function ownerGate(board: Board | null, failing: boolean, nowMs: number, signing = false): ContestGate {
+  if (!board) return failing ? { state: "hold", title: "Could not read the pools", items: "· the page tries again every 2 seconds" } : { state: "pending", label: "the pools" };
+  if (failing || (!signing && nowMs - board.receivedAt > BOARD_MAX_AGE_MS)) return { state: "pending", label: "a fresh read of the pools" };
+  return { state: "ok" };
+}
+
+/** The chain's clock now: the board's block time, moved on by this browser's clock since it arrived. */
+export const chainNow = (board: Board | null, nowMs: number) => (board ? board.timestamp + Math.max(0, Math.floor((nowMs - board.receivedAt) / 1000)) : 0);
+
+/**
+ * Whether the visitor has seen a swap refused through the mark of the raise they are on. `seenAt` is the hook's change
+ * number stored when they saw it; while the fee is still high the raise is the newest change, after the restore the one
+ * before it.
+ */
+export function refusalSeen(pool: Pool | null, feeCap: number, seenAt: string | null): boolean {
+  if (!pool || seenAt === null) return false;
+  const raise = pool.lpFee > feeCap ? pool.change : pool.change - 1;
+  return Number(seenAt) >= raise;
 }

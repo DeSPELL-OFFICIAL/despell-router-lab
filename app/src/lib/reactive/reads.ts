@@ -58,25 +58,29 @@ export async function readWallet(client: ReadClient, p: Platform, account: Addre
   return { account, eth, usdc, allowance };
 }
 
-export type OwnerRead = { preview: TestPreview; fillsTrial: boolean };
+export type OwnerRead = { preview: TestPreview; fillsTrial: boolean; /** ETH the trial amount buys, whatever the mark says; 0 when the pool cannot fill it. */ trialOut: bigint; block: bigint };
 
 /** What the test would answer now (PoolTester.preview, run and thrown away), and whether the pool fills its trial amount. */
 export async function readOwnerPool(client: ReadClient, p: Platform, pool: { id: Hex; key: PoolKey }, trialUsdc: bigint): Promise<OwnerRead> {
-  const [preview, quote] = (await client.multicall({
+  const [number, preview, quote] = (await client.multicall({
     multicallAddress: MULTICALL3,
     contracts: [
+      { address: MULTICALL3, abi: multicall3Abi, functionName: "getBlockNumber" },
       { address: p.tester, abi: testerAbi, functionName: "preview", args: [pool.id] },
       { address: UNISWAP.quoter, abi: quoterAbi, functionName: "quoteExactInputSingle", args: [{ poolKey: pool.key, zeroForOne: false, exactAmount: trialUsdc, hookData: "0x" }] },
     ] as never,
     allowFailure: true,
     batchSize: 0,
   })) as readonly ({ status: "success"; result: unknown } | { status: "failure"; error: Error })[];
-  if (preview.status !== "success") throw new Error("the test could not be read");
+  if (preview.status !== "success" || number.status !== "success") throw new Error("the test could not be read");
+  const trialOut = quote.status === "success" ? (quote.result as readonly [bigint, bigint])[0] : 0n;
   const r = preview.result as { outcome: number; retryAt: bigint; lossBps: bigint };
   return {
     preview: { outcome: outcomeOf(r.outcome), retryAt: r.retryAt > 0n ? Number(r.retryAt) : null, lossBps: Number(r.lossBps) },
     // A pool that cannot fill the amount makes the quote revert; that is an answer.
-    fillsTrial: quote.status === "success" && (quote.result as readonly [bigint, bigint])[0] > 0n,
+    fillsTrial: trialOut > 0n,
+    trialOut,
+    block: number.result as bigint,
   };
 }
 

@@ -1,10 +1,12 @@
 import type { CardCheck, CostItem, SignGate } from "@/components/sign-card/sign-card";
 import { fmtEth, fmtTime, short } from "@/lib/swap/format";
 import type { ContestGate } from "@/lib/swap/view";
-import { errorText } from "./error-text";
+import { cancelledLine, errorText } from "./error-text";
 import type { Facts, Plan } from "./plan";
 import { CHAIN_NAME } from "./platform";
 import type { Problem } from "./problems";
+import type { RevertVerdict } from "./revert";
+import { statusName } from "./status";
 import type { RunPhase } from "./run";
 import type { Simulated } from "./simulate";
 
@@ -131,3 +133,15 @@ export function statusPill(phase: RunPhase, idle: string): { text: string; accen
 }
 
 export const toYou = (account: string) => `to your wallet ${short(account as `0x${string}`)}`;
+
+/** The check box after a transaction reverted. "Cancelled: the pool just changed" only on the contract's own error. */
+export function revertedBox(ran: { verdict: RevertVerdict | null; gasSpent: bigint | null } | null, refusing = false): CardCheck {
+  const gas = ran?.gasSpent ? ` (${fmtEth(ran.gasSpent)} ETH)` : "";
+  const kept = `· nothing moved but the network fee${gas}`;
+  const v = ran?.verdict;
+  if (!v) return { tone: "partial", title: "Reverted", items: "· reading why from the blocks around it…" };
+  if (refusing && v.kind === "pool-marked") return { tone: "stop", title: `Refused: the pool is ${statusName(v.status).toLowerCase()}`, items: `· PoolNotOpen · GuardedSwap read the mark inside your transaction ${kept}` };
+  if (v.kind === "pool-marked" || v.kind === "pool-changed") return { tone: "stop", title: "Cancelled: the pool just changed", items: `· ${cancelledLine(v)} ${kept}` };
+  if (v.kind === "contract-error") return { tone: "stop", title: `Reverted: ${errorText({ name: v.name, args: v.args }).title}`, items: `· ${v.name} ${kept}` };
+  return { tone: "stop", title: "Reverted", items: `· the reason is not confirmed: ${v.why} ${kept}` };
+}
