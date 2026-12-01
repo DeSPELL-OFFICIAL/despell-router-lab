@@ -157,7 +157,11 @@ describe("proof.json", () => {
     expect(add({ kind: "swap", chainId: 8453, tx: "0x12" })).toThrow("bad hash");
     expect(add({ kind: "swap", chainId: 177, tx: H(1) })).toThrow("wrong chain");
     expect(add({ kind: "bought", chainId: 8453, tx: H(1) })).toThrow("unknown kind");
-    expect(add({ kind: "settle", chainId: 11155111, tx: H(1), verdict: "buy" })).toThrow("wrong chain");
+    expect(add({ kind: "settle", chainId: 1, tx: H(1), verdict: "buy" })).toThrow("wrong chain");
+    expect(add({ kind: "settle", chainId: 11155111, tx: H(1) })).toThrow("settle without a verdict");
+    expect(add({ kind: "hsp_payment", chainId: 11155111, tx: H(1) })).toThrow("payment without a flow id");
+    const noEscrow = { ...raw, settlement: null, rows: [{ kind: "settle", chainId: 11155111, tx: H(1), verdict: "buy" }] };
+    expect(() => parseProof(noEscrow)).toThrow("wrong chain");
     expect(add(raw.rows[0])).toThrow("listed twice");
   });
 

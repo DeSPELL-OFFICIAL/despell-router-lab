@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { chainName, explorerUrl, sections, type ProofFile, type Slot } from "@/lib/hsk-proof/proof";
+import { chainName, explorerUrl, isTestnet, sections, type ProofFile, type Slot } from "@/lib/hsk-proof/proof";
 import { rowKey, type ProofReport, type RowReport, type RowState } from "@/lib/hsk-proof/read";
 import styles from "./proof-view.module.css";
 
@@ -47,6 +47,11 @@ function Line({ slot, report }: { slot: Slot; report: RowReport | null }) {
         <span className={styles.label}>
           {slot.label}
           {row.run && <span className={styles.run}>{row.run}</span>}
+          {isTestnet(row.chainId) && (
+            <span className={styles.run}>
+              {chainName(row.chainId)} · <span>testnet</span>
+            </span>
+          )}
         </span>
         {r.what && <span className={styles.value}>{r.what}</span>}
         <span className={styles.note}>
@@ -72,6 +77,8 @@ function answer(value: boolean | null, yes: string, no: string): string {
 
 export function ProofView({ file, report, hspLive }: { file: ProofFile; report: ProofReport; hspLive: boolean }) {
   const { contract } = report;
+  const liveOrder = file.rows.some((r) => r.kind === "hsp_payment");
+  const recorded = file.rows.some((r) => r.kind === "record");
   return (
     <main className={`lab-main ${styles.page}`}>
       <div className={styles.head}>
@@ -123,6 +130,12 @@ export function ProofView({ file, report, hspLive }: { file: ProofFile; report: 
         </h2>
         <ul className={styles.method}>
           <li>Our statement, not read from the chain: the demo wallet is ours, Run 1 and Run 2 are two takes of the demo, and their HSP payment was simulated. An approval or swap from any other wallet does not match.</li>
+          {liveOrder && (
+            <li>
+              Our statement, not read from the chain: the Live order was paid through HSP’s QA environment on 1 December 2026, by our own test wallet and not by a user, for a route of a demo seller we
+              run. The amount is the one HSP asked for, for a price of 0.10 USD; why it differs is not known to us.{recorded ? "" : " So far no record of it on HashKey Chain is listed."}
+            </li>
+          )}
           <li>Success means the receipt says so and its events show what the line says. Otherwise the line reads <q>does not match</q>.</li>
           <li>A verdict and its difference in bps appear only where a record on HashKey Chain carries them.</li>
         </ul>

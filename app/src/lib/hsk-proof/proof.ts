@@ -161,6 +161,10 @@ export function sections(file: ProofFile, hspLive: boolean): Section[] {
 
 // ------------------------------------------------------------------ explorers
 
+/** The test networks among them: their tokens are worth nothing. */
+const TESTNETS: ReadonlySet<number> = new Set([11155111]);
+export const isTestnet = (chainId: number): boolean => TESTNETS.has(chainId);
+
 const EXPLORERS: Readonly<Record<number, string>> = {
   [BASE_CHAIN_ID]: "https://base.blockscout.com",
   [HSK_CHAIN_ID]: "https://hsk.blockscout.com",
@@ -309,7 +313,7 @@ export function judge(file: ProofFile, row: ProofRow, receipt: Receipt): Judged 
       const s = file.settlement;
       const e = s ? only(decodeFrom(receipt, s.address), "Settled") : null;
       if (!s || !e || VERDICTS[e.kind] !== row.verdict) return no("It did not settle one order by that verdict.");
-      return yes(`Seller ${units(e.sellerAmount, s.token.decimals)}, buyer ${units(e.buyerAmount, s.token.decimals)} ${s.token.symbol}`);
+      return yes(`Seller ${units(e.sellerAmount, s.token.decimals)}, buyer ${units(e.buyerAmount, s.token.decimals)} ${s.token.symbol} · order ${shortHash(e.orderId)}`);
     }
   }
 }
