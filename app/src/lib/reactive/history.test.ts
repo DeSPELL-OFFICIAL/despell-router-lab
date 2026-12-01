@@ -86,3 +86,27 @@ describe("the history", () => {
     expect([h.reopens, h.flags]).toEqual([[], []]);
   });
 });
+
+describe("a pool marked because its change went unreported, then reported late", () => {
+  // The guard keeps the pool narrowed and, from contracts 0b46765 on, stores the late report's reason and origin
+  // in place of the flag's. The history is read from the logs, which never change: the flag stays listed, and the
+  // late report pairs with the change it answers as a kept mark.
+  const kept = (block: number, tx: number, change: bigint, originTx: Hex) =>
+    log(GUARD, encodeEventTopics({ abi: guardAbi, eventName: "MarkKept", args: { poolId: POOL, originTx } }) as Hex[], encodeAbiParameters(parseAbiParameters("uint8, uint8, bytes32, uint64, uint256"), [2, 2, FEE_CHANGED, change, 200n]), block, tx);
+  const logs: Record<string, RawLog[]> = {
+    [HOOK]: [fee(100, 1, 1n, 0, 500), fee(200, 2, 2n, 500, 3_000)],
+    [GUARD]: [marked(104, 11, 1n, H(1)), marked(330, 14, 1n, ZERO32, FLAGGED), kept(340, 15, 2n, H(2))],
+    [TESTER]: [],
+    [REFLEX]: [],
+  };
+  const getLogs: GetLogs = async (q) => logs[q.address].filter((l) => BigInt(l.blockNumber) >= q.fromBlock && BigInt(l.blockNumber) <= q.toBlock);
+
+  it("keeps the flag, and gives the change its late report", async () => {
+    const h = await readHistory({ base: { getLogs, head: async () => 400n, window: 50n }, lasna: null }, { hook: HOOK, guard: GUARD, tester: TESTER, reflex: REFLEX, fromBlock: 1n, lasnaFromBlock: 1n });
+    const [late, open] = h.changes;
+    expect(late.mark).toMatchObject({ tx: H(15), kind: "kept", newStatus: 2, reason: "fee_changed" });
+    expect(late.took?.blocks).toBe(140);
+    expect(open.mark?.tx).toBe(H(11));
+    expect(h.flags.map((f) => [f.tx, f.change, f.reason])).toEqual([[H(14), 1, "unreported_change"]]);
+  });
+});
