@@ -15,8 +15,8 @@ guide (<https://dorahacks.io/hackathon/hskchainseoul/agentic-payment-guide>).
 
 > **Status:** tested end to end against a fake HSP (`fake-hsp.ts`) and an in-memory settlement chain, with the app's
 > own relay client on the other side (`test/relay/contract.test.ts`). The connection to HSP QA was checked on
-> 2026-12-01 (`server.ts --probe`: the eight tools and `get_chain_config`). No order has been opened there yet, and the
-> app runs HSP in simulated mode.
+> 2026-12-01 (`server.ts --probe`: the eight tools and `get_chain_config`), and a first order was opened and prepared there
+> the same day. When this was written no payment had been signed or sent.
 
 | File | What it is |
 | --- | --- |
@@ -62,8 +62,8 @@ shows it and never follows it.
 
 The app's side of this contract is `src/hsp.ts`: it checks the signed promise field for field against the one it sold,
 recovers the router signature, requires `order_id` to follow the rule above, `pay_to`/`chain_id`/`token` to be its own
-settlement escrow, chain and token, and the payment authorization to be exactly an EIP-3009 transfer of at most the route
-fee plus 1% to the escrow. `test/relay/contract.test.ts` runs the app's client against this server.
+settlement escrow, chain and token, and the payment authorization to be exactly an EIP-3009 transfer to the escrow, of an
+amount within 1% of the route fee (the same `totalMatchesPrice` this server asks) and lasting at most an hour. `test/relay/contract.test.ts` runs the app's client against this server.
 
 The two sides must agree on these settings:
 
@@ -168,18 +168,26 @@ Checked:
 5. None of the eight takes an argument its schema does not name. The relay calls six of them; `get_order` and
    `estimate_fee` are listed and not called.
 
-Open until the first real order:
+And by the first order (2026-12-01, opened and prepared; `HSP_QA_PREPARE` in `fake-hsp.ts` answers as it did):
 
-1. The answers of the calls other than `get_chain_config` (`create_order`, `prepare_payment`, `finalize_payment`,
-   `submit_payment`, `query_payment`'s `{ attribution_verified, payment: {...} }`). They are read in the guide's shapes.
-2. The cart's `network`. `create_order` says only that it comes from `get_chain_config`; the relay sends the network's
-   `name` (`sepolia`, `hashkey-testnet`), not its `display_name`.
-3. What is inside `payment_mandate_json`. The relay hands `finalize_payment`'s to `submit_payment` unchanged and reads
+6. `create_order` took the cart with the network's `name` (`sepolia`), and the signing data that came back is for chain
+   11155111 and the escrow's token.
+7. `prepare_payment` answers under the names the relay reads (`eip712`, `token_total_raw`, `quote_expires_at`, `cart_hash`,
+   the two payment objects). The domain's chain id is 0x text (`0xaa36a7`), the message's numbers are decimal text,
+   `validAfter` is 0, and `validBefore` was 3599 seconds after the prepare.
+8. `token_total_raw` was 100021 for a price of 0.10 USD: HSP turns USD into token units itself. Why it was not 100000 is
+   not known here (a rate, or a fee), and the next order may get another amount. The relay and the app take up to 1% either way.
+
+Open until the first payment:
+
+1. The answers of `finalize_payment`, `submit_payment` and `query_payment` (`{ attribution_verified, payment: {...} }`).
+   They are read in the guide's shapes.
+2. What is inside `payment_mandate_json`. The relay hands `finalize_payment`'s to `submit_payment` unchanged and reads
    nothing in it.
-4. Whether the gateway's payment transaction is one `Transfer` from the payer to the escrow (if not, the register is
+3. Whether the gateway's payment transaction is one `Transfer` from the payer to the escrow (if not, the register is
    refused with the reason).
-5. Whether HSP adds a fee to `token_total_raw`. If it does (when `gas_fee_advanced` is false), the 1% check refuses every
-   prepare (`prepare_amount_mismatch`); compare `token_total_raw` with the order price on the first real order.
+4. Whether that transfer's value is exactly `token_total_raw`. The relay registers what arrived (at most that much); the app
+   counts the order as registered only if it is exactly the amount signed.
 
 ## Deploying on a fixed-IP server
 
@@ -279,8 +287,8 @@ folder (`pgrep -fl relay/server.ts`): stop that one.
   `payment-safe` would then lock more than the escrow holds (settlement test network reorgs are rare). The register
   happens at `payment-safe`, as the flow requires.
 - permit2 tokens are not taken. If HSP QA offers only permit2, orders are 409 and a person decides.
-- An uncertain submit stays closed until its signed `validBefore` passes (about the quote's 5 minutes), because until
-  then HSP might still send it. The app's payment card says to check again later.
+- An uncertain submit stays closed until its signed `validBefore` passes (about an hour at HSP QA, while a quote lasts 5
+  minutes by the guide), because until then HSP might still send it. The app's payment card says to check again later.
 - Reopening a lost submit reads the settlement chain at its latest block (plus the minute's margin). A reorganization
   deeper than that margin could undo the read; on the test networks HSP QA settles on this is rare. Reading at the `safe`
   block would remove the doubt but would keep a lost payment waiting several minutes longer.

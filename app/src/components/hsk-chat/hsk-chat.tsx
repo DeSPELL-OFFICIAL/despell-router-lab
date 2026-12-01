@@ -89,7 +89,7 @@ export function proofParts(text: string): Array<string | { proof: true }> {
   return parts;
 }
 
-type Report = { step: "payment" | "verdict"; commitmentId: string; signature?: Hex; flowId?: string; state?: HskState };
+type Report = { step: "payment" | "verdict"; commitmentId: string; signature?: Hex; flowId?: string; amountRaw?: string; state?: HskState };
 
 type ToolPart = { type: string; toolCallId: string; state: string; output?: ToolAnswer & { commitmentId?: string }; errorText?: string };
 
@@ -165,6 +165,13 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     return sigs;
   }, [messages]);
 
+  // The amount each payment card reported as paid.
+  const paidRaws = useMemo(() => {
+    const raws = new Map<string, string>();
+    for (const m of messages) if (m.role === "user" && m.metadata?.hsk?.step === "payment" && m.metadata.hsk.amountRaw) raws.set(m.metadata.hsk.commitmentId, m.metadata.hsk.amountRaw);
+    return raws;
+  }, [messages]);
+
   // Card reports wait until the chat is idle, and only the current commitment's reports are sent:
   // a card from a conversation that was reset, or an old promise, cannot start a model turn.
   const outbox = useRef<Report[]>([]);
@@ -176,7 +183,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
       if (next.commitmentId !== flow.commitmentId || reported.has(`${next.step}:${next.commitmentId}`)) continue;
       if (next.step === "payment" && next.flowId && next.state?.p) {
         // Only the payment slot: the server has the rest from the conversation.
-        void sendMessage({ text: "I paid the route fee on the payment card.", metadata: { hsk: { step: "payment", commitmentId: next.commitmentId, flowId: next.flowId, state: { p: next.state.p } } } });
+        void sendMessage({ text: "I paid the route fee on the payment card.", metadata: { hsk: { step: "payment", commitmentId: next.commitmentId, flowId: next.flowId, state: { p: next.state.p }, ...(next.amountRaw ? { amountRaw: next.amountRaw } : {}) } } });
         return;
       }
       if (next.step === "verdict" && next.signature) {
@@ -259,6 +266,7 @@ export function HskChat({ modelLabel, toolsLabel }: { modelLabel: string | null;
     confirmed: (line) => setConfirmations((cs) => placeConfirmation(cs, line, messageCount.current)),
     reported: Boolean(step && commitmentId && reported.has(`${step}:${commitmentId}`)),
     verdictSig: commitmentId ? verdictSigs.get(commitmentId) : undefined,
+    paidRaw: commitmentId ? paidRaws.get(commitmentId) : undefined,
     rejectedSig: commitmentId && commitmentId === flow.commitmentId ? flow.rejectedSig : null,
     chatBusy: busy,
     openWallet: () => setOpen(true),

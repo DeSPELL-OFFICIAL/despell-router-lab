@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { getAddress } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { relayPromiseInput } from "../../src/hsp.ts";
+import { HSP_QA_PREPARE } from "../../relay/fake-hsp.ts";
 import { call, promiseFor, signPayment, startHarness, type Harness } from "./harness.ts";
 
 const PAST_VALID_BEFORE_MS = 5 * 60_000 + 62_000; // the fake's quote is 5 minutes; the margin is 60 seconds
@@ -166,6 +167,29 @@ test("stays closed when HSP says the payment is under way, although the chain sh
     h.advance(PAST_VALID_BEFORE_MS);
     assert.equal((await call(h.url, "POST", `/v1/orders/${underWay.flowId}/prepare`, { payer: underWay.payer.address })).body.error, "already_submitted");
     assert.equal(h.store.get(underWay.flowId)?.stage, "submitted");
+  } finally {
+    await h.close();
+  }
+});
+
+test("with HSP QA's hour-long authorization a lost submit stays closed for that hour, also once its quote is over", async () => {
+  const h = await startHarness({ fake: HSP_QA_PREPARE });
+  try {
+    const f = await lostSubmit(h);
+    const prepareAgain = async () => (await call(h.url, "POST", `/v1/orders/${f.flowId}/prepare`, { payer: f.payer.address })).body;
+    h.advance(PAST_VALID_BEFORE_MS); // the quote's 5 minutes and the margin: the signature still lives
+    await h.service.pollDue();
+    assert.equal(h.store.get(f.flowId)?.stage, "submit-uncertain");
+    assert.equal((await prepareAgain()).error, "already_submitted");
+    h.advance(3_599_000 - 5 * 60_000 - 5_000); // validBefore is past, the minute's margin is not
+    await h.service.pollDue();
+    assert.equal(h.store.get(f.flowId)?.stage, "submit-uncertain");
+    assert.equal((await prepareAgain()).error, "already_submitted");
+    h.advance(70_000);
+    const again = await prepareAgain();
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.notEqual(again.eip712.message.nonce, f.nonce, "a new authorization");
+    assert.equal(h.chain.payments.size, 0, "nothing was paid");
   } finally {
     await h.close();
   }

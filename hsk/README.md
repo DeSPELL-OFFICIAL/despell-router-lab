@@ -8,11 +8,12 @@ an escrow settles. The same signed verdict, with the same-block comparison insid
 HashKey Chain (177).
 
 **Today** (2026-12-01): the quotes, the simulation at block N and the buyer's signature over the verdict are real. The
-sellers are three demo sellers run by DeSpell. Each is bound by the hash of its promise, shown before paying; the promise
-itself is not signed (the router signs it only in relay mode). HSP is simulated in the deployed app, so no fee moves: its
-QA environment has answered our relay, and no order has been opened there. The settlement escrow is not deployed, so
-nothing is settled. The contract is deployed on HashKey Chain, and no verdict is recorded on it. `/hsk/proof` lists every
-transaction of this entry.
+sellers are three demo sellers run by DeSpell. Each is bound by the hash of its promise, shown before paying; the router
+signs the promise when its fee is ordered. The deployed app uses the relay and HSP QA on Ethereum Sepolia with Circle's
+test USDC, where the settlement escrow is deployed (`0x39d871ec48E04c7B3bB8D3769745591D17CD7284`). A first order was
+opened and prepared there on 2026-12-01; the app stopped before its payment was signed, so when this was written no fee had
+moved and nothing was settled. The contract is deployed on HashKey Chain, and no verdict is recorded on it. `/hsk/proof`
+lists every transaction of this entry.
 
 | Path | What it holds |
 | --- | --- |
@@ -252,6 +253,17 @@ also carries `simulated` (true unless `HSK_HSP_MODE=relay`), `mode` and `badges`
 `ready` is true once the payment is `payment-safe` or later, attributed, and registered with the escrow: from then
 on `verdict` works.
 
+**The amount is HSP's.** HSP is given the order's price in USD (`price.usd`) and names the amount in the token itself, so
+`amountRaw` can differ from the promise's `fee` (100000). On 2026-12-01 HSP QA asked for 100021 for an order of 0.10 USD; why
+is not known here, and the next order may be asked for another amount. Up to 1% of the fee either way is taken
+(`FEE_SLACK_BPS`, 99000 to 101000; the relay asks the same `totalMatchesPrice`); anything else is `payment_wrong_amount`
+before the wallet. From there on it is exactly that amount: the one shown, the `value` signed, the one confirmed at
+`hsp_finalize` and at `hsp_submit`, the one that counts as registered, and the one the verdict splits (`seller` + `buyer`).
+
+The payment authorization may last an hour (`PAYMENT_WINDOW_MAX_SEC`; HSP QA's lasts 3599 seconds) and a minute of clock
+difference, else it is `payment_wrong_window`. A signature handed to HSP stays usable that long, for that one transfer to
+the escrow.
+
 Each action answers with an updated `state.p`. The flow named must be the one in `state.p` (`unknown_flow`
 otherwise): the payment state is the permission to act on the payment, so the chat page keeps it out of the model's
 view. The first `hsp_prepare` writes the paying wallet into `state.p`; preparing again (after a quote expired) works
@@ -264,7 +276,8 @@ transaction).
 
 Errors: the state errors, `commitment_expired`, `promise_block_stale` (block N is over 900 blocks, 30 minutes, old or not there yet), `router_signature_invalid` (live: the relay's signature does not recover to its
 router address), `hsp_unavailable`, `hsp_not_configured`, `quote_expired` (run `hsp_prepare` again), `wrong_stage`,
-`payer_mismatch`, `unknown_flow`.
+`payer_mismatch`, `unknown_flow`, and from `hsp_prepare` the `payment_…` codes of an authorization that is not exactly this
+order's transfer.
 
 ### 3. `verify_best_execution`
 
@@ -572,7 +585,7 @@ tools refuse; on a local machine each process makes up its own.
 | --- | --- | --- |
 | `c` | **sealed** (AES-256-GCM, key derived from the secret, a fresh 96-bit nonce per token, bound to the commitment id): the commitment, the other sellers' promises and routes, the buyer's own quotes, the past sales | until the promise expires, plus a day |
 | `k` | one comparison (rows, best, sold verdict, TCA) | as `c` |
-| `p` | one payment: flow and escrow order ids, the price cap in the token's decimals, where it pays, the payer once prepared, the simulated step | a day |
+| `p` | one payment: flow and escrow order ids, the price in the token's decimals, where it pays, the payer and HSP's amount once prepared, the simulated step | a day |
 | `v` | one verdict: the EIP-712 message, its digest, and which `k` and payment it was made from | a day |
 
 What used to rest on server memory, and what holds it now:
@@ -681,5 +694,5 @@ not show what its line claims reads "does not match".
 - **A fee without a verdict waits.** When the sealed routes cannot be measured after paying, when too few of them give
   something, when the promise runs out before the check, or when the buyer signs nothing, there is no settlement: the fee
   stays in the escrow until its deadline, a day after the payment is registered there (`VERDICT_WINDOW_SEC` in
-  `relay/registrar.ts`), and then anyone can return it to the buyer (`refundExpired`). This applies once settlement is
-  on; today no fee moves, so none waits.
+  `relay/registrar.ts`), and then anyone can return it to the buyer (`refundExpired`). When this was written
+  (2026-12-01) no fee had been paid, so none waited.

@@ -85,6 +85,12 @@ export type FakeHspOptions = {
   /** Answer as text/event-stream instead of JSON. */
   sse?: boolean;
   quoteTtlMs?: number;
+  /** What `prepare_payment` asks for in the token's units (default: the order's USD price, one to one). */
+  tokenTotalRaw?: string;
+  /** How long the payment authorization lasts, when not as long as the quote. */
+  authorizationTtlMs?: number;
+  /** Write the signing data's chain id as 0x text, as HSP QA does. */
+  chainIdAsText?: boolean;
   statusPlan?: string[];
   /** Fixes `attribution_verified` to this value (otherwise: the expected merchant name matches the order's). */
   attribution?: boolean;
@@ -93,6 +99,12 @@ export type FakeHspOptions = {
   /** Milliseconds; HSP's own clock (default: the real one). */
   clock?: () => number;
 };
+
+/**
+  What differed in HSP QA's first real `prepare_payment` (2026-12-01): an order of 0.10 USD asked for 100021 units of a
+  6-decimal USDC, the authorization lasted 3599 seconds, and the domain's chain id came as 0x text.
+*/
+export const HSP_QA_PREPARE: Pick<FakeHspOptions, "tokenTotalRaw" | "authorizationTtlMs" | "chainIdAsText"> = { tokenTotalRaw: "100021", authorizationTtlMs: 3_599_000, chainIdAsText: true };
 
 function canonical(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
@@ -234,18 +246,19 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
         if (args.protocol !== protocol) return gatewayError(10001, "protocol does not match the token");
         const payerText = args.payer;
         if (!isAddress(payerText)) return gatewayError(10001, "payer must be an EVM address");
-        const totalRaw = decimalToRaw(order.totalUsd, decimals);
+        const totalRaw = options.tokenTotalRaw ?? decimalToRaw(order.totalUsd, decimals);
         const expiresAt = clock() + quoteTtlMs;
+        const validBeforeMs = clock() + (options.authorizationTtlMs ?? quoteTtlMs);
         const message = {
           from: getAddress(payerText),
           to: order.payTo,
           value: totalRaw,
           validAfter: "0",
-          validBefore: String(Math.floor(expiresAt / 1000)),
+          validBefore: String(Math.floor(validBeforeMs / 1000)),
           nonce: `0x${randomBytes(32).toString("hex")}`,
         };
         const eip712 = {
-          domain: { name: tokenName, version: "2", chainId, verifyingContract: token },
+          domain: { name: tokenName, version: "2", chainId: options.chainIdAsText ? `0x${chainId.toString(16)}` : chainId, verifyingContract: token },
           types: {
             EIP712Domain: [
               { name: "name", type: "string" },
@@ -288,7 +301,7 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
         let signer: Address;
         try {
           signer = await recoverTypedDataAddress({
-            domain: order.quote.eip712.domain,
+            domain: { ...rec(order.quote.eip712.domain), chainId: BigInt(chainId) },
             types,
             primaryType: "TransferWithAuthorization",
             message: { ...m, value: BigInt(m.value!), validAfter: BigInt(m.validAfter!), validBefore: BigInt(m.validBefore!) },
@@ -513,6 +526,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     chainId: flag("--chain-id") ? Number(flag("--chain-id")) : undefined,
     token: flag("--token") as Address | undefined,
     sse: argv.includes("--sse"),
+    ...(argv.includes("--qa-prepare") ? HSP_QA_PREPARE : {}),
   });
   console.log(JSON.stringify({ event: "fake_hsp_listening", url: fake.url }));
   const stop = async () => {

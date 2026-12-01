@@ -878,7 +878,7 @@ export function createHskTools(config: HskToolsConfig) {
     const status = await config.hsp.status(known, false);
     if (!status.ok) return hspRefuse(status);
     const flow = status.value.flow;
-    if (!paymentReady(flow) || !flow.payer) return refuse("payment_not_confirmed", { stage: flow.stage });
+    if (!paymentReady(flow) || !flow.payer || !flow.amountRaw) return refuse("payment_not_confirmed", { stage: flow.stage });
 
     const state: Record<string, string> = { p: signPayment(loaded, status.value.known) };
     let check: BuyerCheck;
@@ -899,8 +899,8 @@ export function createHskTools(config: HskToolsConfig) {
       made = loaded.v;
     } else {
       if (!check.tca) return refuse("no_best_route");
-      const paid = flow.amountRaw ? BigInt(flow.amountRaw) : BigInt(loaded.commitment.feeRaw);
-      const draft = verdictDraft(soldJudgement(check), paid);
+      // What was paid and registered is what the escrow splits; HSP's amount can differ from the promise's fee.
+      const draft = verdictDraft(soldJudgement(check), BigInt(flow.amountRaw));
       const message: VerdictMessageJson = {
         orderId: flow.orderId,
         buyer: flow.payer,

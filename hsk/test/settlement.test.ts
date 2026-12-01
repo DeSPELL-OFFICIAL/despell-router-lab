@@ -133,7 +133,7 @@ test("a settlement counts by its receipt: that escrow, that order, buyer, kind a
 const KYBER = getAddress("0x6131B5fae19EA4f9D964eAc0408E4408b66337b5");
 const OUTS: Record<string, bigint> = { "LI.FI": 30_000n, KyberSwap: 30_010n, OpenOcean: 29_990n, "Uniswap v3 0.05% pool": 29_995n, "Uniswap v3 0.3% pool": 29_700n, "Uniswap v3 1% pool": 29_400n };
 
-const market: NonNullable<HskToolsConfig["market"]> = {
+const marketOf = (outs: Record<string, bigint>): NonNullable<HskToolsConfig["market"]> => ({
   block: async () => 100n,
   blockHash: async () => word(0n) as Hex,
   balance: async () => ({ ok: true, balance: 10n ** 12n }),
@@ -150,14 +150,14 @@ const market: NonNullable<HskToolsConfig["market"]> = {
     const all = [route("LI.FI", "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE", 1), route("KyberSwap", KYBER, 2), route("OpenOcean", "0x6352a56caadC4F1E25CD6c75970Fa768A3304e64", 3)];
     return { candidates: all.filter((c) => !only || (only as readonly string[]).includes(c.vendor)), failures: [] };
   },
-  measure: async (_leg, r) => ({ kind: "ok", out: OUTS[r.name]! * 100_000_000_000n, sent: 5_000_000n, gasUsed: 100_000 }),
-};
+  measure: async (_leg, r) => ({ kind: "ok", out: outs[r.name]! * 100_000_000_000n, sent: 5_000_000n, gasUsed: 100_000 }),
+});
 
 const wallet = privateKeyToAccount(generatePrivateKey());
 const REGISTER: HspRegister = { state: "confirmed", txHash: `0x${"cd".repeat(32)}`, reason: null };
 
 /** A live payment that HSP confirmed and the relay registered, with nothing asked over the network. */
-function liveHsp(): HspClient {
+function liveHsp(amountRaw: string | null = "100000"): HspClient {
   const sim = createSimulatedHspClient({ nowSec: () => NOW });
   const flowOf = (known: FlowKnown): HspFlow => ({
     ...known,
@@ -174,14 +174,14 @@ function liveHsp(): HspClient {
     async createOrder(input) {
       const opened = await sim.createOrder(input);
       if (!opened.ok) return opened;
-      const known: FlowKnown = { ...opened.value.known, orderId: orderIdForFlow("flow-1"), flowId: "flow-1", payTo: ESCROW, payer: wallet.address, amountRaw: "100000", simStage: null };
+      const known: FlowKnown = { ...opened.value.known, orderId: orderIdForFlow("flow-1"), flowId: "flow-1", payTo: ESCROW, payer: wallet.address, amountRaw, simStage: null };
       return { ok: true, value: { known, flow: flowOf(known) } };
     },
     status: async (known) => ({ ok: true, value: { known, flow: flowOf(known) } }),
   };
 }
 
-function server(options: { hsp?: HspClient; settlement: ReturnType<typeof chain> | null; escrow?: Address | null; record: ReturnType<typeof chain>; clock?: { ms: number } }): HskTools {
+function server(options: { hsp?: HspClient; settlement: ReturnType<typeof chain> | null; escrow?: Address | null; record: ReturnType<typeof chain>; clock?: { ms: number }; outs?: Record<string, bigint> }): HskTools {
   return createHskTools({
     baseRpc: { url: "https://base.example" },
     hsp: options.hsp ?? liveHsp(),
@@ -190,7 +190,7 @@ function server(options: { hsp?: HspClient; settlement: ReturnType<typeof chain>
     ttlSeconds: 600,
     state: createStateSigner(["s".repeat(40)], () => NOW),
     now: () => options.clock?.ms ?? NOW * 1000,
-    market,
+    market: marketOf(options.outs ?? OUTS),
   });
 }
 
@@ -218,6 +218,38 @@ async function toSignedVerdict(tools: HskTools) {
 }
 
 const RECORD_DEPLOYED: Answers = { ...DEPLOYED, chainId: "0xb1" };
+
+test("the verdict splits the amount that was paid and registered, not the fee the promise names", async () => {
+  // How far the sold LI.FI route is from KyberSwap's, the best: within the freshness allowance, 9 bps past it, 24 past it.
+  for (const [kind, outs, share] of [
+    ["buy", OUTS, 10_000],
+    ["partial", { ...OUTS, KyberSwap: 30_060n, "LI.FI": 30_003n }, 8_200],
+    ["refund", { ...OUTS, KyberSwap: 30_103n }, 0],
+  ] as const) {
+    for (const amountRaw of ["99000", "100000", "100021", "101000"]) {
+      const tools = server({ hsp: liveHsp(amountRaw), settlement: chain({ ...DEPLOYED }), record: chain(RECORD_DEPLOYED), outs });
+      const { paid, verdict, message, settle } = await toSignedVerdict(tools);
+      assert.equal(paid.amount.raw, amountRaw);
+      // The kind and the share come from the routes alone; the signed document holds no amount.
+      assert.deepEqual([verdict.verdict, message.sellerShareBps], [kind, share], amountRaw);
+      assert.deepEqual(Object.keys(message).sort(), ["buyer", "escrow", "kind", "orderId", "promiseHash", "sellerShareBps", "settlementChainId", "tca"]);
+      const seller = (BigInt(amountRaw) * BigInt(share)) / 10_000n; // rounded down, as the escrow does
+      assert.deepEqual([verdict.seller.raw, verdict.buyer.raw], [seller.toString(), (BigInt(amountRaw) - seller).toString()], `${kind} of ${amountRaw}`);
+      assert.equal((await settle(tools)).settle.status, "ready");
+    }
+  }
+  // No amount, no verdict: the fee is never assumed.
+  const tools = server({ hsp: liveHsp(null), settlement: chain({ ...DEPLOYED }), record: chain(RECORD_DEPLOYED) });
+  const state: StateBag = {};
+  const run = async (name: string, args: Record<string, unknown>) => {
+    const answer = await tools.run(name, { ...args, state });
+    Object.assign(state, (answer as { state?: StateBag }).state ?? {});
+    return answer as Record<string, any>;
+  };
+  const { commitmentId } = await run("seller_offers", { sellToken: "USDC", buyToken: "WETH", amount: "5", chainId: 8453 });
+  assert.equal((await run("hsp_pay", { commitmentId })).ok, true);
+  assert.equal((await run("verdict", { commitmentId })).error, "payment_not_confirmed");
+});
 
 test("settle_and_record: the record opens only for the settlement the network shows", async () => {
   const settlement = chain({ ...DEPLOYED });

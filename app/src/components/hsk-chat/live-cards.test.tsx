@@ -200,7 +200,7 @@ describe("the payment's button", () => {
       { kind: "working", label: "Submitting to HSP…" },
       { kind: "waiting", label: "Waiting for HSP to confirm…", txs: NO_TXS },
       { kind: "stopped", message: "", txs: NO_TXS },
-      { kind: "paid", txs: NO_TXS },
+      { kind: "paid", txs: NO_TXS, amountRaw: null },
       { kind: "failed", message: "", txs: NO_TXS },
     ];
     for (const hasAccount of [true, false]) {
