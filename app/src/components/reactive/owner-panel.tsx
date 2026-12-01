@@ -315,8 +315,9 @@ function Refuse({ pool, run, onSeen }: { pool: Pool; run: ReturnType<typeof useR
       {phase.kind === "idle" && refused && prepared ? (
         <div className={styles.actions}>
           {/* The path moves on only from [Next: set the fee back], so the chain's refusal stays on screen until then. */}
+          {/* Buttons do not wrap: labels stay short enough for a phone. */}
           <button type="button" className="ds-btn is-secondary" onClick={() => void run.sendAnyway(prepared)}>
-            Send it anyway: see the chain refuse it (network fee only)
+            Send it anyway (network fee only)
           </button>
           <button type="button" className="ds-btn" onClick={onSeen}>
             Skip: the simulation is enough
