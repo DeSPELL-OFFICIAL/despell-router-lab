@@ -114,14 +114,21 @@ export function ethNeeded({ plan, sim }: Prepared): bigint {
   return value + sim.gas.reduce((a, b) => a + b, 0n) * sim.gasPrice * 2n;
 }
 
+/** WatchTank's TOP_UP_GAS (contracts 0b46765): every deposit needs this much gas left, or it reverts with NeedMoreGas. */
+export const TANK_GAS_LEFT = 420_000n;
+/** Room for it on top of what the call used in the simulation: the tank gets at most 63/64 of what is left. */
+const DEPOSIT_ROOM = 450_000n;
+
 /**
  * Gas limits for the wallet, so it does not estimate again and refuse a transaction the contract should judge. Opening a
- * pool or changing a fee may have to top the watch up, which the simulation may not have met: those get room for it.
+ * pool or changing a fee pays the watch fee into the tank, which refuses a deposit left with less than TANK_GAS_LEFT
+ * (the simulation ran with a block's gas, so its gas used does not show that need): those get room for it. The fee
+ * shown is the gas used, not these limits.
  */
 export function gasLimits({ plan, sim }: Prepared): (bigint | undefined)[] {
   if (!sim.ok) return plan.steps.map(() => undefined);
-  const topUp = plan.facts.action === "open" || plan.facts.action === "fee" ? 450_000n : 0n;
-  return sim.gas.map((g) => (g * 3n) / 2n + 60_000n + topUp);
+  const deposit = plan.facts.action === "open" || plan.facts.action === "fee" ? DEPOSIT_ROOM : 0n;
+  return sim.gas.map((g) => (g * 3n) / 2n + 60_000n + deposit);
 }
 
 export function statusPill(phase: RunPhase, idle: string): { text: string; accent: boolean } {

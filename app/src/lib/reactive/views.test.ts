@@ -2,7 +2,7 @@ import { encodeErrorResult } from "viem";
 import { describe, expect, it } from "vitest";
 import { guardedSwapAbi, testerAbi } from "./abi";
 import { bestQuote } from "./board";
-import { checkFor, gasLimits, simulationState, type Shared } from "./card";
+import { checkFor, gasLimits, simulationState, TANK_GAS_LEFT, type Shared } from "./card";
 import { cancelledLine, errorText } from "./error-text";
 import { board, fresh, narrowed, OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
 import { LIQUIDITY_ETH } from "./owner-plan";
@@ -108,12 +108,20 @@ describe("the owner's cards", () => {
     expect(ownerLacks({ do: "fee", fee: 1 }, { ...wallet, eth: PARAMS.watchFee * 2n }, PARAMS)).toBeNull();
     expect(ownerLacks({ do: "test" }, { ...wallet, eth: 0n }, PARAMS)?.kind).toBe("no-gas");
   });
-  it("gives the wallet gas limits with room for the watch's top-up", () => {
+  it("gives the wallet gas limits that leave the tank its gas on every deposit", () => {
     const fee = buildOwnerPlan(PLATFORM, OWNER, { do: "fee", fee: 100_000 }, A, { board: b, params: PARAMS }, T);
     const test = buildOwnerPlan(PLATFORM, OWNER, { do: "test" }, A, { board: b, params: PARAMS }, T);
     const sim = (p: { id: `0x${string}` }): Simulated => ({ ok: true, planId: p.id, block: 1n, ethDelta: 0n, usdcDelta: 0n, gas: [100_000n], gasPrice: 1n });
     expect(gasLimits({ plan: fee, sim: sim(fee) })).toEqual([660_000n]);
     expect(gasLimits({ plan: test, sim: sim(test) })).toEqual([210_000n]);
+    // Opening and fee changes deposit the watch fee: whatever the call used, the tank still gets TANK_GAS_LEFT after the 63/64 rule.
+    const open = buildOwnerPlan(PLATFORM, OWNER, { do: "open" }, null, { board: b, params: PARAMS }, T);
+    for (const plan of [fee, open]) {
+      for (const used of [21_000n, 150_000n, 600_000n]) {
+        const [limit] = gasLimits({ plan, sim: { ok: true, planId: plan.id, block: 1n, ethDelta: 0n, usdcDelta: 0n, gas: [used], gasPrice: 1n } });
+        expect(((limit! - used) * 63n) / 64n).toBeGreaterThanOrEqual(TANK_GAS_LEFT);
+      }
+    }
   });
 });
 
