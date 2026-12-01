@@ -7,11 +7,12 @@ import { EVENTS, explorerUrl, judge, parseProof, proof, rowLabel, sections, unit
 import raw from "./proof.json";
 import { createProofCache, readProof, rowKey, type ProofReport } from "./read";
 
-// Real receipts of the listed transactions, read from the chains on 2026-11-30 (status, sender, target and logs only).
+// Real receipts of the listed transactions, read from the chains on 2026-11-30 and 2026-12-01 (status, sender, target and logs only).
 const real = receipts as unknown as Record<string, Receipt>;
 const A = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as Address;
 const H = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
-const [deploy, approve1, swap1, , swap2] = proof.rows;
+const [deploy, approve1, swap1, , swap2, ...liveRows] = proof.rows;
+const [escrowRow, payRow, registerRow, settleRow] = liveRows;
 
 type EventName = (typeof EVENTS)[number]["name"];
 
@@ -40,6 +41,20 @@ describe("the listed transactions", () => {
     expect(judge(proof, approve1, real[approve1.tx])).toEqual({ state: "success", what: "4 USDC for Uniswap v3" });
     expect(judge(proof, swap1, real[swap1.tx])).toEqual({ state: "success", what: "4 USDC → 0.002420037 WETH on Uniswap v3" });
     expect(judge(proof, swap2, real[swap2.tx])).toEqual({ state: "success", what: "4 USDC → 0.002421801 WETH on Uniswap v3" });
+  });
+
+  it("the live order's receipts show one order, its amount and how it was split, on a test network", () => {
+    expect(liveRows.map((r) => [r.kind, r.chainId])).toEqual([["escrow", 11155111], ["hsp_payment", 11155111], ["register", 11155111], ["settle", 11155111]]);
+    const what = (row: ProofRow) => judge(proof, row, real[row.tx]);
+    expect(what(escrowRow)).toEqual({ state: "success", what: "Created 0x39d871ec…7284" });
+    expect(what(payRow)).toEqual({ state: "success", what: "0.100021 USDC into the escrow" });
+    expect(what(registerRow)).toEqual({ state: "success", what: "0.100021 USDC · order 0x65230ed7…3629" });
+    expect(what(settleRow)).toEqual({ state: "success", what: "Seller 0.092019, buyer 0.008002 USDC · order 0x65230ed7…3629" });
+    for (const verdict of ["buy", "refund"] as const) expect(judge(proof, { ...settleRow, verdict }, real[settleRow.tx]).state).toBe("mismatch");
+    // Each receipt only as its own line, and only of this escrow.
+    for (const row of liveRows) for (const other of liveRows) if (row !== other) expect(judge(proof, { ...other, tx: row.tx }, real[row.tx]).state, `${row.kind} as ${other.kind}`).toBe("mismatch");
+    const elsewhere: ProofFile = { ...proof, settlement: { ...proof.settlement!, address: A(9) } };
+    for (const row of liveRows) expect(judge(elsewhere, row, real[row.tx]).state, row.kind).toBe("mismatch");
   });
 
   it("a receipt that shows something else never counts as success", () => {
@@ -90,7 +105,7 @@ describe("lines that come later", () => {
     const s = withSettlement.settlement!;
     const settled = (kind: number) => receipt(tx, [log(s.address, "Settled", { orderId: H(1), buyer: A(3), seller: A(4), kind, sellerShareBps: 5800, sellerAmount: 58_000n, buyerAmount: 42_000n })]);
     const row: ProofRow = { kind: "settle", chainId: s.chainId, tx, verdict: "partial" };
-    expect(judge(withSettlement, row, settled(1))).toEqual({ state: "success", what: "Seller 0.058, buyer 0.042 USDC" });
+    expect(judge(withSettlement, row, settled(1))).toEqual({ state: "success", what: "Seller 0.058, buyer 0.042 USDC · order 0x00000000…0001" });
     expect(judge(withSettlement, row, settled(0)).state).toBe("mismatch");
     expect(judge(proof, row, settled(1)).state).toBe("mismatch");
 
@@ -108,7 +123,8 @@ describe("lines that come later", () => {
   });
 
   it("says HSP is simulated only where it is, and never that it waits for HSP's permission", () => {
-    const reasons = (live: boolean) => sections(proof, live).flatMap((s) => s.slots.flatMap((x) => (x.row ? [] : [`${x.label}: ${x.reason}`]))).join("\n");
+    const nothing: ProofFile = { ...proof, rows: [deploy] };
+    const reasons = (live: boolean) => sections(nothing, live).flatMap((s) => s.slots.flatMap((x) => (x.row ? [] : [`${x.label}: ${x.reason}`]))).join("\n");
     expect(reasons(false)).toContain("HSP payment: HSP is simulated in this deployment, and every card says so.");
     expect(reasons(true)).toContain("HSP payment: No HSP payment is listed yet.");
     expect(reasons(true)).not.toMatch(/simulated/i);
@@ -117,7 +133,8 @@ describe("lines that come later", () => {
 
   it("a none-yet line gives way to a listed row, and only to one of its kind", () => {
     const none = (file: ProofFile) => sections(file, false).flatMap((s) => s.slots.filter((x) => !x.row).map((x) => x.label));
-    expect(none(proof)).toEqual([
+    expect(none(proof)).toEqual(["Verdict and TCA recorded", "Settled: buy (the seller is paid)", "Settled: refund (the buyer is paid back)"]);
+    expect(none({ ...proof, rows: [deploy, approve1, swap1] })).toEqual([
       "Verdict and TCA recorded",
       "HSP payment",
       "Settlement escrow deployed",
@@ -167,7 +184,7 @@ function fakeFetch(a: Answers = {}) {
     if (url.includes("blockscout")) return Response.json(a.verified ?? { hash: proof.record.address, is_verified: true, name: "BestExecutionEscrow" });
     const { method, params } = JSON.parse(String(init?.body)) as { method: string; params: string[] };
     const result: Record<string, () => unknown> = {
-      eth_chainId: () => a.chainId?.(url) ?? (url.includes("hsk") ? "0xb1" : "0x2105"),
+      eth_chainId: () => a.chainId?.(url) ?? (url.includes("hsk") ? "0xb1" : url.includes("sepolia") ? "0xaa36a7" : "0x2105"),
       eth_getTransactionReceipt: () => (a.receipt ? a.receipt(params[0]) : real[params[0]]),
       eth_getTransactionByHash: () => null,
       eth_getBlockByNumber: () => ({ timestamp: "0x692c0000" }),
@@ -276,15 +293,39 @@ describe("the page", () => {
     const html = renderToStaticMarkup(<ProofView hspLive={false} file={proof} report={await read(fakeFetch())} />);
     for (const row of proof.rows) expect(html).toContain(`href="${explorerUrl(row.chainId, "tx", row.tx)}"`);
     expect(html).toContain("verified as BestExecutionEscrow");
-    expect(html.match(/>Success</gu)).toHaveLength(5);
-    expect(html.match(/data-state="none"/gu)).toHaveLength(7);
+    expect(html.match(/>Success</gu)).toHaveLength(9);
+    expect(html.match(/data-state="none"/gu)).toHaveLength(3);
     expect(html).toContain("4 USDC → 0.002420037 WETH on Uniswap v3");
     expect(html).not.toMatch(/href="\/(reactive|xlayer|cmc|ethglobal|swap|card)?"/u);
+  });
+
+  it("says which lines are on a test network, and what was simulated and what was not", async () => {
+    const html = renderToStaticMarkup(<ProofView hspLive file={proof} report={await read(fakeFetch())} />);
+    // One mark on each Sepolia line, none on a HashKey Chain or Base line.
+    expect(html.match(/>testnet</gu)).toHaveLength(4);
+    expect(html).toContain("Ethereum Sepolia");
+    expect(html).toContain("testnet");
+    const lines = html.split("<li");
+    for (const row of proof.rows) expect(lines.filter((l) => l.includes(row.tx)).every((l) => l.includes(">testnet<") === (row.chainId === 11155111)), row.tx).toBe(true);
+    expect(html).toMatch(/Run 1 and Run 2[^<]*their HSP payment was simulated/u);
+    expect(html).toMatch(/HSP’s QA environment/u);
+    expect(html).toMatch(/test wallet/u);
+    expect(html).toMatch(/demo seller/u);
+    // Nothing is said to be on a mainnet, recorded, or always so.
+    expect(html).not.toMatch(/mainnet/iu);
+    expect(html).toMatch(/no record of it on HashKey Chain is listed/u);
+    expect(html).not.toMatch(/HSP is simulated in this deployment/u);
+  });
+
+  it("does not say the order is unrecorded once a record is listed", async () => {
+    const file: ProofFile = { ...proof, rows: [...proof.rows, { kind: "record", chainId: 177, tx: H(0xabc) }] };
+    const html = renderToStaticMarkup(<ProofView hspLive file={file} report={await read(fakeFetch())} />);
+    expect(html).not.toMatch(/no record of it/u);
   });
 
   it("shows no success when nothing could be read", async () => {
     const html = renderToStaticMarkup(<ProofView hspLive={false} file={proof} report={await read(vi.fn(async () => new Response("no", { status: 503 })) as never)} />);
     expect(html).not.toContain(">Success<");
-    expect(html.match(/>Not read</gu)).toHaveLength(5);
+    expect(html.match(/>Not read</gu)).toHaveLength(9);
   });
 });
