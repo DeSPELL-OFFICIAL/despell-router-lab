@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ProofView } from "@/components/hsk-proof/proof-view";
 import receipts from "./fixtures/receipts.json";
-import { EVENTS, explorerUrl, judge, parseProof, proof, rowLabel, sections, units, type ProofFile, type ProofRow, type Receipt } from "./proof";
+import { EVENTS, explorerUrl, judge, parseProof, proof, rowLabel, sections, units, VERDICTS, type ProofFile, type ProofRow, type Receipt } from "./proof";
 import raw from "./proof.json";
 import { createProofCache, readProof, rowKey, type ProofReport } from "./read";
 
@@ -14,7 +14,7 @@ const H = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 const [deploy, approve1, swap1, , swap2, escrowRow, ...liveRows] = proof.rows;
 /** The lines of one live order, in the order they are listed. */
 const orderRows = (run: string) => liveRows.filter((r) => r.run === run);
-const ORDERS = ["Live order 1", "Live order 2"] as const;
+const ORDERS = ["Live order 1", "Live order 2", "Live order 3"] as const;
 
 
 type EventName = (typeof EVENTS)[number]["name"];
@@ -51,6 +51,7 @@ describe("the listed transactions", () => {
     expect(liveRows.every((r) => ORDERS.includes(r.run as (typeof ORDERS)[number]))).toBe(true);
     expect(orderRows("Live order 1").map((r) => [r.kind, r.chainId])).toEqual([["hsp_payment", 11155111], ["register", 11155111], ["settle", 11155111]]);
     expect(orderRows("Live order 2").map((r) => [r.kind, r.chainId])).toEqual([["hsp_payment", 11155111], ["register", 11155111], ["settle", 11155111], ["approve", 8453], ["swap", 8453]]);
+    expect(orderRows("Live order 3").map((r) => [r.kind, r.chainId])).toEqual([["hsp_payment", 11155111], ["register", 11155111], ["settle", 11155111]]);
     const what = (row: ProofRow) => judge(proof, row, real[row.tx]);
     expect(orderRows("Live order 1").map(what)).toEqual([
       { state: "success", what: "0.100021 USDC into the escrow" },
@@ -64,11 +65,16 @@ describe("the listed transactions", () => {
       { state: "success", what: "2 USDC for LI.FI" },
       { state: "success", what: "2 USDC → 0.001174294 WETH on LI.FI" },
     ]);
-    for (const run of ORDERS) {
-      const settle = orderRows(run).find((r) => r.kind === "settle")!;
-      const other = settle.verdict === "buy" ? "partial" : "buy";
-      for (const verdict of [other, "refund"] as const) expect(judge(proof, { ...settle, verdict }, real[settle.tx]).state, run).toBe("mismatch");
-    }
+    expect(orderRows("Live order 3").map(what)).toEqual([
+      { state: "success", what: "0.100021 USDC into the escrow" },
+      { state: "success", what: "0.100021 USDC · order 0x0842de95…6f7b" },
+      { state: "success", what: "Seller 0, buyer 0.100021 USDC · order 0x0842de95…6f7b" },
+    ]);
+    // Each settlement only as the verdict its event shows, and the three orders show one of each.
+    const settles = ORDERS.map((run) => orderRows(run).find((r) => r.kind === "settle")!);
+    for (const settle of settles) for (const verdict of VERDICTS) expect(judge(proof, { ...settle, verdict }, real[settle.tx]).state === "success", `${settle.run} as ${verdict}`).toBe(verdict === settle.verdict);
+    expect(settles.map((r) => r.verdict)).toEqual(["partial", "buy", "refund"]);
+    expect(sections(proof, true).flatMap((s) => s.slots).filter((s) => s.label.startsWith("Settled") && s.row === null)).toEqual([]);
     // Each receipt only as its own kind of line, and only of this escrow.
     const settled = liveRows.filter((r) => r.chainId === 11155111);
     for (const row of settled) for (const other of settled) if (row.kind !== other.kind) expect(judge(proof, { ...other, tx: row.tx }, real[row.tx]).state, `${row.kind} as ${other.kind}`).toBe("mismatch");
@@ -332,16 +338,16 @@ describe("the page", () => {
   it("says which lines are on a test network, and what was simulated and what was not", async () => {
     const html = renderToStaticMarkup(<ProofView hspLive file={proof} report={await read(fakeFetch())} />);
     // One mark on each Sepolia line, none on a HashKey Chain or Base line.
-    expect(html.match(/>testnet</gu)).toHaveLength(7);
+    expect(html.match(/>testnet</gu)).toHaveLength(10);
     expect(html).toContain("Ethereum Sepolia");
     expect(html).toContain("testnet");
     const lines = html.split("<li");
     for (const row of proof.rows) expect(lines.filter((l) => l.includes(row.tx)).every((l) => l.includes(">testnet<") === (row.chainId === 11155111)), row.tx).toBe(true);
     expect(html).toMatch(/Run 1 and Run 2[^<]*their HSP payment was simulated/u);
-    // Both orders, and only they, are said to be real HSP payments.
+    // The three orders, and only they, are said to be real HSP payments.
     const orders = statements(html).filter((l) => /Live order/u.test(l));
     expect(orders).toHaveLength(1);
-    expect(orders[0]).toMatch(/Live order 1 and Live order 2/u);
+    expect(orders[0]).toMatch(/Live order 1, Live order 2 and Live order 3 were paid/u);
     expect(orders[0]).toMatch(/HSP’s QA environment/u);
     expect(orders[0]).toMatch(/our own test wallet and not by a user/u);
     expect(orders[0]).toMatch(/demo sellers we run/u);
