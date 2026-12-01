@@ -3,13 +3,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { getAddress, hashTypedData, keccak256, stringToBytes } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { WagmiProvider } from "wagmi";
+import { makeWagmiConfig } from "@/components/wallet/config";
 import { checkPaymentToSign, checkVerdict, FEE_SLACK_BPS, feeInRange } from "@/lib/hsk-chat/checks";
 import { hskMetadataSchema } from "@/lib/hsk-chat/messages";
 import { finalizePayment, nextOf, submitPayment, type Held, type PayIo, type PayPhase, type Prepared } from "@/lib/hsk-chat/payment-steps";
 import { runStubTool } from "@/lib/hsk-chat/stub-tools";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import type { ComparisonCard, Hex, OffersCard, PaymentCard, TypedData, VerdictCard } from "@/lib/hsk-chat/types";
-import { networkName, PaymentAmount } from "./cards";
+import { networkName, PaymentAmount, VerdictView } from "./cards";
 
 /*
   A live HSP payment whose amount is not exactly the route fee: HSP is given
@@ -37,14 +40,14 @@ const card = {
 const offers = { fee: { raw: "100000", formatted: "0.1", token: "USDC", paidVia: "HSP" } } as unknown as OffersCard;
 
 /** The relay's prepare answer in the form HSP gave it: the chain id in hex text, the window an hour. */
-const relayPrepared = (value: string, nowSec: number) => ({
+const relayPrepared = (value: string, nowSec: number, chainId: unknown = "0xaa36a7") => ({
   pay_to: ESCROW,
   payer: BUYER,
   token_total_raw: value,
   quote_expires_at: new Date((nowSec + 300) * 1000).toISOString(),
   balance_sufficient: true,
   eip712: {
-    domain: { name: "USDC", version: "2", chainId: "0xaa36a7", verifyingContract: TOKEN },
+    domain: { name: "USDC", version: "2", chainId, verifyingContract: TOKEN },
     types: {
       EIP712Domain: ["name:string", "version:string", "chainId:uint256", "verifyingContract:address"].map((f) => ({ name: f.split(":")[0], type: f.split(":")[1] })),
       TransferWithAuthorization: ["from:address", "to:address", "value:uint256", "validAfter:uint256", "validBefore:uint256", "nonce:bytes32"].map((f) => ({ name: f.split(":")[0], type: f.split(":")[1] })),
@@ -53,7 +56,7 @@ const relayPrepared = (value: string, nowSec: number) => ({
     message: { from: BUYER, to: ESCROW, value, validAfter: "0", validBefore: String(nowSec + 3600), nonce: H(0xabc) },
   },
 });
-async function prepareThrough(value: string) {
+async function prepareThrough(value: string, chainId?: unknown) {
   const nowSec = 1_796_107_431;
   const client = createRelayHspClient({
     url: "https://relay.invalid",
@@ -63,7 +66,7 @@ async function prepareThrough(value: string) {
     token: TOKEN,
     decimals: 6,
     nowSec: () => nowSec,
-    fetch: (async () => new Response(JSON.stringify(relayPrepared(value, nowSec)))) as typeof fetch,
+    fetch: (async () => new Response(JSON.stringify(relayPrepared(value, nowSec, chainId)))) as typeof fetch,
   });
   const known = { flowId: FLOW, orderId: keccak256(stringToBytes(`despell-hsp-flow:${FLOW}`)), promiseHash: H(2), priceUsd: "0.10", priceRaw: "100000", decimals: 6, payTo: ESCROW, chainId: 11155111, network: "sepolia", token: TOKEN, routerAddress: A(7), promiseSignature: null, payer: null, amountRaw: null, simStage: null };
   return client.prepare(known, BUYER);
@@ -89,6 +92,14 @@ describe("the amount HSP asks to be signed", () => {
     // The wallet hashes what the card checked as the relay hashes what HSP sent.
     const raw = relayPrepared("100021", 1_796_107_431).eip712 as unknown as TypedData;
     expect(hashTypedData(toViemTypedData(prep.typedData))).toBe(hashTypedData(toViemTypedData({ ...raw, domain: { ...raw.domain, chainId: 11155111 } })));
+  });
+
+  it("reaches the card with its chain id as a number, whichever way HSP writes it, or not at all", async () => {
+    for (const chainId of ["0xaa36a7", "0xAA36A7", "11155111", 11155111]) {
+      const r = await prepareThrough("100021", chainId);
+      expect(r.ok && (r.value.prepared.typedData as TypedData).domain.chainId, String(chainId)).toBe(11155111);
+    }
+    for (const chainId of ["0x1", 1, "sepolia", "", null, 11155111.5]) expect((await prepareThrough("100021", chainId)).ok, String(chainId)).toBe(false);
   });
 
   it("is taken within 1% of the fee, both ends included, and not beyond", () => {
@@ -138,6 +149,28 @@ describe("one amount from the signature to the payment", () => {
       expect(bad.last().kind, other).toBe("failed");
       expect(bad.held.confirmed).toBeNull();
     }
+  });
+
+  it("sends the server the signed amount, also after a lost answer, and never the fee", async () => {
+    const run = async (lost: boolean) => {
+      const sent: Array<{ action: string; args: Record<string, unknown> }> = [];
+      const held: Held = { prep: prepOf("100021"), signature: SIG, confirmed: null };
+      const io: PayIo = {
+        step: async (action, args) => {
+          sent.push({ action, args });
+          if (action === "hsp_finalize") {
+            if (lost) throw new Error("lost");
+            return confirm("100021");
+          }
+          return action === "hsp_status" && sent.every((c) => c.action !== "hsp_submit") ? { stage: "finalized", payment: null } : status("100021");
+        },
+        set: () => {}, paid: () => {}, now: () => 0, sleep: async () => {}, until: 0, alive: () => true,
+      };
+      await finalizePayment(io, held);
+      await submitPayment(io, held);
+      return sent.filter((c) => c.action === "hsp_finalize" || c.action === "hsp_submit").map((c) => [c.action, (c.args.confirmed as { amountRaw: string }).amountRaw]);
+    };
+    for (const lost of [false, true]) expect(await run(lost), String(lost)).toEqual([["hsp_finalize", "100021"], ["hsp_submit", "100021"]]);
   });
 
   it("tells the paid amount, and stops where another one was registered", async () => {
@@ -202,6 +235,20 @@ describe("the split of what was paid", { timeout: 30_000 }, () => {
       const moved = s > 0n ? { seller: w.amount(s - 1n), buyer: w.amount(b + 1n) } : { seller: w.amount(s + 1n), buyer: w.amount(b - 1n) };
       expect(check({ ...w.verdict, ...moved }, "100021").ok, outcome).toBe(false);
     }
+  });
+
+  it("keeps Sign verdict off unless the card is given the amount that was paid", async () => {
+    const w = await sale(100_021n, "partial");
+    const button = (paidRaw?: string) =>
+      renderToStaticMarkup(
+        <WagmiProvider config={makeWagmiConfig()}>
+          <QueryClientProvider client={new QueryClient()}>
+            <VerdictView card={w.verdict} ctx={{ reported: false, chatBusy: false, openWallet: () => {}, report: () => {}, account: w.verdict.signer, commitment: w.commitment, comparison: w.comparison, payment: w.payment, paidRaw }} />
+          </QueryClientProvider>
+        </WagmiProvider>,
+      ).match(/<button[^>]*data-action="sign"[^>]*>/u)![0];
+    expect(button("100021")).not.toContain("disabled");
+    for (const paid of [undefined, "100000", "100022"]) expect(button(paid), String(paid)).toContain("disabled");
   });
 
   it("does not take a paid amount outside the 1%, whatever it adds up to", async () => {

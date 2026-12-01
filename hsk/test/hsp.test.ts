@@ -88,8 +88,8 @@ function fakeRelay(options: {
   eip712?: (doc: Record<string, any>) => unknown;
   /** What HSP asks for (default: the fee itself). */
   amountRaw?: string;
-  /** What the relay says later: the amount prepared, and the amount registered. */
-  later?: { prepared?: string; registered?: string };
+  /** What the relay says later: the amount at finalize, the amount prepared, and the amount registered. */
+  later?: { finalized?: string; prepared?: string; registered?: string };
 }): FakeRelay {
   const router = privateKeyToAccount(options.routerKey);
   const other = privateKeyToAccount(generatePrivateKey());
@@ -165,7 +165,7 @@ function fakeRelay(options: {
         confirm: { pay_to: ESCROW, payer: body.payer, token_total_raw: value },
       });
     }
-    if (url.pathname === "/v1/orders/flow-1/finalize") return reply(200, { ok: true, confirm: { pay_to: ESCROW, payer: body.confirmed.payer, token_total_raw: value } });
+    if (url.pathname === "/v1/orders/flow-1/finalize") return reply(200, { ok: true, confirm: { pay_to: ESCROW, payer: body.confirmed.payer, token_total_raw: options.later?.finalized ?? value } });
     if (url.pathname === "/v1/orders/flow-1/submit") {
       flow = { ...flow, stage: "submitted", payment: { status: "payment-safe", attribution_verified: true, tx_hash: `0x${"cd".repeat(32)}` } };
       flow = {
@@ -511,5 +511,24 @@ test("live relay: the authorization may last an hour and a minute of clock diffe
   ] as const) {
     const prepared = await prepareWith(change);
     assert.equal(!prepared.ok && prepared.error, "payment_wrong_window", what);
+  }
+});
+
+test("live relay: what it says at finalize must be the amount that was prepared, and the order must be for the fee", async () => {
+  const signature: Hex = `0x${"11".repeat(65)}`;
+  const confirmed = { payTo: ESCROW, payer: PAYER, amountRaw: "100021" };
+  // Review note (520bfbc7): a relay that names another amount in its confirmation, also one in the range.
+  for (const finalized of ["100000", "100020", "100022", "101000", "5000000", "0"]) {
+    const { hsp, prepared } = await prepareAmount("100021", { later: { finalized } });
+    assert.ok(prepared.ok);
+    const answer = await hsp.finalize(prepared.value.known, signature, confirmed);
+    assert.equal(!answer.ok && answer.error, "relay_bad_response", `confirmed ${finalized}`);
+  }
+  // Review note (520bfbc7): the carried order price is not the fee's, while HSP's amount is in the range all the same.
+  for (const priceRaw of ["100021", "99999", "0", "10000000"]) {
+    const { hsp, prepared } = await prepareAmount("100021");
+    assert.ok(prepared.ok);
+    const again = await hsp.prepare({ ...prepared.value.known, priceRaw }, PAYER);
+    assert.equal(!again.ok && again.error, "payment_wrong_amount", `carried price ${priceRaw}`);
   }
 });

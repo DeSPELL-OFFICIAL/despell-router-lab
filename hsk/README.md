@@ -10,10 +10,15 @@ HashKey Chain (177).
 **Today** (2026-12-01): the quotes, the simulation at block N and the buyer's signature over the verdict are real. The
 sellers are three demo sellers run by DeSpell. Each is bound by the hash of its promise, shown before paying; the router
 signs the promise when its fee is ordered. The deployed app uses the relay and HSP QA on Ethereum Sepolia with Circle's
-test USDC, where the settlement escrow is deployed (`0x39d871ec48E04c7B3bB8D3769745591D17CD7284`). A first order was
-opened and prepared there on 2026-12-01; the app stopped before its payment was signed, so when this was written no fee had
-moved and nothing was settled. The contract is deployed on HashKey Chain, and no verdict is recorded on it. `/hsk/proof`
-lists every transaction of this entry.
+test USDC (a test network: no real money), where the settlement escrow is deployed. One order has gone all the way there,
+on 2026-12-01, paid from a test wallet of ours and not by a user: HSP asked for 100021 units for 0.10 USD
+([payment](https://sepolia.etherscan.io/tx/0xb3d6725c41dfe90f76fb91686ea50e44d3a864da0f1a43ce2f85cdf834e33214)),
+the relay registered it ([register](https://sepolia.etherscan.io/tx/0x5a7c6bd92949337870d6eccfafaa803c4a7ad90478c9804c84a5e8e7b999f09f))
+and the buyer's partial verdict settled it, 92019 to the router and 8002 back
+([settle](https://sepolia.etherscan.io/tx/0x36f2bfdef9e5af916c2e8a5561186b1e7842a8afea2f76d6ef43bd938c7accca)).
+From submitting to `payment-safe` took 190 seconds that once. An order before it stopped before its payment was signed.
+The contract is deployed on HashKey Chain, and no verdict is recorded on it. `/hsk/proof` lists the transactions of this
+entry.
 
 | Path | What it holds |
 | --- | --- |
@@ -254,15 +259,16 @@ also carries `simulated` (true unless `HSK_HSP_MODE=relay`), `mode` and `badges`
 on `verdict` works.
 
 **The amount is HSP's.** HSP is given the order's price in USD (`price.usd`) and names the amount in the token itself, so
-`amountRaw` can differ from the promise's `fee` (100000). On 2026-12-01 HSP QA asked for 100021 for an order of 0.10 USD; why
-is not known here, and the next order may be asked for another amount. Up to 1% of the fee either way is taken
+`amountRaw` can differ from the promise's `fee` (100000). On 2026-12-01 HSP QA asked for 100021 for an order of 0.10 USD, in
+both orders made; why is not known here, and the next order may be asked for another amount. Up to 1% of the fee either way is taken
 (`FEE_SLACK_BPS`, 99000 to 101000; the relay asks the same `totalMatchesPrice`); anything else is `payment_wrong_amount`
 before the wallet. From there on it is exactly that amount: the one shown, the `value` signed, the one confirmed at
 `hsp_finalize` and at `hsp_submit`, the one that counts as registered, and the one the verdict splits (`seller` + `buyer`).
 
 The payment authorization may last an hour (`PAYMENT_WINDOW_MAX_SEC`; HSP QA's lasts 3599 seconds) and a minute of clock
 difference, else it is `payment_wrong_window`. A signature handed to HSP stays usable that long, for that one transfer to
-the escrow.
+the escrow, also when its quote (5 minutes) is over and the payment is prepared and signed again (`relay/README.md`, "Known
+limits").
 
 Each action answers with an updated `state.p`. The flow named must be the one in `state.p` (`unknown_flow`
 otherwise): the payment state is the permission to act on the payment, so the chat page keeps it out of the model's
@@ -648,6 +654,10 @@ What the contract trusts and does not:
   is not signed, so a stranger cannot record a real signature with a wrong reference first. A zero `settlementTx`
   means there was no settlement transaction (a simulated HSP payment).
 
+Deployed on Ethereum Sepolia (11155111, a test network) on 2026-12-01, source verified, as the settlement escrow:
+[`0x39d871ec48E04c7B3bB8D3769745591D17CD7284`](https://eth-sepolia.blockscout.com/address/0x39d871ec48E04c7B3bB8D3769745591D17CD7284)
+(token Circle's test USDC, registrar the relay's key).
+
 Deployed on HashKey Chain (177) on 2026-11-30, source verified:
 [`0x321dB6a8b9eB320c761a8f801FE4757e60f2484A`](https://hsk.blockscout.com/address/0x321dB6a8b9eB320c761a8f801FE4757e60f2484A)
 (token USDT, no registrar: the verdict's buyer records). The same address holds an unrelated contract on Reactive
@@ -695,4 +705,4 @@ not show what its line claims reads "does not match".
   something, when the promise runs out before the check, or when the buyer signs nothing, there is no settlement: the fee
   stays in the escrow until its deadline, a day after the payment is registered there (`VERDICT_WINDOW_SEC` in
   `relay/registrar.ts`), and then anyone can return it to the buyer (`refundExpired`). When this was written
-  (2026-12-01) no fee had been paid, so none waited.
+  (2026-12-01) one fee had been paid and it was settled, so none waited.
