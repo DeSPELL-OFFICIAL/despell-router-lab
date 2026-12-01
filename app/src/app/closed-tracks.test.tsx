@@ -1,0 +1,89 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { GIWA_SEPOLIA } from "@/lib/swap/chains";
+import { NAMES } from "@/lib/track-names.fixture";
+
+/*
+  Behind the proxy, the closed pages refuse on their own first line as well: a page rendered at build time leaves nothing
+  to serve, and a request that reaches the page reads nothing outside.
+*/
+
+vi.mock("next/font/google", () => ({ Geist: () => ({ variable: "sans" }), Geist_Mono: () => ({ variable: "mono" }) }));
+
+const fetchSpy = vi.fn(async () => {
+  throw new Error("a closed page reached for the network");
+});
+
+beforeEach(() => {
+  fetchSpy.mockClear();
+  vi.stubGlobal("fetch", fetchSpy);
+  vi.stubEnv("CMC_PRO_API_KEY", "test-value");
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+type AnyPage = (props: never) => unknown;
+const props = { params: Promise.resolve({ pool: GIWA_SEPOLIA.pool.address }), searchParams: Promise.resolve({}) } as never;
+const digestOf = async (page: AnyPage) => {
+  try {
+    await page(props);
+    return "rendered";
+  } catch (err) {
+    return String((err as { digest?: string }).digest ?? err);
+  }
+};
+
+const PAGES: Record<string, () => Promise<{ default: AnyPage }>> = {
+  "/reactive": () => import("./reactive/page"),
+  "/xlayer": () => import("./xlayer/page"),
+  "/xlayer/pools/[pool]": () => import("./xlayer/pools/[pool]/page"),
+  "/cmc": () => import("./cmc/page"),
+  "/ethglobal": () => import("./ethglobal/page"),
+  "/swap": () => import("./swap/page"),
+  "/card": () => import("./card/page"),
+};
+
+describe("closed pages", () => {
+  for (const [path, load] of Object.entries(PAGES)) {
+    it(`${path} is not found, and reads nothing outside`, async () => {
+      expect(await digestOf((await load()).default)).toBe("NEXT_HTTP_ERROR_FALLBACK;404");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }, 60_000);
+  }
+
+  it("the home page goes to /hsk for now", async () => {
+    expect(await digestOf((await import("./page")).default)).toBe("NEXT_REDIRECT;replace;/hsk;307;");
+  });
+});
+
+describe("open pages", () => {
+  async function html(node: React.ReactNode) {
+    const { default: RootLayout } = await import("./layout");
+    return renderToStaticMarkup(<RootLayout params={Promise.resolve({})}>{node}</RootLayout>);
+  }
+
+  it("/hsk and its metadata name no other track", async () => {
+    const page = await import("./hsk/page");
+    const out = await html(page.default());
+    expect(out).toContain("DeSpell");
+    expect(out).not.toMatch(NAMES);
+    expect(JSON.stringify(page.metadata)).not.toMatch(NAMES);
+  });
+
+  it("/hsk/proof and its metadata name no other track", async () => {
+    const page = await import("./hsk/proof/page");
+    const out = await html(await page.default());
+    expect(out).toContain("best-execution");
+    expect(out).not.toMatch(NAMES);
+    expect(JSON.stringify(page.metadata)).not.toMatch(NAMES);
+  });
+
+  it("the site's own metadata is about the HashKey Chain demo", async () => {
+    const { metadata } = await import("./layout");
+    expect(JSON.stringify(metadata)).not.toMatch(NAMES);
+    expect(JSON.stringify(metadata)).not.toMatch(/hackathon demos/iu);
+    expect(metadata.description).toMatch(/best-execution/u);
+  });
+});
