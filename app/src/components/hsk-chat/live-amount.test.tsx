@@ -270,11 +270,11 @@ describe("what the payment card says of the amount", () => {
   const draw = (raw: string, c: PaymentCard = card) => renderToStaticMarkup(<PaymentAmount card={c} raw={raw} token="USDC" />);
 
   it("shows it exactly, and says whose it is only where it is not the price", () => {
-    expect(draw("100021")).toContain("0.100021 USDC");
+    expect(draw("100021")).toContain("0.100021 test USDC");
     expect(draw("100021")).toContain("HSP’s amount for 0.10 USD");
-    expect(draw("99979")).toContain("0.099979 USDC");
+    expect(draw("99979")).toContain("0.099979 test USDC");
     expect(draw("99979")).toContain("HSP’s amount");
-    expect(draw("100000")).toContain("0.1 USDC");
+    expect(draw("100000")).toContain("0.1 test USDC");
     expect(draw("100000")).not.toContain("HSP’s amount");
     // No reason is given for the difference: none is known.
     expect(draw("100021")).not.toMatch(/fee|rate|conver|because/i);

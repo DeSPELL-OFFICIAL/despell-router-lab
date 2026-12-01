@@ -8,11 +8,14 @@ import { ChatLanding, PromptList, type LandingPrompt } from "@/components/landin
 import { useWalletPicker } from "@/components/wallet/providers";
 import { flowState } from "@/lib/hsk-chat/flow";
 import { SLOW_LINE } from "@/lib/hsk-chat/answer";
+import { BASE_USDC, BASE_WETH } from "@/lib/hsk-chat/checks";
 import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "@/lib/hsk-chat/messages";
 import { refusalText } from "@/lib/hsk-chat/refusals";
 import { statesFromMessages, type HskState } from "@/lib/hsk-chat/state";
 import type { AnyCard, ComparisonCard, Hex, OffersCard, PaymentCard, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
+import { chainLabel, tokenLogo } from "@/lib/hsk-logos/logos";
 import { ComparisonView, explorerTx, OffersView, PaymentView, SettleView, SwapView, UncomparedView, VerdictView, type CardContext, type ConfirmedLineData } from "./cards";
+import { Logo, NetworkName } from "./logo";
 
 /*
   The /hsk chat. It opens as a plain chat: one line, the input, a few things to
@@ -28,6 +31,8 @@ export function ConfirmedLine({ line }: { line: ConfirmedLineData }) {
   const what = line.kind === "swap" ? "Swap confirmed on Base" : line.kind === "record" ? "Verdict recorded on HashKey Chain" : "Fee settled";
   const href = explorerTx(line.chainId, line.hash);
   const label = `${line.hash.slice(0, 10)}…${line.hash.slice(-6)}`;
+  // Where the transaction is, by its chain id. Not a link: the transaction's is the last one of the line.
+  const network = chainLabel(line.chainId);
   return (
     <p className="hsk-tool-line hsk-confirmed" role="status" data-confirmed={line.kind}>
       ✓ {what} ·{" "}
@@ -37,6 +42,12 @@ export function ConfirmedLine({ line }: { line: ConfirmedLineData }) {
         </a>
       ) : (
         <span className="ds-mono">{label}</span>
+      )}
+      {network && (
+        <>
+          {" · "}
+          <NetworkName chainId={line.chainId} name={network} />
+        </>
       )}
     </p>
   );
@@ -49,11 +60,13 @@ export function placeConfirmation(list: Confirmation[], line: ConfirmedLineData,
   return list.some((c) => c.hash === line.hash) ? list : [...list, { ...line, after: count }];
 }
 
+const USDC = <Logo name={tokenLogo(8453, BASE_USDC)} />;
+
 /** Things a person would type. None of them says how a seller will behave; each is something the chat can do now. */
 export const HOME_PROMPTS: readonly LandingPrompt[] = [
-  { text: "Swap 4 USDC to WETH on Base", mark: "USDC" },
-  { text: "Get me the best rate for 10 USDC into WETH on Base", mark: "WETH" },
-  { text: "Swap 5 USDC to WETH on Base, and get my fee back if the route falls short", mark: "USDC" },
+  { text: "Swap 4 USDC to WETH on Base", mark: "USDC", logo: USDC },
+  { text: "Get me the best rate for 10 USDC into WETH on Base", mark: "WETH", logo: <Logo name={tokenLogo(8453, BASE_WETH)} /> },
+  { text: "Swap 5 USDC to WETH on Base, and get my fee back if the route falls short", mark: "USDC", logo: USDC },
   { text: "How do you know a route is really the best one?", mark: "?" },
   { text: "Show me what you've done onchain so far", mark: "TX" },
 ];

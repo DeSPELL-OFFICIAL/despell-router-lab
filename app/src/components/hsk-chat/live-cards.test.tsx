@@ -105,7 +105,7 @@ describe("the settlement", () => {
   it("has a button of its own, off until it is simulated, and none when it is not ready", () => {
     const html = draw(settleCard());
     expect(html.match(/<button[^>]*data-action="send-settle"[^>]*>/)?.[0]).toContain("disabled");
-    expect(html).toContain("Pays 0.09 USDC to the seller and 0.01 USDC back to you");
+    expect(html).toContain("Pays 0.09 test USDC to the seller and 0.01 test USDC back to you");
     expect(html).toContain("Ethereum Sepolia gas");
     // Waiting for the settlement, the record has no button yet.
     expect(html).not.toContain("send-record");

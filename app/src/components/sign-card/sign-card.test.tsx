@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { canSign, SignCard, type SignCardProps } from "./sign-card";
@@ -109,5 +110,34 @@ describe("SignCard", () => {
     const open = renderToStaticMarkup(<SignCard {...READY} check={{ ...READY.check!, line }} />);
     // In the <summary>, so it shows while the box is closed.
     expect(open).toMatch(/<summary class="ds-sum-head">.*data-row="check-line".*<\/summary>/u);
+  });
+});
+
+/*
+  Other pages draw this card too. The sums are of the markup before a card could be given marks (main b387779d): a card
+  given none is still the same to the letter.
+*/
+describe("a card given no marks", () => {
+  const FULL: SignCardProps = {
+    ...EXAMPLE_SWAP,
+    sends: { amount: "-100", token: "USDC", chain: "Base", note: "n" },
+    outcome: { received: { amount: "+0.0418", token: "WETH", chain: "Base" }, tx: { hash: "0x1234567890abcdef1234567890abcdef", href: "https://basescan.org/tx/0x1" } },
+  };
+  const sum = (props: SignCardProps) => createHash("sha256").update(renderToStaticMarkup(<SignCard {...props} />)).digest("hex");
+
+  it("is drawn as before, to the letter", () => {
+    expect(sum(EXAMPLE_SWAP)).toBe("05b97671b236a2cfd85ea7ef70c400ea716b226090dd3c30fe9b0ac03be1af51");
+    expect(sum(EMPTY_SWAP)).toBe("9145f3cf81f24899bcf7397ab47e641e78c08fddc2ca2261cdb5530ebc475540");
+    expect(sum(FULL)).toBe("12a4c0365c2f28c18ca3b2fd51d33650bf40afb8ee452a06ef84ebc63ce6fa8f");
+  });
+
+  it("draws a given mark in the letters' place and before the route", () => {
+    const html = renderToStaticMarkup(
+      <SignCard {...FULL} sends={{ ...FULL.sends!, mark: <i>T</i>, note: <i>N</i> }} route={{ ...FULL.route!, mark: <i>R</i> }} outcome={{ ...FULL.outcome!, received: { ...FULL.outcome!.received, mark: <i>W</i> } }} />,
+    );
+    expect(html).toContain('<i>T</i><span>-100 USDC</span><span class="via">Base</span></span><span class="ds-flow-u"><i>N</i></span>');
+    expect(html).toContain("<i>R</i><span>Uniswap v4 · test pool</span>");
+    expect(html).toContain('<i>W</i><span>+0.0418 WETH</span><span class="via">Base</span>');
+    expect(html).not.toContain(">USD</span>");
   });
 });

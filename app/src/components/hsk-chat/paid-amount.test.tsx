@@ -92,17 +92,17 @@ describe("the amount on the payment card", () => {
     for (const phase of phases) {
       forced.phase = phase;
       const { html } = draw();
-      expect(html.match(/<strong class="hsk-amount">([^<]*)</u)?.[1], phase.kind).toBe("0.100021 USDC");
+      expect(html.match(/<strong class="hsk-amount">([^<]*)</u)?.[1], phase.kind).toBe("0.100021 test USDC");
       expect(html).toContain("HSP’s amount for 0.10 USD");
     }
-    expect(draw().html).toContain("Check once more: 0.100021 USDC");
+    expect(draw().html).toContain("Check once more: 0.100021 test USDC");
   });
 
   it("is the paid one afterwards, from the steps or from the conversation", () => {
     forced.phase = { kind: "paid", txs: NO_TXS, amountRaw: "100021" } satisfies PayPhase;
-    expect(draw().html).toContain("0.100021 USDC");
+    expect(draw().html).toContain("0.100021 test USDC");
     forced.phase = null;
-    expect(draw({ reported: true, paidRaw: "100021" }).html).toContain("0.100021 USDC");
+    expect(draw({ reported: true, paidRaw: "100021" }).html).toContain("0.100021 test USDC");
     expect(draw({ reported: true }).html).not.toContain("hsk-amount");
   });
 });
