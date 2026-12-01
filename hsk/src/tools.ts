@@ -4,8 +4,8 @@
   `createHskTools(config)` returns `run(name, args)`, which never throws and
   always answers `{ ok: true, card, state?, ... }` or `{ ok: false, error, message }`.
 
-  Nothing is kept in server memory between calls (except a 5-minute cache of
-  which contracts are deployed). What a call established goes back in `state`
+  Nothing is kept in server memory between calls (except a cache of which
+  contracts are deployed: 5 minutes, or 10 seconds of one that could not be read). What a call established goes back in `state`
   as signed tokens (state.ts: c commitment, k comparison, p payment, v verdict),
   and the next call for the same commitment presents them in `args.state`. So
   any server instance can take any call, and the same call with the same state
@@ -31,7 +31,7 @@ import {
   ROUTE_FEE_DECIMALS,
   ROUTE_FEE_USD,
 } from "./constants.ts";
-import { readDeployment, recordTx, settleTx, type Deployment, type TxRequest } from "./escrow.ts";
+import { checkSettlement, readDeployment, recordTx, SETTLEMENT_REASONS, settleTx, type Deployment, type TxRequest } from "./escrow.ts";
 import { flowKnownFromJson, isFlowId, paymentReady, type FlowKnown, type HspClient, type HspError, type HspFlow, type HspMode } from "./hsp.ts";
 import { promiseFromJson, promiseHash, promiseToJson, promiseTypedDataJson, type RouterPromise, type RouterPromiseJson } from "./promise.ts";
 import { rpcCall, type RpcOptions } from "./rpc.ts";
@@ -76,6 +76,9 @@ const ERC1271_ABI = [
 ] as const;
 
 const DEPLOYMENT_TTL_MS = 5 * 60_000;
+/** A contract that could not be read is asked about again soon; the read itself is kept short. */
+const DEPLOYMENT_UNREAD_TTL_MS = 10_000;
+const DEPLOYMENT_READ_TIMEOUT_MS = 5_000;
 /** With less than this left on the round's promises, the next seller is asked for a fresh one. */
 export const RENEW_UNDER_SEC = 120;
 /** The same for the block's age: this many blocks (2 seconds each) before it would be too old to pay for. */
@@ -326,6 +329,7 @@ function flowView(flow: HspFlow) {
     amount: flow.amountRaw ? amountView(BigInt(flow.amountRaw), { symbol: "USDC", decimals: flow.decimals }) : null,
     payment: flow.payment,
     registered: flow.registered,
+    register: flow.register,
     pendingLabel: flow.pendingLabel,
     pollingStopped: flow.pollingStopped,
   };
@@ -352,24 +356,34 @@ export function createHskTools(config: HskToolsConfig) {
   const nowSec = () => Math.floor(now() / 1000);
   const market: MarketDeps & { readonly quoteOne?: typeof quoteOneVendor } = { rpc: config.baseRpc, now, ...config.market };
   const signer = config.state;
-  let deployments: { at: number; settlement: Deployment; record177: Deployment } | null = null;
+  /**
+    One contract's deployment, read from its chain and kept for a while. A read that fails is kept only briefly, and
+    says nothing about a contract this server has already seen there: a deployed escrow stays where it is.
+  */
+  function deploymentReader(rpc: RpcOptions | null, escrow: Address | null, chainId: number) {
+    let kept: { until: number; value: Deployment } | null = null;
+    return async (): Promise<Deployment> => {
+      if (kept && now() < kept.until) return kept.value;
+      const read = await readDeployment(rpc && { ...rpc, timeoutMs: DEPLOYMENT_READ_TIMEOUT_MS }, escrow, chainId);
+      const unread = read.status === "unknown";
+      kept = { until: now() + (unread ? DEPLOYMENT_UNREAD_TTL_MS : DEPLOYMENT_TTL_MS), value: unread && kept?.value.status === "deployed" ? kept.value : read };
+      return kept.value;
+    };
+  }
+  const readSettlement = deploymentReader(config.settlement.rpc, config.settlement.escrow, config.settlement.chainId);
+  const readRecord177 = deploymentReader(config.record177.rpc, config.record177.escrow, HSK_CHAIN_ID);
 
   async function deploymentStatus() {
-    if (deployments && now() - deployments.at < DEPLOYMENT_TTL_MS) return deployments;
-    const [settlement, record177] = await Promise.all([
-      config.settlement.rpc ? readDeployment(config.settlement.rpc, config.settlement.escrow, config.settlement.chainId) : Promise.resolve<Deployment>({ status: "not_deployed", reason: "no settlement RPC" }),
-      readDeployment(config.record177.rpc, config.record177.escrow, HSK_CHAIN_ID),
-    ]);
-    deployments = { at: now(), settlement, record177 };
-    return deployments;
+    const [settlement, record177] = await Promise.all([readSettlement(), readRecord177()]);
+    return { settlement, record177 };
   }
 
   async function modeAndBadges() {
     const d = await deploymentStatus();
     const badges: string[] = [];
     if (config.hsp.mode === "simulated") badges.push("HSP QA not allowed yet · simulated");
-    if (d.settlement.status !== "deployed") badges.push("Settlement escrow not deployed");
-    if (d.record177.status !== "deployed") badges.push("HashKey Chain record contract not deployed");
+    if (d.settlement.status !== "deployed") badges.push(`Settlement escrow ${d.settlement.status === "unknown" ? "could not be read" : "not deployed"}`);
+    if (d.record177.status !== "deployed") badges.push(`HashKey Chain record contract ${d.record177.status === "unknown" ? "could not be read" : "not deployed"}`);
     return { mode: { hsp: config.hsp.mode, contracts: { settlement: d.settlement.status, record177: d.record177.status } }, badges };
   }
 
@@ -965,27 +979,33 @@ export function createHskTools(config: HskToolsConfig) {
     const simulated = config.hsp.mode === "simulated";
     const settleChain = Number(message.settlementChainId);
 
+    // The hash is the caller's claim: only the settlement network's own receipt makes it this verdict's settlement.
+    const settlement = !simulated && settlementTx ? await checkSettlement(config.settlement.rpc, settlementTx, message) : null;
+    const ours = !!config.settlement.escrow && isAddressEqual(config.settlement.escrow, message.escrow) && settleChain === config.settlement.chainId;
+    const settleAt = { chain: { id: settleChain, name: chainName(settleChain) }, escrow: message.escrow };
     let settle: Record<string, unknown>;
     if (simulated) {
-      settle = { chain: { id: settleChain, name: chainName(settleChain) }, escrow: message.escrow, status: "simulated", tx: null };
-    } else if (d.settlement.status === "deployed" && config.settlement.escrow && isAddressEqual(config.settlement.escrow, message.escrow) && settleChain === config.settlement.chainId) {
-      settle = { chain: { id: settleChain, name: chainName(settleChain) }, escrow: message.escrow, status: "ready", tx: settleTx(message.escrow, message, sig) };
+      settle = { ...settleAt, status: "simulated", tx: null };
+    } else if (ours && (d.settlement.status === "deployed" || settlement?.ok)) {
+      settle = { ...settleAt, status: "ready", tx: settleTx(message.escrow, message, sig) };
     } else {
-      settle = { chain: { id: settleChain, name: chainName(settleChain) }, escrow: config.settlement.escrow, status: "not_deployed", tx: null };
+      // A verdict over another escrow than this server's: whether that one is there was not read.
+      settle = { ...settleAt, status: ours ? d.settlement.status : "unknown", tx: null };
     }
 
     const network = simulated ? "HSP QA simulated" : `HSP QA ${chainName(settleChain)}`;
     const zero = `0x${"0".repeat(64)}` as Hex;
-    let record: Record<string, unknown>;
     const escrow177 = config.record177.escrow;
+    const recordAt = { chain: { id: HSK_CHAIN_ID, name: chainName(HSK_CHAIN_ID) }, escrow: escrow177, settlementNetwork: network };
+    let record: Record<string, unknown>;
     if (d.record177.status !== "deployed" || !escrow177) {
-      record = { chain: { id: HSK_CHAIN_ID, name: chainName(HSK_CHAIN_ID) }, escrow: escrow177, status: "not_deployed", settlementNetwork: network, settlementTx: null, tx: null };
-    } else if (!simulated && !settlementTx) {
-      record = { chain: { id: HSK_CHAIN_ID, name: chainName(HSK_CHAIN_ID) }, escrow: escrow177, status: "waiting_settlement", settlementNetwork: network, settlementTx: null, tx: null };
+      record = { ...recordAt, status: d.record177.status === "unknown" ? "unknown" : "not_deployed", settlementTx: null, reason: null, tx: null };
+    } else if (!simulated && !settlement?.ok) {
+      record = { ...recordAt, status: "waiting_settlement", settlementTx: null, reason: settlement ? SETTLEMENT_REASONS[settlement.reason] : null, tx: null };
     } else {
       const ref = simulated ? zero : settlementTx!;
       const tx: TxRequest = recordTx(escrow177, message, sig, network, ref);
-      record = { chain: { id: HSK_CHAIN_ID, name: chainName(HSK_CHAIN_ID) }, escrow: escrow177, status: "ready", settlementNetwork: network, settlementTx: ref, tx };
+      record = { ...recordAt, status: "ready", settlementTx: ref, reason: null, tx };
     }
     const { mode, badges } = await modeAndBadges();
     return {

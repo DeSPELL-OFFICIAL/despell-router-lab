@@ -43,6 +43,15 @@ export type HspPayment = {
   readonly statusReason: Untrusted | null;
 };
 
+export const REGISTER_STATES = ["pending", "sent", "confirmed", "failed", "refused"] as const;
+
+/** The relay's register of the escrow order, as it reports it. Shown only: `registered` decides. */
+export type HspRegister = {
+  readonly state: (typeof REGISTER_STATES)[number];
+  readonly txHash: Hex | null;
+  readonly reason: Untrusted | null;
+};
+
 export type HspFlow = {
   readonly flowId: string;
   /** The escrow order id (bytes32). */
@@ -62,6 +71,8 @@ export type HspFlow = {
   readonly payment: HspPayment | null;
   /** The escrow order is registered for this payer and amount (live: the relay's register step confirmed). */
   readonly registered: boolean;
+  /** Null before the relay has begun to register, in a state this server does not know, and in simulated mode. */
+  readonly register: HspRegister | null;
   readonly pendingLabel: string | null;
   readonly pollingStopped: boolean;
 };
@@ -418,6 +429,8 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       isAddressEqual(addr(reg.buyer)!, payer) &&
       reg.amount === amountRaw;
     const statusReason = record(payment?.status_reason);
+    const registerState = REGISTER_STATES.find((state) => state === reg?.state);
+    const registerReason = short(reg?.reason, 200);
     if (f.flow_id !== known.flowId) return null;
     const flow: HspFlow = {
       flowId: f.flow_id,
@@ -443,6 +456,7 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
           }
         : null,
       registered,
+      register: registerState ? { state: registerState, txHash: hex32(reg?.tx_hash), reason: registerReason ? untrusted(registerReason) : null } : null,
       pendingLabel: short(f.pending_label, 40),
       pollingStopped: f.polling_stopped === true,
     };
@@ -650,6 +664,7 @@ export function createSimulatedHspClient(options: { routerAddress?: Address; pay
       amountRaw: known.amountRaw,
       payment: submitted ? { status: "payment-safe", attributionVerified: true, txHash: null, statusReason: null } : null,
       registered: submitted,
+      register: null,
       pendingLabel: null,
       pollingStopped: false,
     };

@@ -80,6 +80,7 @@ for (const variant of [
       assert.equal(status.value.flow.payment?.status, "payment-safe");
       assert.equal(status.value.flow.payment?.attributionVerified, true);
       assert.equal(status.value.flow.registered, true);
+      assert.deepEqual(status.value.flow.register, { state: "confirmed", txHash: h.store.get(flow.flowId)!.register!.txHash, reason: null });
       assert.equal(paymentReady(status.value.flow), true);
 
       // One register, with the payment's on-chain amount, the confirmed payer, the router as seller and the promise.

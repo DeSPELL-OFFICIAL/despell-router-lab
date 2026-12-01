@@ -376,6 +376,7 @@ test("a contract-wallet buyer's verdict signature is checked through ERC-1271", 
     amountRaw: "100000",
     payment: { status: "payment-safe", attributionVerified: true, txHash: null, statusReason: null },
     registered: true,
+    register: null,
     pendingLabel: null,
     pollingStopped: false,
   });
