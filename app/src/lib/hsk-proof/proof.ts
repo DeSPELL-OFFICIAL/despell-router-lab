@@ -7,7 +7,8 @@
   shown as "does not match", never as a success.
 
   To add a line: append { kind, chainId, tx, run? } to `rows` (an hsp_payment
-  also takes `flowId`; a settle also takes the `verdict` it should show). Set
+  also takes `flowId`, and must name its `run`: the page's statement about real
+  orders names them by it; a settle also takes the `verdict` it should show). Set
   `settlement` once its escrow is deployed (outside Ethereum Sepolia the server
   also needs HSK_SETTLEMENT_RPC_URL). A "none yet" line disappears by
   itself when a row of its kind is listed.
@@ -82,6 +83,7 @@ export function parseProof(raw: unknown): ProofFile {
     if (row.chainId !== wants) throw new Error(`hsk proof: wrong chain in ${at}`);
     if (row.kind === "settle" && !VERDICTS.includes(row.verdict as VerdictName)) throw new Error(`hsk proof: settle without a verdict: ${at}`);
     if (row.kind === "hsp_payment" && !row.flowId) throw new Error(`hsk proof: payment without a flow id: ${at}`);
+    if (row.kind === "hsp_payment" && !row.run) throw new Error(`hsk proof: payment without a run name: ${at}`);
   }
   return { record, wallet: address(p.wallet, "wallet"), settlement, rows: p.rows as ProofRow[] };
 }
@@ -89,6 +91,11 @@ export function parseProof(raw: unknown): ProofFile {
 const SETTLEMENT_KINDS: ReadonlySet<RowKind> = new Set(["escrow", "hsp_payment", "register", "settle"]);
 
 export const proof: ProofFile = parseProof(recorded);
+
+/** The runs that were really paid through HSP, by name: what their amounts, times and splits are is on their own lines. */
+export function liveOrders(file: ProofFile): string[] {
+  return [...new Set(file.rows.flatMap((r) => (r.kind === "hsp_payment" && r.run ? [r.run] : [])))];
+}
 
 // ------------------------------------------------------------------ sections
 

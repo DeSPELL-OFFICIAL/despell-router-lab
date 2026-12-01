@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { chainName, explorerUrl, isTestnet, sections, type ProofFile, type Slot } from "@/lib/hsk-proof/proof";
+import { chainName, explorerUrl, isTestnet, liveOrders, sections, type ProofFile, type Slot } from "@/lib/hsk-proof/proof";
 import { rowKey, type ProofReport, type RowReport, type RowState } from "@/lib/hsk-proof/read";
 import styles from "./proof-view.module.css";
 
@@ -16,6 +16,8 @@ const STATE: Record<RowState, { label: string; tone: string }> = {
 const short = (h: string) => `${h.slice(0, 10)}…${h.slice(-6)}`;
 const utc = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`;
 const count = (n: number) => n.toLocaleString("en-US");
+/** "a", "a and b", "a, b and c". */
+const listed = (names: readonly string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 function Out({ href, children }: { href: string | null; children: ReactNode }) {
   if (!href) return <span className={styles.mono}>{children}</span>;
@@ -77,7 +79,8 @@ function answer(value: boolean | null, yes: string, no: string): string {
 
 export function ProofView({ file, report, hspLive }: { file: ProofFile; report: ProofReport; hspLive: boolean }) {
   const { contract } = report;
-  const liveOrder = file.rows.some((r) => r.kind === "hsp_payment");
+  const orders = liveOrders(file);
+  const single = orders.length === 1;
   const recorded = file.rows.some((r) => r.kind === "record");
   return (
     <main className={`lab-main ${styles.page}`}>
@@ -130,10 +133,11 @@ export function ProofView({ file, report, hspLive }: { file: ProofFile; report: 
         </h2>
         <ul className={styles.method}>
           <li>Our statement, not read from the chain: the demo wallet is ours, Run 1 and Run 2 are two takes of the demo, and their HSP payment was simulated. An approval or swap from any other wallet does not match.</li>
-          {liveOrder && (
+          {orders.length > 0 && (
             <li>
-              Our statement, not read from the chain: the Live order was paid through HSP’s QA environment on 1 December 2026, by our own test wallet and not by a user, for a route of a demo seller we
-              run. The amount is the one HSP asked for, for a price of 0.10 USD; why it differs is not known to us.{recorded ? "" : " So far no record of it on HashKey Chain is listed."}
+              Our statement, not read from the chain: {listed(orders)} {single ? "was" : "were"} paid through HSP’s QA environment by our own test wallet and not by a user, for{" "}
+              {single ? "a route of a demo seller we run" : "routes of demo sellers we run"}. Each amount is the one HSP asked for, for a price of 0.10 USD; why it differs is not known to us. When and how
+              much is on the lines of each order.{recorded ? "" : " So far no record on HashKey Chain is listed."}
             </li>
           )}
           <li>Success means the receipt says so and its events show what the line says. Otherwise the line reads <q>does not match</q>.</li>

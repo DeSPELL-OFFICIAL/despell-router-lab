@@ -24,6 +24,7 @@ import { chainIo } from "@/lib/hsk-chat/chain-io";
 import { checkPaymentAgain, finalizePayment, NO_TXS, preparePayment, StepError, submitPayment, type Held, type PayIo, type PayPhase } from "@/lib/hsk-chat/payment-steps";
 import { askForRecord, askSettlementAgain, canAskAgain, canSettle, readReceiptAgain, sendTarget, sendTx as sendOnce, SETTLE_TEXT, type SendIo, type TxSend } from "@/lib/hsk-chat/settle-steps";
 import { mergeState, type HskState } from "@/lib/hsk-chat/state";
+import { swapReceived } from "@/lib/hsk-chat/swap-received";
 import { EMPTY_PROGRESS, isComplete, readPendingReceipt, sendSwapSteps, type SwapProgress } from "@/lib/hsk-chat/swap-steps";
 import { toViemTypedData } from "@/lib/hsk-chat/typed-data";
 import type { ComparisonCard, Hex, OffersCard, PastSale, PaymentCard, SellerOffer, SettleCard, SwapCardValues, TxRequest, Uncompared, VerdictCard } from "@/lib/hsk-chat/types";
@@ -896,6 +897,9 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
     progressRef.current = p;
     setProgressState(p);
   };
+  // What the last receipt read shows the wallet got: the swap's, once the card is finished. Null where it shows none.
+  const [got, setGot] = useState<bigint | null>(null);
+  const readGot = (hash: Hex, receipt: Parameters<typeof swapReceived>[0]) => setGot(swapReceived(receipt, hash, card.account));
   const connection = useConnection();
   const switchChain = useSwitchChain();
   const sendTx = useSendTransaction();
@@ -928,6 +932,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
         wait: async (hash) => {
           try {
             const r = await client.waitForTransactionReceipt({ hash, timeout: 120_000 });
+            readGot(hash, r);
             return r.status === "success" ? "success" : "reverted";
           } catch {
             return "missing";
@@ -960,6 +965,7 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
       async (hash) => {
         try {
           const r = await client.getTransactionReceipt({ hash });
+          readGot(hash, r);
           return r.status === "success" ? "success" : "reverted";
         } catch {
           return "missing";
@@ -1015,8 +1021,10 @@ export function SwapView({ card: first, ctx }: { card: SwapCardValues; ctx: Card
         outcome={(() => {
           if (!isComplete(progress, card.steps.length)) return undefined;
           const swapHash = progress.confirmed.find((c) => c.step === card.steps.length - 1)!.hash;
+          const received = got === null ? null : { amount: `+${trimAmount(formatUnits(got, 18))}`, token: "WETH" };
           return {
-            received: { amount: card.receives ? `+${trimAmount(card.receives.formatted)}` : "—", token: card.receives?.token ?? "WETH", note: "as simulated" },
+            received: received ?? { amount: card.receives ? `+${trimAmount(card.receives.formatted)}` : "—", token: card.receives?.token ?? "WETH", note: "as simulated" },
+            expected: !received,
             tx: { hash: swapHash, href: explorerTx(8453, swapHash) ?? "" },
           };
         })()}
