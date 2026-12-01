@@ -1,8 +1,10 @@
 "use server";
 
+import { notFound } from "next/navigation";
 import { createDespellConnector, DespellConnectorError, prepareWrapperBuy, USDC } from "@despell-lab/cmc";
 import { BUY_LINKS_PER_MINUTE, CMC_SPEND_USD } from "@/lib/cmc-env";
 import { getWrapperScreen } from "@/lib/cmc-screen";
+import { isOpen } from "@/lib/open-tracks";
 import { createRateLimit } from "@/lib/rate-limit";
 
 /*
@@ -43,6 +45,8 @@ const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const CANNOT_BUY: BuyLinkState = { status: "error", message: "This wrapper cannot be bought here." };
 
 export async function prepareBuyLink(_prev: BuyLinkState, form: FormData): Promise<BuyLinkState> {
+  // A call can arrive on any path (Next forwards it to this action), so the closed track refuses here too.
+  if (!isOpen("cmc")) notFound();
   const chainId = Number(form.get("chainId"));
   const tokenAddress = String(form.get("tokenAddress") ?? "");
   if (!Number.isInteger(chainId) || !USDC[chainId] || !ADDRESS_RE.test(tokenAddress)) return CANNOT_BUY;

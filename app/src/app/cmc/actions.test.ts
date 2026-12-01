@@ -43,6 +43,10 @@ const target = { ok: true as const, url: "https://app.despell.io/api/mcp", host:
 const getWrapperScreen = vi.fn(async () => ({ kind: "screen" as const, screen: SCREEN, target, backingOffUntil: null }));
 vi.mock("@/lib/cmc-screen", () => ({ getWrapperScreen: () => getWrapperScreen() }));
 
+// The track is closed for now; these tests are about the action when it is open.
+let trackOpen = true;
+vi.mock("@/lib/open-tracks", () => ({ isOpen: () => trackOpen }));
+
 type Call = { url: string; trades: Record<string, unknown>[] };
 let calls: Call[];
 
@@ -87,6 +91,7 @@ async function load() {
 }
 
 beforeEach(() => {
+  trackOpen = true;
   calls = [];
   getWrapperScreen.mockClear();
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -97,6 +102,19 @@ afterEach(() => {
 });
 
 describe("prepareBuyLink", () => {
+  it("does nothing while its track is closed, on whatever path the call arrives", async () => {
+    trackOpen = false;
+    vi.stubGlobal("fetch", connectorEcho());
+    const prepareBuyLink = await load();
+    const digest = await prepareBuyLink({ status: "idle" }, form({ chainId: "8453", tokenAddress: NVDAC })).then(
+      (state) => state,
+      (err: { digest?: string }) => err.digest,
+    );
+    expect(digest).toBe("NEXT_HTTP_ERROR_FALLBACK;404");
+    expect(getWrapperScreen).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+
   it("asks DeSpell for 100 USDC -> the row's token on the row's chain, and names it with the row's symbol", async () => {
     vi.stubGlobal("fetch", connectorEcho());
     const prepareBuyLink = await load();

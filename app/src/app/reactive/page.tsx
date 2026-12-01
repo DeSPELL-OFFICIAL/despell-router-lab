@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { MarkNowCell } from "@/components/reactive/mark-now-cell";
 import { MarkedPoolSwap } from "@/components/reactive/marked-pool-swap";
+import { isOpen } from "@/lib/open-tracks";
 import {
   hookPools,
   journalNewestFirst,
@@ -18,11 +20,11 @@ import {
 } from "@/lib/reflex";
 import styles from "./page.module.css";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = isOpen("reactive") ? {
   title: "On-chain reflex · Reactive Omni",
   description:
     "A pool setting changes, and a Reactive contract marks that pool as narrowed on-chain about a second later. Measured on testnets, with every transaction.",
-};
+} : {};
 
 // The record is fixed at build time. The server's PoolGuard read (at most once a minute) is only the first paint: the
 // marks table's "Mark now" then follows the card's 2-second read.
@@ -139,6 +141,7 @@ function JournalItem({ j, open }: { j: JournalEntry; open: boolean }) {
 }
 
 export default async function Page() {
+  if (!isOpen("reactive")) notFound();
   const page = reflexPage;
   const s = summarize(page);
   const pools = hookPools(page);

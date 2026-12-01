@@ -1,9 +1,12 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { CONTESTS } from "@/lib/contests";
+import { isOpen, START } from "@/lib/open-tracks";
 import { SignCard } from "@/components/sign-card/sign-card";
 import { EMPTY_SWAP } from "@/components/sign-card/examples";
 
 export default function Home() {
+  if (!isOpen("home")) redirect(START);
   return (
     <main className="lab-main">
       <section className="lab-hero" aria-labelledby="hero-h">

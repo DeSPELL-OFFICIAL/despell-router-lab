@@ -1,12 +1,15 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { SignCard } from "@/components/sign-card/sign-card";
 import { EMPTY_SWAP, EXAMPLE_SWAP } from "@/components/sign-card/examples";
+import { isOpen } from "@/lib/open-tracks";
 
-export const metadata: Metadata = { title: "Signing card" };
+export const metadata: Metadata = isOpen("card") ? { title: "Signing card" } : {};
 
 const THEMES = ["dark", "light"] as const;
 
 export default function CardPage() {
+  if (!isOpen("card")) notFound();
   return (
     <main className="lab-main">
       <div style={{ display: "grid", gap: 12 }}>
