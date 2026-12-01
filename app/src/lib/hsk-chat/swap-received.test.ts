@@ -11,6 +11,7 @@ import type { Hex } from "./types";
 type Real = { status: string; transactionHash: Hex; from: Hex; logs: { address: Hex; topics: Hex[]; data: Hex }[] };
 const WALLET = "0xAA1Ad3E8D3529356aC58E28feD9080Ff530f07ee" as Hex;
 const LIFI = "0x56d94e972ae42e3ba5bd85fd5a0c8f5d4638536b019f3ec72817d22366864277" as Hex;
+const uniswapHash = "0xffd6bb142c6e49fda4893ebcee585b4592dd7cca65e2b1468843fc073d94422d" as Hex;
 const all = receipts as unknown as Record<string, Real>;
 /** As viem's client gives a receipt: the status in words. */
 const viemReceipt = (hash: Hex, over: Partial<Record<"status" | "transactionHash" | "logs", unknown>> = {}) => ({ ...all[hash], status: all[hash].status === "0x1" ? "success" : "reverted", ...over }) as never;
@@ -18,7 +19,7 @@ const viemReceipt = (hash: Hex, over: Partial<Record<"status" | "transactionHash
 describe("what a swap gave, from its receipt", () => {
   it("is the WETH that reached the wallet", () => {
     expect(swapReceived(viemReceipt(LIFI), LIFI, WALLET)).toBe(1_174_294_197_854_407n);
-    expect(swapReceived(viemReceipt("0xffd6bb142c6e49fda4893ebcee585b4592dd7cca65e2b1468843fc073d94422d"), "0xffd6bb142c6e49fda4893ebcee585b4592dd7cca65e2b1468843fc073d94422d", WALLET)).toBe(2_420_037_361_726_976n);
+    expect(swapReceived(viemReceipt(uniswapHash), uniswapHash, WALLET)).toBe(2_420_037_361_726_976n);
   });
 
   it("counts what came in less what went out, and only WETH", () => {

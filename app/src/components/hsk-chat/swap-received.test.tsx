@@ -116,7 +116,7 @@ describe("the finished swap card", () => {
     expect(confirmed).toHaveBeenCalledWith({ kind: "swap", chainId: 8453, hash: SWAP });
   });
 
-  it("says what was expected where the receipt does not show the amount", async () => {
+  it("says what was expected, as simulated, where the receipt does not show the amount", async () => {
     for (const logs of [[], undefined, [{ address: "0x4200000000000000000000000000000000000006", topics: [], data: "0x" }]]) {
       hooks.cells.length = 0;
       chain.sends = 0;
