@@ -22,7 +22,9 @@ on 2026-12-01, paid from a test wallet of ours and not by a user, each for a pri
 In the first, 190 seconds passed from submitting to `payment-safe`. An order before them, for 100021 units too, stopped before
 its payment was signed. The second and the third went on to a swap of 2 USDC each on
 Base, where the tokens are real, the second through LI.FI and the third, after its refund, through KyberSwap.
-The contract is deployed on HashKey Chain, and no verdict is recorded on it. `/hsk/proof` lists the transactions of this
+The contract is deployed on HashKey Chain, and it holds one record: the third order's refund verdict with its TCA,
+[recorded](https://hsk.blockscout.com/tx/0x0c3813f03d84bab5fa4a206263a3ff6990dc0823eda8549e0fc870c790c8e239) from the payer's wallet after the settlement, on 2026-12-01. The settlement it names is the sender's word
+(see Contracts); the verdicts of the first two orders are not recorded. `/hsk/proof` lists the transactions of this
 entry.
 
 | Path | What it holds |
