@@ -35,6 +35,9 @@ describe("the model's own words beside what the tools read", () => {
     const why = await whyA();
     for (const t of ["The mark took 10 blocks.", "The mark landed 2 ms after the change.", "It landed right away.", "It was marked within seconds.", "A sub-second mark.", "It was marked in milliseconds.", "곧바로 표시됐어요.", "금방 표시됐어요.", "수 초 만에 표시됐어요.", "It took one second.", "일 초 만에 막혔어요.", "두 블록 만에 표시됐어요.", "Reactive marked it instantly.", "즉시 표시됐어요."]) caught(t, why);
     for (const t of ["Reactive marked Pool A 2 s after the change.", "표시는 변화 2초 뒤, 2 블록 뒤에 적혔어요."]) clean(t, why);
+    // A sentence of a one-pool read speaks of that pool; of a read of many, a value goes with the pool its sentence names.
+    clean("풀 A는 수수료가 0.05%에서 10%로 올라서 좁혀졌어요.", why);
+    caught("Pool B pays ≈ 0.0032 ETH for 10 USDC and Pool A is at fee 0.05%.", await poolsOnly());
     caught("It took 10 seconds.", why);
   });
 

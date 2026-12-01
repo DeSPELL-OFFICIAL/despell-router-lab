@@ -200,10 +200,17 @@ export function notRead(answer: string, results: readonly ToolResult[]): string[
     if (r.facts?.test) facts.test = r.facts.test;
     if (r.facts?.took) facts.took = r.facts.took;
   }
-  const evidence = said.map((s): Evidence => ({
-    pools: [...expandLists(s).matchAll(POOL)].map(poolKey),
-    keys: valuesIn(s.replace(/uniswap\s+v4/giu, "Uniswap").replace(POOL, " ")).values.filter((v) => v.kind !== "dur").map((v) => v.key),
-  }));
+  // A tool that read one pool speaks of it even where a sentence does not name it ("The change: fee 0.05% → 10%").
+  const evidence = ok.flatMap((r) => {
+    const only = Object.keys(r.facts?.pools ?? {});
+    return r.say.map(plain).map((s): Evidence => {
+      const named = [...expandLists(s).matchAll(POOL)].map(poolKey);
+      return {
+        pools: named.length === 0 && only.length === 1 ? only : named,
+        keys: valuesIn(s.replace(/uniswap\s+v4/giu, "Uniswap").replace(POOL, " ")).values.filter((v) => v.kind !== "dur").map((v) => v.key),
+      };
+    });
+  });
   const read: Read = { facts, evidence, simulated: ok.some((r) => r.simulated) };
 
   const bad: string[] = [];
