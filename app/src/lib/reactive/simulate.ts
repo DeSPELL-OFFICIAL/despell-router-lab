@@ -3,7 +3,7 @@ import { errorsAbi, erc20Abi, guardAbi, hookAbi, multicall3Abi } from "./abi";
 import { sameId } from "./board";
 import { fmtEth, fmtUsdc } from "@/lib/swap/format";
 import { MULTICALL3, USDC, type Platform } from "./platform";
-import type { Facts, Plan, Step } from "./plan";
+import { leastBack, type Facts, type Plan, type Step } from "./plan";
 import { poolVerdict, type DecodedRevert } from "./revert";
 
 /*
@@ -64,9 +64,12 @@ export function wrongMoves(platform: Platform, plan: Plan, moved: { eth: bigint;
       if (usdc !== 0n) return no(`moves ${fmtUsdc(usdc)} USDC, the card says 0`);
       if (eth >= 0n || -eth > facts.amount + 1n) return no(`moves ${fmtEth(eth)} ETH, the card says at most ${fmtEth(facts.amount)}`);
       return null;
-    case "withdraw":
+    case "withdraw": {
+      const least = leastBack(facts);
       if (eth < 0n || usdc < 0n || (eth === 0n && usdc === 0n)) return no("gives nothing back");
+      if (eth < least.eth || usdc < least.usdc) return no(`gives back ${fmtEth(eth)} ETH and ${fmtUsdc(usdc)} USDC, the card says at least ${fmtEth(least.eth)} ETH and ${fmtUsdc(least.usdc)} USDC`);
       return null;
+    }
   }
 }
 

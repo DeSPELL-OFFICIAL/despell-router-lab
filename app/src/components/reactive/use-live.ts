@@ -30,9 +30,10 @@ export const keys = {
 const NO_POSITIONS: readonly number[] = [];
 
 /** Where the account's pools are on the hook, so the board reads them even among many pools. Empty while not needed. */
-export function useOwnPositions(platform: Platform, account: Address | null): readonly number[] {
+export function useOwnPositions(platform: Platform, account: Address | null): { positions: readonly number[] | null; failed: boolean } {
   const q = useQuery({ queryKey: keys.ownPositions(platform, account), queryFn: () => readOwnPoolPositions(readClient, platform, account!), enabled: account !== null, refetchInterval: 30_000, retry: 2 });
-  return account && q.data ? q.data : NO_POSITIONS;
+  const positions = account && q.data ? q.data : null;
+  return { positions, failed: account !== null && positions === null && q.isError };
 }
 
 /** The chain's latest board for this amount, with the pools at `extra` positions too. A read from an older block than the last one is dropped. */

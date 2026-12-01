@@ -49,6 +49,18 @@ export function liquidityForAmount0(sqrtA: bigint, sqrtB: bigint, amount0: bigin
   return (amount0 * ((lo * hi) / Q96)) / (hi - lo);
 }
 
+/**
+ * What removing `liquidity` between two prices gives back at `sqrtPrice`, without fees (SqrtPriceMath, rounded down as
+ * a removal is): currency0 above the price, currency1 below it.
+ */
+export function amountsForLiquidity(sqrtPrice: bigint, sqrtA: bigint, sqrtB: bigint, liquidity: bigint): { amount0: bigint; amount1: bigint } {
+  const [lo, hi] = sqrtA < sqrtB ? [sqrtA, sqrtB] : [sqrtB, sqrtA];
+  const p = sqrtPrice < lo ? lo : sqrtPrice > hi ? hi : sqrtPrice;
+  const amount0 = ((liquidity << 96n) * (hi - p)) / hi / p;
+  const amount1 = (liquidity * (p - lo)) / Q96;
+  return { amount0, amount1 };
+}
+
 /** How many tick spacings wide the position is. */
 export const RANGE_SPACINGS = 10;
 

@@ -11,7 +11,7 @@ import type { Tx } from "@/lib/swap/plan";
 import { problemOf } from "@/lib/reactive/problems";
 import { readRevert } from "@/lib/reactive/revert-read";
 import type { RevertVerdict } from "@/lib/reactive/revert";
-import { afterCheck, afterError, afterRun, asSigningPlan, isBusy, outcomeOf, phaseNow, type RunOutcome, type RunPhase, type RunUpdate } from "@/lib/reactive/run";
+import { afterCheck, afterError, afterRun, asSigningPlan, canSendRefused, isBusy, outcomeOf, phaseNow, type RunOutcome, type RunPhase, type RunUpdate } from "@/lib/reactive/run";
 import { simulatePlan } from "@/lib/reactive/simulate";
 import { firstLine } from "@/lib/swap/outcome";
 import { recheckUnconfirmed, runSigning, type Replacement, type WaitResult } from "@/lib/swap/sign-loop";
@@ -131,12 +131,12 @@ export function useRun(platform: Platform, onOutcome?: (o: RunOutcome) => void) 
 
   /**
    * Sends the plan's last transaction without the simulation passing: to see the contract itself refuse it. Gas only.
-   * Only for a plan whose simulation failed on the guard's own error.
+   * Only for a plan whose simulation GuardedSwap refused, and never for a plan shown before the latest inputs (`stale`).
    */
-  async function sendAnyway(prepared: Prepared, after?: After) {
+  async function sendAnyway(prepared: Prepared, stale: boolean, after?: After) {
     const { plan } = prepared;
     const account = connection.address;
-    if (inFlight.current || !account || !isAddressEqual(account, plan.account) || connection.chainId !== BASE_SEPOLIA_ID) return;
+    if (inFlight.current || !canSendRefused(prepared, stale) || !account || !isAddressEqual(account, plan.account) || connection.chainId !== BASE_SEPOLIA_ID) return;
     inFlight.current = true;
     setNote(null);
     setRan(null);

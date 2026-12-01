@@ -2,9 +2,10 @@ import { concatHex, decodeAbiParameters, decodeFunctionData, encodeAbiParameters
 import { describe, expect, it } from "vitest";
 import { hookAbi } from "./abi";
 import { OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
-import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan, decodeOwnerPlan, openedPoolOf } from "./owner-plan";
+import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan, decodeOwnerPlan, openedPoolOf, withdrawMin } from "./owner-plan";
 import type { Facts, Plan } from "./plan";
 import { DYNAMIC_FEE, ETH, USDC } from "./platform";
+import { amountsForLiquidity, sqrtPriceAtTick } from "./ticks";
 
 /* The bytes, decoded with ABIs written out here and not shared with the app. */
 const HOOK = parseAbi(["function openPool(uint160 sqrtPriceX96, uint24 fee) payable", "function setFee(bytes32 poolId, uint24 newFee) payable"]);
@@ -20,7 +21,9 @@ const openPlan = buildOpenPlan(PLATFORM, OWNER, { sqrtPriceX96: START_PRICE, fee
 const feePlan = buildFeePlan(PLATFORM, OWNER, p, 100_000, WATCH, T);
 const testPlan = buildTestPlan(PLATFORM, OWNER, p.id, T);
 const addPlan = buildLiquidityPlan(OWNER, p, 10n ** 15n, T);
-const outPlan = buildWithdrawPlan(OWNER, p.id, [7n, 9n], T);
+const MIN7 = { eth: 70n, usdc: 5n };
+const MIN9 = { eth: 90n, usdc: 0n };
+const outPlan = buildWithdrawPlan(OWNER, p.id, [{ id: 7n, min: MIN7 }, { id: 9n, min: MIN9 }], T);
 
 describe("an owner's transactions", () => {
   it("open: the hook, with the watch fee, at the price and fee on the card", () => {
@@ -66,7 +69,10 @@ describe("an owner's transactions", () => {
     expect([tx.to, tx.value]).toEqual([POSITION_MANAGER, 0n]);
     const [actions, params] = decodeAbiParameters(parseAbiParameters("bytes, bytes[]"), decodeFunctionData({ abi: POSM, data: tx.data }).args[0]);
     expect(actions).toBe("0x030311");
-    expect(params.slice(0, 2).map((x) => decodeAbiParameters(parseAbiParameters("uint256, uint128, uint128, bytes"), x)[0])).toEqual([7n, 9n]);
+    expect(params.slice(0, 2).map((x) => decodeAbiParameters(parseAbiParameters("uint256, uint128, uint128, bytes"), x))).toEqual([
+      [7n, 70n, 5n, "0x"],
+      [9n, 90n, 0n, "0x"],
+    ]);
     expect(decodeAbiParameters(parseAbiParameters("address, address, address"), params[2])).toEqual([ETH, USDC, OWNER]);
     expect(() => buildWithdrawPlan(OWNER, p.id, [], T)).toThrow();
   });
@@ -99,7 +105,7 @@ describe("a transaction whose bytes say anything else is not shown", () => {
   const settle = encodeAbiParameters(parseAbiParameters("address, address"), [ETH, USDC]);
   const sweep = (to: Address) => encodeAbiParameters(parseAbiParameters("address, address"), [ETH, to]);
   const add = (m: Hex, s: Hex = sweep(OWNER), actions: Hex = "0x020d14", deadline?: number) => withTx(addPlan, { data: posm(actions, [m, settle, s], deadline) });
-  const burn = (id: bigint) => encodeAbiParameters(parseAbiParameters("uint256, uint128, uint128, bytes"), [id, 0n, 0n, "0x"]);
+  const burn = (id: bigint, min = id === 7n ? MIN7 : MIN9) => encodeAbiParameters(parseAbiParameters("uint256, uint128, uint128, bytes"), [id, min.eth, min.usdc, "0x"]);
   const take = (to: Address) => encodeAbiParameters(parseAbiParameters("address, address, address"), [ETH, USDC, to]);
   const cases: [string, P][] = [
     ["open: more ETH than the watch fee", withTx(openPlan, { value: WATCH + 1n })],
@@ -126,6 +132,8 @@ describe("a transaction whose bytes say anything else is not shown", () => {
     ["withdraw: another position", withTx(outPlan, { data: posm("0x030311", [burn(7n), burn(8n), take(OWNER)]) })],
     ["withdraw: to someone else", withTx(outPlan, { data: posm("0x030311", [burn(7n), burn(9n), take(OTHER)]) })],
     ["withdraw: sends ETH", withTx(outPlan, { value: 1n })],
+    ["withdraw: a smaller minimum", withTx(outPlan, { data: posm("0x030311", [burn(7n, { eth: 0n, usdc: 5n }), burn(9n), take(OWNER)]) })],
+    ["withdraw: the minimums swapped", withTx(outPlan, { data: posm("0x030311", [burn(7n, MIN9), burn(9n, MIN7), take(OWNER)]) })],
     ["two transactions", { ...openPlan, steps: [openPlan.steps[0], openPlan.steps[0]] }],
   ];
   it.each(cases)("%s", (_what, bad) => {
@@ -148,5 +156,17 @@ describe("the pool a confirmed opening created", () => {
     expect(openedPoolOf(PLATFORM, receipt(log(OWNER)), OWNER)).toBe(p.id);
     expect(openedPoolOf(PLATFORM, receipt(log(OTHER)), OWNER)).toBeNull();
     expect(openedPoolOf(PLATFORM, receipt(log(OWNER, OTHER)), OWNER)).toBeNull();
+  });
+
+  it("withdraw: the least a position may give back is its principal at the price, less 1%", () => {
+    const position = { id: 1n, tickLower: -202_200, tickUpper: -202_100, liquidity: 10n ** 12n };
+    const { eth, usdc } = withdrawMin(position, p.sqrtPriceX96);
+    const all = withdrawMin(position, sqrtPriceAtTick(-202_300));
+    const none = withdrawMin(position, sqrtPriceAtTick(-202_000));
+    expect(all.usdc).toBe(0n);
+    expect(none.eth).toBe(0n);
+    // At the pool's price the position is all ETH (the range is above it), so the least back is 99% of it.
+    const full = amountsForLiquidity(p.sqrtPriceX96, sqrtPriceAtTick(-202_200), sqrtPriceAtTick(-202_100), position.liquidity);
+    expect([eth, usdc]).toEqual([(full.amount0 * 9_900n) / 10_000n, (full.amount1 * 9_900n) / 10_000n]);
   });
 });

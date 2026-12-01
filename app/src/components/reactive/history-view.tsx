@@ -23,7 +23,7 @@ function Tx({ hash, lasna = false }: { hash: Hex; lasna?: boolean }) {
   );
 }
 
-function ChangeRow({ c, read }: { c: Change; read: { marks: boolean; reactions: boolean } }) {
+function ChangeRow({ c, read, simulated }: { c: Change; read: { marks: boolean; reactions: boolean }; simulated: boolean }) {
   const f = c.change;
   return (
     <li className={styles.row} data-row="change">
@@ -33,7 +33,10 @@ function ChangeRow({ c, read }: { c: Change; read: { marks: boolean; reactions: 
           pool {short(c.poolId)}
         </span>
         <span>{f.change === 1 ? `opened at ${fmtFee(f.newFee)}` : `fee ${fmtFee(f.oldFee)} → ${fmtFee(f.newFee)}`}</span>
-        <span className={styles.took}>{c.mark ? tookText(c.took) : read.marks ? "no mark yet" : "marks not read"}</span>
+        <span className={styles.took}>
+          {c.mark ? tookText(c.took) : read.marks ? "no mark yet" : "marks not read"}
+          {simulated && c.mark && c.took ? <span className={styles.simTag}>Simulated</span> : null}
+        </span>
       </div>
       <ol className={styles.lines}>
         <li>
@@ -113,6 +116,7 @@ export function HistoryView({ answer, rehearsal }: { answer: HistoryAnswer | nul
           <dt>Change to mark</dt>
           <dd>
             {sum ? `${sum.median.toFixed(sum.precision === "ms" ? 1 : 0)} s` : "—"}
+            {sum && rehearsal ? <span className={styles.simTag}>Simulated</span> : null}
             <small>{sum ? `median · n = ${sum.n} · range ${sum.min.toFixed(1)}–${sum.max.toFixed(1)} s${sum.precision === "s" ? " · whole-second block times" : " · block milliseconds"}` : "no change marked yet"}</small>
           </dd>
         </div>
@@ -134,7 +138,7 @@ export function HistoryView({ answer, rehearsal }: { answer: HistoryAnswer | nul
       ) : (
         <ul className={styles.list}>
           {changes.map((c) => (
-            <ChangeRow key={`${c.change.tx}-${c.change.logIndex}`} c={c} read={h.read} />
+            <ChangeRow key={`${c.change.tx}-${c.change.logIndex}`} c={c} read={h.read} simulated={rehearsal !== null} />
           ))}
         </ul>
       )}

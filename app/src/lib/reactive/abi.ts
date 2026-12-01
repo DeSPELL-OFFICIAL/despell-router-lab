@@ -177,6 +177,7 @@ export const positionManagerAbi = parseAbi([
   "event Transfer(address indexed from, address indexed to, uint256 indexed id)",
   "error DeadlinePassed(uint256 deadline)",
   "error MaximumAmountExceeded(uint128 maximumAmount, uint128 amountRequested)",
+  "error MinimumAmountInsufficient(uint128 minimumAmount, uint128 amountReceived)",
   "error NotApproved(address caller)",
 ]);
 

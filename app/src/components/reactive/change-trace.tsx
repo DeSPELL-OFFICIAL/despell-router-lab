@@ -6,8 +6,7 @@ import type { Platform } from "@/lib/reactive/platform";
 import { reactscanSearchUrl } from "@/lib/reactive/platform";
 import { changeFor } from "@/lib/reactive/pool-trace";
 import { statusName } from "@/lib/reactive/status";
-import { tookDetail } from "@/lib/reactive/trace";
-import { TxLink } from "./bits";
+import { TookLine, TxLink } from "./bits";
 import { usePoolTrace } from "./use-live";
 import styles from "./reactive.module.css";
 
@@ -26,11 +25,7 @@ export function ChangeTrace({ platform, poolId, originTx, title }: { platform: P
   return (
     <div className={styles.col} data-row="trace" data-mark={mark ? "yes" : "no"}>
       {title ? <h3>{title}</h3> : null}
-      {mark ? (
-        <p className={styles.took}>
-          {took ? `${took.precision === "ms" ? took.seconds.toFixed(1) : took.seconds} s` : "—"} <small>from change to mark · {tookDetail(took)}</small>
-        </p>
-      ) : null}
+      {mark ? <TookLine took={took} /> : null}
       <ol className={styles.trace}>
         <li>
           <span className={styles.who}>Change · Base</span>

@@ -1,6 +1,7 @@
 import type { Address, Hex, PublicClient } from "viem";
 import { erc20Abi, guardAbi, hookAbi, multicall3Abi, payableAbi, poolManagerAbi, positionManagerAbi, quoterAbi, tankAbi, testerAbi } from "./abi";
 import { outcomeOf, type TestPreview, type WatchHealth } from "./owner";
+import type { OwnPosition } from "./owner-plan";
 import { MULTICALL3, UNISWAP, USDC, type Platform, type PoolKey } from "./platform";
 import type { Wallet } from "./swap-plan";
 
@@ -100,33 +101,40 @@ export async function readWatch(client: ReadClient, lasna: LasnaClient, p: Platf
 }
 
 
-/** Token ids of positions ever added to the pool through the PositionManager, from the PoolManager's logs. */
-export async function readPositionIds(logs: Pick<PublicClient, "getLogs" | "getBlockNumber">, poolId: Hex, fromBlock: bigint, window: bigint): Promise<bigint[]> {
+/** A position's token id and the range it was made for, which never changes. */
+export type PositionRange = { id: bigint; tickLower: number; tickUpper: number };
+
+/** Positions ever added to the pool through the PositionManager, from the PoolManager's logs. */
+export async function readPositionRanges(logs: Pick<PublicClient, "getLogs" | "getBlockNumber">, poolId: Hex, fromBlock: bigint, window: bigint): Promise<PositionRange[]> {
   const head = await logs.getBlockNumber();
-  const ids = new Set<bigint>();
+  const found = new Map<bigint, PositionRange>();
   for (let start = fromBlock; start <= head; start += window) {
     const end = start + window - 1n > head ? head : start + window - 1n;
-    const found = await logs.getLogs({ address: UNISWAP.poolManager, event: poolManagerAbi[0], args: { id: poolId, sender: UNISWAP.positionManager }, fromBlock: start, toBlock: end });
-    for (const log of found) if (log.args.salt) ids.add(BigInt(log.args.salt));
+    const logsFound = await logs.getLogs({ address: UNISWAP.poolManager, event: poolManagerAbi[0], args: { id: poolId, sender: UNISWAP.positionManager }, fromBlock: start, toBlock: end });
+    for (const log of logsFound) {
+      const { salt, tickLower, tickUpper } = log.args;
+      if (salt && tickLower !== undefined && tickUpper !== undefined) found.set(BigInt(salt), { id: BigInt(salt), tickLower, tickUpper });
+    }
   }
-  return [...ids];
+  return [...found.values()];
 }
 
-/** Those of `ids` the account owns and that still hold liquidity. A position that cannot be read is left out: it was burned. */
-export async function readOwnPositions(client: ReadClient, account: Address, ids: readonly bigint[]): Promise<bigint[]> {
-  if (ids.length === 0) return [];
+/** Those the account owns and that still hold liquidity, with what is in them. A position that cannot be read is left out: it was burned. */
+export async function readOwnPositions(client: ReadClient, account: Address, ranges: readonly PositionRange[]): Promise<OwnPosition[]> {
+  if (ranges.length === 0) return [];
   const answers = (await client.multicall({
     multicallAddress: MULTICALL3,
-    contracts: ids.flatMap((id) => [
+    contracts: ranges.flatMap(({ id }) => [
       { address: UNISWAP.positionManager, abi: positionManagerAbi, functionName: "ownerOf", args: [id] },
       { address: UNISWAP.positionManager, abi: positionManagerAbi, functionName: "getPositionLiquidity", args: [id] },
     ]) as never,
     allowFailure: true,
     batchSize: 0,
   })) as readonly { status: string; result?: unknown }[];
-  return ids.filter((_, i) => {
+  return ranges.flatMap((range, i) => {
     const owner = answers[i * 2];
     const liquidity = answers[i * 2 + 1];
-    return owner.status === "success" && (owner.result as string).toLowerCase() === account.toLowerCase() && liquidity.status === "success" && (liquidity.result as bigint) > 0n;
+    const held = owner.status === "success" && (owner.result as string).toLowerCase() === account.toLowerCase() && liquidity.status === "success" ? (liquidity.result as bigint) : 0n;
+    return held > 0n ? [{ ...range, liquidity: held }] : [];
   });
 }

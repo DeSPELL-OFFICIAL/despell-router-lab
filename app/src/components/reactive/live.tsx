@@ -21,6 +21,10 @@ export type Live = {
   setAmountIn: (a: bigint) => void;
   board: Board | null;
   boardFailing: boolean;
+  /** Where the connected account's pools are on the hook; null until that was read. */
+  ownPositions: readonly number[] | null;
+  /** Whether reading that keeps failing. */
+  ownFailing: boolean;
   freshBoard: () => Promise<Board>;
   params: Params | null;
   watch: WatchHealth | null;
@@ -52,7 +56,7 @@ export function LiveProvider({ platform, children }: { platform: Platform; child
   const switchChain = useSwitchChain();
   // Among many pools the board reads the first and newest ones; the visitor's own are read too, wherever they are.
   const own = useOwnPositions(platform, account);
-  const b = useBoard(platform, amountIn, own);
+  const b = useBoard(platform, amountIn, own.positions ?? undefined);
   const params = useParams(platform);
   const watch = useWatch(platform);
   const wallet = useWalletRead(platform, account);
@@ -65,6 +69,8 @@ export function LiveProvider({ platform, children }: { platform: Platform; child
       setAmountIn,
       board: b.board,
       boardFailing: b.failing,
+      ownPositions: own.positions,
+      ownFailing: own.failed,
       freshBoard: b.fresh,
       params: params.data ?? null,
       watch: watch.data ?? null,
@@ -79,7 +85,7 @@ export function LiveProvider({ platform, children }: { platform: Platform; child
         return null;
       },
     }),
-    [platform, amountIn, b.board, b.failing, b.fresh, params.data, watch.data, watch.isError, account, rightNetwork, wallet.data, now, picker, connection.status, switchChain],
+    [platform, amountIn, b.board, b.failing, own.positions, own.failed, b.fresh, params.data, watch.data, watch.isError, account, rightNetwork, wallet.data, now, picker, connection.status, switchChain],
   );
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;
 }

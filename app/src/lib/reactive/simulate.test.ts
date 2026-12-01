@@ -49,10 +49,14 @@ describe("what a simulation must show", () => {
     expect(wrongMoves(PLATFORM, add, moved(-(10n ** 15n) - 2n, 0n))).toContain("at most");
     expect(wrongMoves(PLATFORM, add, moved(-(10n ** 15n), -1n))).toContain("USDC");
     expect(wrongMoves(PLATFORM, add, moved(0n, 0n))).toContain("ETH");
-    const out = buildWithdrawPlan(OWNER, p.id, [7n], T);
-    expect(wrongMoves(PLATFORM, out, moved(1n, 2n))).toBeNull();
+    const out = buildWithdrawPlan(OWNER, p.id, [{ id: 7n, min: { eth: 10n, usdc: 3n } }, { id: 9n, min: { eth: 0n, usdc: 2n } }], T);
+    expect(wrongMoves(PLATFORM, out, moved(10n, 5n))).toBeNull();
+    expect(wrongMoves(PLATFORM, out, moved(11n, 9n))).toBeNull();
+    // All of the positions' minimums together, in each coin.
+    expect(wrongMoves(PLATFORM, out, moved(9n, 5n))).toContain("at least");
+    expect(wrongMoves(PLATFORM, out, moved(10n, 4n))).toContain("at least");
     expect(wrongMoves(PLATFORM, out, moved(0n, 0n))).toContain("nothing");
-    expect(wrongMoves(PLATFORM, out, moved(-1n, 2n))).toContain("nothing");
+    expect(wrongMoves(PLATFORM, out, moved(-1n, 5n))).toContain("nothing");
   });
 });
 

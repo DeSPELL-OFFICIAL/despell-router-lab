@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TookLine } from "@/components/reactive/bits";
 import { HistoryView } from "@/components/reactive/history-view";
 import type { History } from "@/lib/reactive/history";
 
@@ -20,6 +21,18 @@ const history = (read: History["read"]): History => ({
   head: { base: 300n, lasna: null },
   gaps: read.marks ? [] : ["marks on Base Sepolia (HTTP 429)"],
   read,
+});
+
+describe("the time from change to mark, on a panel", () => {
+  it("says Simulated beside the seconds on a rehearsal build only", () => {
+    const took = { seconds: 1.2, blocks: 1, precision: "ms" as const };
+    expect(renderToStaticMarkup(<TookLine took={took} simulated={false} />)).not.toContain("Simulated");
+    const fork = renderToStaticMarkup(<TookLine took={took} simulated />);
+    expect(fork).toContain("1.2 s");
+    expect(fork).toContain(">Simulated<");
+    // The site's own build has no rehearsal line, so nothing is marked simulated there.
+    expect(renderToStaticMarkup(<TookLine took={took} />)).not.toContain("Simulated");
+  });
 });
 
 describe("/reactive/proof", () => {
@@ -51,5 +64,18 @@ describe("/reactive/proof", () => {
     expect(out).toContain("no reaction found");
     expect(out).toContain("fee 0.05% → 10%");
     expect(out).toContain("Simulated");
+  });
+
+  it("puts Simulated beside every time from change to mark on a rehearsal build, and nowhere on the site", () => {
+    const marked = history({ fees: true, marks: true, tests: true, reactions: true });
+    const c = marked.changes[0];
+    const took = { seconds: 2, blocks: 2, precision: "s" as const };
+    marked.changes = [{ ...c, mark: { ...where(202, 3), poolId: POOL, kind: "marked", newStatus: 2 } as never, took }];
+    const site = renderToStaticMarkup(<HistoryView answer={{ ok: true, history: marked, readAt: 0, source: "the log index" }} rehearsal={null} />);
+    expect(site).not.toContain("Simulated");
+    expect(site).toContain("2 s");
+    const fork = renderToStaticMarkup(<HistoryView answer={{ ok: true, history: marked, readAt: 0, source: "the log index" }} rehearsal="Marks are written by a stand-in." />);
+    // The line on top, the median and the row.
+    expect(fork.match(/>Simulated</gu)).toHaveLength(3);
   });
 });
