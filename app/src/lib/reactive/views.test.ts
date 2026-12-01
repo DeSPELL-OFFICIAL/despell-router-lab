@@ -38,6 +38,11 @@ describe("the swap card", () => {
     expect(card.signLabel).toBe("Approve and swap");
     expect(card.simulation).toBe("passed");
   });
+  it("shows no amount while the field holds text that is not one, unless a plan is already on screen", () => {
+    expect(swapCard(swapState({ prepared: null, quote: null, typed: null })).sends).toEqual({ amount: "—", token: "USDC", note: "enter an amount" });
+    expect(swapCard(swapState({ prepared: null, quote: null, typed: 5_000_000n })).sends).toMatchObject({ amount: "-10" });
+    expect(swapCard(swapState({ typed: null })).sends).toMatchObject({ amount: "-10" });
+  });
   it("refuses a plan whose pool is not on the list", () => {
     const card = swapCard(swapState({ board: board([B]) }));
     expect(card.check).toMatchObject({ tone: "stop", title: "These transactions do not match the card" });

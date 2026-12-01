@@ -16,6 +16,8 @@ export type SwapState = Omit<Shared, "prepared"> & {
   quote: Quote | null;
   wallet: Wallet | null;
   prepared: Prepared<SwapFacts> | null;
+  /** The amount typed now: null when the text is not an amount, so the card does not show the last valid one. */
+  typed?: bigint | null;
 };
 
 export type SwapCardModel = Pick<SignCardProps, "title" | "scope" | "sends" | "receives" | "route" | "cost" | "check" | "signLabel"> & {
@@ -69,7 +71,7 @@ export function swapCard(s: SwapState): SwapCardModel {
     title: done ? "Swapped" : "Swap",
     scope: `· ${CHAIN_NAME}`,
     status: statusPill(s.phase, s.quote ? "Live quote" : "No quote"),
-    sends: { amount: `-${fmtUsdc(amountIn)}`, token: "USDC" },
+    sends: !shown && s.typed === null ? { amount: "—", token: "USDC", note: "enter an amount" } : { amount: `-${fmtUsdc(amountIn)}`, token: "USDC" },
     receives: out ? { amount: `≈ ${fmtEth(out.expected)}`, token: "ETH", note: `min ${fmtEth(out.min)}` } : undefined,
     route: pool ? { label: `${poolName(pool.index)} · Uniswap v4`, note: `fee ${fmtFee(out?.fee ?? pool.lpFee)}` } : { label: undefined },
     cost: costOf(s.prepared, out ? [{ label: "Pool fee, inside the price", value: fmtFee(out.fee) }, { label: "Slippage limit", value: `${SLIPPAGE_BPS / 100}%` }] : []),
