@@ -378,6 +378,9 @@ describe("the page", () => {
     // Nothing is said to be on a mainnet, recorded, or always so.
     expect(html).not.toMatch(/mainnet/iu);
     expect(orders[0]).not.toMatch(/no record on HashKey Chain is listed/iu);
+    // Without a record it says so.
+    const unrecorded = renderToStaticMarkup(<ProofView hspLive file={{ ...proof, rows: proof.rows.filter((r) => r.kind !== "record") }} report={await read(fakeFetch())} />);
+    expect(statements(unrecorded).find((l) => /Live order/u.test(l))).toMatch(/So far no record on HashKey Chain is listed/u);
     expect(html).not.toMatch(/HSP is simulated in this deployment/u);
   });
 

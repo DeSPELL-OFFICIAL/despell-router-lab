@@ -20,7 +20,7 @@ An agent payment checks that the payment arrived as promised: the right payee, t
 6. **You sign the verdict:** buy (the seller gets the fee), partial (it is split) or refund (it comes back). A broken promise is a refund however the route ranked.
 7. **Settle.** You send the settlement; the escrow splits the fee by the signed verdict.
 8. **Record.** The same verdict, with its comparison inside, can be written on HashKey Chain (177), from your wallet, once per order.
-9. **Swap.** You sign the swap on Base. It is quoted again for your wallet and simulated, so what you get can differ from the promise, which is about block N.
+9. **Swap.** You sign the swap on Base. It is quoted again for your wallet and simulated, so what you get can differ from the promise, which is about block N. After a refund you say which way on: swap on the best other route found, or try another seller. The server reads that from your words; the model cannot choose.
 
 Three demo sellers, **run by DeSpell**, are asked: Alder (LI.FI), Birch (OpenOcean) and Cedar (Uniswap v3). One with no offer that time sells nothing. They are not a market of independent sellers, and none is told to sell badly.
 
@@ -64,7 +64,7 @@ pnpm dev            # the app on http://localhost:3000, the chat at /hsk
 pnpm verify         # secret scan, lint, typecheck, tests, build (CI runs the same)
 ```
 
-Environment variable names are listed in `.env.example`; the app's values live only in the Vercel project, and the relay's on its own server. Without a model key the chat says "LLM not configured" and stays closed, and the cards can be seen with the scripted model and stand-in tools (`HSK_CHAT_STUB_MODEL=1`, local only). The public demo has small limits on requests, conversation size and model budget (`HSK_CHAT_*`).
+Environment variable names are listed in `.env.example`; the app's values live only in the Vercel project, and the relay's on its own server. Without a model key the chat says "LLM not configured" and stays closed, and the cards can be seen with the scripted model and stand-in tools (`HSK_CHAT_STUB_MODEL=1`, off production). The public demo has small limits on requests, conversation size and model budget (`HSK_CHAT_*`).
 
 ## Folders
 
@@ -82,6 +82,7 @@ Environment variable names are listed in `.env.example`; the app's values live o
 - The 10 bps allowance for the buyer's quotes decides a lot. How it was measured is in [hsk/README.md](hsk/README.md#3-verify_best_execution).
 - A fee without a verdict stays in the escrow until a day after it was registered, and then anyone can return it to the buyer.
 - Cards fail closed: a field that does not match, a signature that does not recover or a simulation that did not pass turns the card off. Money moves only when you sign, and there are no keys, API keys or seed phrases in this repository.
+- The demo's request counters live in each server process. On Vercel every instance has its own, so the real ceiling is a small multiple of the settings; only a spending limit set on the model provider's key would hold across instances.
 
 ## Before and during
 
