@@ -1,5 +1,6 @@
 import type { Address } from "viem";
 import { fmtFee } from "@/lib/swap/format";
+import { firstLine } from "@/lib/swap/outcome";
 import { isUnreported, type Pool } from "./board";
 import { age, NARROWED } from "./status";
 
@@ -65,6 +66,18 @@ export type StepState = "done" | "now" | "later" | "unknown";
 
 /** How long past the change the page waits before it lists what may be wrong. */
 export const MARK_LATE_SECONDS = 30;
+
+/**
+ * Why the owner's path is still reading, when a read keeps failing rather than being slow: what failed and what to do.
+ * Null while nothing has failed.
+ */
+export function readingProblem(r: { board: boolean; boardFailing: boolean; pool: boolean; poolRead: boolean; poolError: unknown }): { title: string; next: string } | null {
+  if (!r.board && r.boardFailing) return { title: "The pools could not be read", next: "The page reads them again every 2 seconds. If this stays, reload the page." };
+  if (r.pool && !r.poolRead && r.poolError) {
+    return { title: `Your pool's test could not be read (${firstLine(r.poolError)})`, next: "The page reads it again every 3 seconds. If this stays, reload the page." };
+  }
+  return null;
+}
 
 export function ownerNow(f: OwnerFacts): Now {
   if (!f.account) return { kind: "connect" };
@@ -165,7 +178,7 @@ export function lateReasons(h: WatchHealth | null): string[] {
   const out: string[] = [];
   if (h.guardDebt > 0n) out.push("PoolGuard owes the callback proxy, so no mark is delivered until that is paid.");
   else if (h.guardFunds === 0n) out.push("PoolGuard has no ETH left to pay for a callback.");
-  if (h.reflexDebt !== null && h.reflexDebt > 0n) out.push("PoolReflex owes the Reactive network, so it does not run until that is paid. It pays it from the next lREACT sent to it.");
+  if (h.reflexDebt !== null && h.reflexDebt > 0n) out.push("PoolReflex owes the Reactive network, so it does not run until that is paid. It pays it from the next lREACT the watch's faucet sends it, or anyone can call coverDebt() on it on Lasna.");
   else if (h.reflexFunds === 0n) out.push("PoolReflex has no lREACT left to run on.");
   return out;
 }

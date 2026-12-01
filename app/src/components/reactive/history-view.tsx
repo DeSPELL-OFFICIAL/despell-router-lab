@@ -106,7 +106,8 @@ export function HistoryView({ answer, rehearsal }: { answer: HistoryAnswer | nul
       <dl className={styles.stats}>
         <div>
           <dt>Changes</dt>
-          <dd>{h.read.fees ? h.changes.length : "not read"}</dd>
+          {/* The same changes the list below shows: openings only when they were marked. */}
+          <dd>{h.read.fees ? changes.length : "not read"}</dd>
         </div>
         <div>
           <dt>Change to mark</dt>
@@ -137,14 +138,14 @@ export function HistoryView({ answer, rehearsal }: { answer: HistoryAnswer | nul
           ))}
         </ul>
       )}
-      <h3 className={styles.h3}>Reopened</h3>
+      <h3 className={styles.h3}>Reopened, newest first</h3>
       {!h.read.marks ? (
         <p className={styles.note}>PoolGuard&apos;s logs could not be read.</p>
       ) : h.reopens.length === 0 ? (
         <p className={styles.note}>No pool has been reopened yet.</p>
       ) : (
         <ul className={styles.list}>
-          {[...h.reopens].reverse().map((r) => (
+          {h.reopens.map((r) => (
             <li key={`${r.tx}-${r.logIndex}`} className={styles.rowHead} data-row="reopen">
               <span className={styles.when}>{utc(r.at)}</span>
               <span className={styles.mono}>pool {short(r.poolId)}</span>

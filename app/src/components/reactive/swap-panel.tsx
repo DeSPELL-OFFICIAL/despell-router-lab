@@ -36,7 +36,8 @@ export function SwapPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void }
     boardRef.current = board;
   }, [board]);
 
-  const gate = boardGate(board, live.boardFailing, live.now || (board?.receivedAt ?? 0), run.busy);
+  // The typed text decides: an amount that does not parse, or a board read for another amount, is not quoted.
+  const gate = boardGate(board, live.boardFailing, live.now || (board?.receivedAt ?? 0), run.busy, parseUsdc(text));
   const quote = gate.state === "ok" && board ? bestQuote(board) : null;
   const lacks = swapLacks(wallet, amountIn);
   const enabled = Boolean(account && rightNetwork && wallet && quote && !lacks && !run.frozen);

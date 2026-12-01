@@ -44,7 +44,8 @@ export function useBoard(platform: Platform, amountIn: bigint) {
     queryClient.setQueryData(keys.board(platform, amountIn), board);
     return board;
   }, [read, queryClient, platform, amountIn]);
-  const board = q.data && q.data.amountIn === amountIn ? q.data : (q.data ?? null);
+  // While a new amount is read, the last board stays on screen; it may be for the old amount, and boardGate does not quote it.
+  const board = q.data ?? null;
   return { board, failing: q.isError || (q.isFetched && q.failureCount > 0 && q.isRefetchError), error: q.error, fresh, receivedAt: q.dataUpdatedAt };
 }
 

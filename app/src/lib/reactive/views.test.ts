@@ -6,7 +6,7 @@ import { checkFor, gasLimits, simulationState, TANK_GAS_LEFT, type Shared } from
 import { cancelledLine, errorText } from "./error-text";
 import { board, fresh, narrowed, OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
 import { LIQUIDITY_ETH } from "./owner-plan";
-import { actionOfStep, buildOwnerPlan, ownerCard, ownerLacks, priceSource } from "./owner-view";
+import { actionOfStep, buildOwnerPlan, FIRST_START, ownerCard, ownerLacks, priceSource } from "./owner-view";
 import { passedOnce, type PoolTrace } from "./pool-trace";
 import type { Params } from "./reads";
 import { decodeRevert, type Simulated } from "./simulate";
@@ -91,8 +91,11 @@ describe("the owner's cards", () => {
     expect(card.route?.note).toBe("trial 1 USDC");
     expect(JSON.stringify(card.check)).toContain("loses at most 2.5%, and the fee is at most 1%");
   });
-  it("open: without a readable starting price there is nothing to sign", () => {
-    expect(() => buildOwnerPlan(PLATFORM, OWNER, { do: "open" }, null, { board: board([]), params: PARAMS }, T)).toThrow(/starting price/u);
+  it("open: the first pool starts at the platform's first price; a later one copies it, or waits for it", () => {
+    const first = buildOwnerPlan(PLATFORM, OWNER, { do: "open" }, null, { board: board([]), params: PARAMS }, T);
+    expect(first.facts).toMatchObject({ action: "open", sqrtPriceX96: FIRST_START });
+    const card = ownerCard({ platform: PLATFORM, board: board([]), params: PARAMS, action: { do: "open" }, pool: null, phase: { kind: "idle" }, gate: { state: "ok" }, connected: true, lacks: null, prepared: null, prepError: null, stale: false });
+    expect(card.route?.note).toBe("start 1,650.83 USDC/ETH");
     expect(() => buildOwnerPlan(PLATFORM, OWNER, { do: "open" }, null, { board: board([pool(0, { sqrtPriceX96: 0n })]), params: PARAMS }, T)).toThrow(/starting price/u);
     expect(priceSource(board([pool(1)]))).toBeNull();
   });
@@ -120,6 +123,7 @@ describe("the owner's cards", () => {
       for (const used of [21_000n, 150_000n, 600_000n]) {
         const [limit] = gasLimits({ plan, sim: { ok: true, planId: plan.id, block: 1n, ethDelta: 0n, usdcDelta: 0n, gas: [used], gasPrice: 1n } });
         expect(((limit! - used) * 63n) / 64n).toBeGreaterThanOrEqual(TANK_GAS_LEFT);
+        expect(limit).toBeGreaterThanOrEqual(600_000n);
       }
     }
   });
@@ -148,7 +152,7 @@ describe("the watch", () => {
     expect(watchLine(ok, false).tone).toBe("ok");
     expect(watchLine({ ...ok, guardDebt: 1n }, false)).toMatchObject({ tone: "stop", title: "Watch stopped: a pool that changes now is not swapped through" });
     expect(watchLine({ ...ok, reflexDebt: 1n }, false).tone).toBe("stop");
-    expect(watchLine({ ...ok, reflexDebt: 1n }, false).detail).toContain("pays its own debt from the next lREACT");
+    expect(watchLine({ ...ok, reflexDebt: 1n }, false).detail).toContain("pays its own debt from the next lREACT the watch's faucet sends it, or anyone can call coverDebt()");
     expect(watchLine({ ...ok, guardDebt: 1n }, false).detail).not.toContain("lREACT");
     expect(watchLine({ ...ok, reflexFunds: 0n }, false).tone).toBe("warn");
     expect(watchLine({ ...ok, reflexDebt: null, reflexFunds: null }, false).title).toBe("Watch partly checked");

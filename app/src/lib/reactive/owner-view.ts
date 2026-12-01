@@ -4,6 +4,7 @@ import type { ContestGate } from "@/lib/swap/view";
 import { BOARD_MAX_AGE_MS, isOpenPool, poolName, usdcPerEth, type Board, type Pool } from "./board";
 import { checkFor, commonDetail, costOf, simulationState, statusPill, toYou, type CheckParts, type Prepared, type Shared } from "./card";
 import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan, decodeOwnerPlan, LIQUIDITY_ETH } from "./owner-plan";
+import { sqrtPriceAtTick } from "./ticks";
 import { FAIR_FEE, HIGH_FEE, type Now, type StepId } from "./owner";
 import type { Facts, FeeFacts, LiquidityFacts, OpenFacts, Plan, TestFacts, WithdrawFacts } from "./plan";
 import { CHAIN_NAME, type Platform } from "./platform";
@@ -62,12 +63,26 @@ export function actionOfStep(step: StepId): OwnerAction | null {
 /** The first pool on the hook, whose price a new pool starts at. */
 export const priceSource = (board: Board | null): Pool | null => board?.pools.find((p) => p.index === 0) ?? null;
 
+/** Where the hook's first pool starts: tick -202230, about 1650.83 USDC per ETH (reactive/platform-interface.md). */
+export const FIRST_START = sqrtPriceAtTick(-202_230);
+
+/**
+ * The price a new pool starts at: the first pool's, or FIRST_START while the hook has no pool at all. Null when there
+ * is a first pool but its price could not be read: nothing is guessed then.
+ */
+export function startPrice(board: Board | null): { sqrtPriceX96: bigint; copied: boolean } | null {
+  if (!board) return null;
+  if (board.total === 0) return { sqrtPriceX96: FIRST_START, copied: false };
+  const first = priceSource(board);
+  return first && first.sqrtPriceX96 > 0n ? { sqrtPriceX96: first.sqrtPriceX96, copied: true } : null;
+}
+
 export function buildOwnerPlan(platform: Platform, account: `0x${string}`, action: OwnerAction, pool: Pool | null, at: { board: Board; params: Params }, nowSec: number): OwnerPlan {
   switch (action.do) {
     case "open": {
-      const from = priceSource(at.board);
-      if (!from || from.sqrtPriceX96 <= 0n) throw new Error("the starting price could not be read from the first pool");
-      return buildOpenPlan(platform, account, { sqrtPriceX96: from.sqrtPriceX96, fee: FAIR_FEE, watchFee: at.params.watchFee }, nowSec);
+      const start = startPrice(at.board);
+      if (!start) throw new Error("the starting price could not be read from the first pool");
+      return buildOpenPlan(platform, account, { sqrtPriceX96: start.sqrtPriceX96, fee: FAIR_FEE, watchFee: at.params.watchFee }, nowSec);
     }
     case "liquidity":
       return buildLiquidityPlan(account, needPool(pool), LIQUIDITY_ETH, nowSec);
@@ -121,7 +136,7 @@ function wordsFor(s: OwnerState): Words {
   const watch: SignCardProps["sends"] = { amount: `-${fee}`, token: "ETH", note: "watch fee, to WatchTank" };
   switch (action.do) {
     case "open": {
-      const from = priceSource(s.board);
+      const from = startPrice(s.board);
       const start = from ? usdcPerEth(from.sqrtPriceX96) : null;
       // Route notes do not wrap: kept short enough for a phone. The full price is in the details.
       const routeNote = start === null ? "no starting price" : `start ${start.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC/ETH`;
@@ -180,7 +195,9 @@ export function ownerCard(s: OwnerState): OwnerCardModel {
         ...d.lines,
         ...pool,
         ["Sends", `${fmtEth(d.sendsEth)} ETH`],
-        ...(facts.action === "open" ? ([["Starting price", price(facts.sqrtPriceX96)], ["Starting fee", fmtFee(facts.fee)]] as const) : []),
+        ...(facts.action === "open"
+          ? ([["Starting price", `${price(facts.sqrtPriceX96)}${startPrice(s.board)?.copied === false ? " · no pool to copy yet: the platform's first price" : " · the first pool's"}`], ["Starting fee", fmtFee(facts.fee)]] as const)
+          : []),
         ...(facts.action === "fee" ? ([["Fee", `${fmtFee(facts.oldFee)} → ${fmtFee(facts.fee)}`]] as const) : []),
         ...(facts.action === "test" && s.params
           ? ([["Passes if", `a ${fmtUsdc(s.params.trialUsdc)} USDC trial loses at most ${s.params.maxLossBps / 100}%, and the fee is at most ${fmtFee(s.params.maxFee)}`]] as const)

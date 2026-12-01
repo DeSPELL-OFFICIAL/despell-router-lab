@@ -218,7 +218,13 @@ export function bestQuote(board: Board): Quote | null {
   return best ? { pool: best, amountIn: board.amountIn, expectedOut: best.pays, block: board.block } : null;
 }
 
-export function boardGate(board: Board | null, failing: boolean, nowMs: number, signing = false): ContestGate {
+/**
+ * Whether the card may quote. `wanted`, when given, is the amount typed now (null: the text is not an amount): a board
+ * read for another amount, kept on screen while the new one is read, is never quoted.
+ */
+export function boardGate(board: Board | null, failing: boolean, nowMs: number, signing = false, wanted?: bigint | null): ContestGate {
+  if (wanted === null) return { state: "hold", title: "Enter an amount", items: "· more than 0, with at most 6 decimals" };
+  if (board && wanted !== undefined && board.amountIn !== wanted) return { state: "pending", label: "a quote for this amount" };
   if (!board) return failing ? { state: "hold", title: "Could not read the pools", items: "· nothing is quoted until PoolGuard answers" } : { state: "pending", label: "the pools" };
   // While signing, the read right before each transaction decides, not the polling's age.
   if (failing || (!signing && nowMs - board.receivedAt > BOARD_MAX_AGE_MS)) return { state: "pending", label: "a fresh read of the pools" };

@@ -135,8 +135,10 @@ export async function loadHistory(places: HistoryPlaces, fetcher: Fetch = fetch,
         return h;
       },
     };
+    // Windows are cut from the watch's first block; only the last LASNA_WINDOWS are asked, and none backwards.
+    const lasnaFrom: GetLogs = async (q) => (q.toBlock < lasnaStart ? [] : lasnaLogs({ ...q, fromBlock: q.fromBlock < lasnaStart ? lasnaStart : q.fromBlock }));
     const history = await readHistory(
-      { base: { getLogs: baseLogs, head: async () => head, window: head - places.fromBlock + 1n }, lasna: { ...lasna, getLogs: (q) => lasnaLogs({ ...q, fromBlock: q.fromBlock < lasnaStart ? lasnaStart : q.fromBlock }) } },
+      { base: { getLogs: baseLogs, head: async () => head, window: head - places.fromBlock + 1n }, lasna: { ...lasna, getLogs: lasnaFrom } },
       places,
     );
     if (lasnaStart > places.lasnaFromBlock) history.gaps.push(`reactions on Reactive Lasna before block ${lasnaStart} (not read)`);
@@ -156,10 +158,13 @@ export async function loadHistory(places: HistoryPlaces, fetcher: Fetch = fetch,
     }
     return { ok: true, history, readAt: nowMs(), source: used };
   };
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([run(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the chains took too long to answer")), WHOLE_MS))]);
+    return await Promise.race([run(), new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("the chains took too long to answer")), WHOLE_MS)))]);
   } catch (error) {
     return { ok: false, why: (error instanceof Error ? error.message : String(error)).split("\n")[0].slice(0, 160), readAt: nowMs() };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

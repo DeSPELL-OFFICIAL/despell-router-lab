@@ -57,6 +57,11 @@ describe("the board's gate", () => {
   it("age does not close it between a plan's transactions; a failing read still does", () => {
     expect(boardGate(open, false, 1_000 + BOARD_MAX_AGE_MS * 10, true)).toEqual({ state: "ok" });
     expect(boardGate(open, true, 1_000, true).state).toBe("pending");
+    // The amount typed now: a board for another amount waits, and text that is not an amount holds.
+    expect(boardGate(open, false, 1_000, false, open.amountIn)).toEqual({ state: "ok" });
+    expect(boardGate(open, false, 1_000, false, open.amountIn * 2n)).toEqual({ state: "pending", label: "a quote for this amount" });
+    expect(boardGate(open, false, 1_000, false, null)).toMatchObject({ state: "hold", title: "Enter an amount" });
+    expect(boardGate(null, false, 1_000, false, null)).toMatchObject({ state: "hold", title: "Enter an amount" });
   });
   it("says why there is no route", () => {
     expect(boardGate(board([narrowed(0, 5)]), false, 1_000)).toMatchObject({ state: "hold", title: "No route", items: "· the pool that could fill this is left out" });

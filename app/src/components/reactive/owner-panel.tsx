@@ -7,7 +7,7 @@ import { SignCard, type Outcome } from "@/components/sign-card/sign-card";
 import { findPool, poolName, poolsOf, type Pool, type Quote } from "@/lib/reactive/board";
 import { revertedBox } from "@/lib/reactive/card";
 import { logClient, readClient } from "@/lib/reactive/clients";
-import { lateReasons, MARK_LATE_SECONDS, markWaitLine, ownerNow, STEP_TITLE, STEP_WHAT, STEPS, stepStates, type Now, type OwnerFacts, type StepId } from "@/lib/reactive/owner";
+import { lateReasons, MARK_LATE_SECONDS, markWaitLine, ownerNow, readingProblem, STEP_TITLE, STEP_WHAT, STEPS, stepStates, type Now, type OwnerFacts, type StepId } from "@/lib/reactive/owner";
 import { openedPoolOf } from "@/lib/reactive/owner-plan";
 import { actionFor, actionOfFacts, buildOwnerPlan, chainNow, ownerCard, ownerGate, ownerLacks, refusalSeen, type OwnerAction } from "@/lib/reactive/owner-view";
 import { txUrl } from "@/lib/reactive/platform";
@@ -142,7 +142,7 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
         </label>
       ) : null}
       <Steps states={states} at={at} pool={pool} boardTime={clock} />
-      <NowPanel at={at} pool={pool} clock={clock} />
+      <NowPanel at={at} pool={pool} clock={clock} stuck={readingProblem({ board: board !== null, boardFailing: live.boardFailing, pool: pool !== null, poolRead: owner.data !== undefined, poolError: owner.error })} />
       {at.kind === "step" && at.step === "mark" && pool ? (
         <section className={styles.panel} data-tone="wait" data-row="mark-wait">
           <h3>Waiting for the mark</h3>
@@ -251,9 +251,17 @@ function Steps({ states, at, pool, boardTime }: { states: ReturnType<typeof step
   );
 }
 
-function NowPanel({ at, pool, clock }: { at: Now; pool: Pool | null; clock: number }) {
+function NowPanel({ at, pool, clock, stuck }: { at: Now; pool: Pool | null; clock: number; stuck: { title: string; next: string } | null }) {
   if (at.kind === "connect") return <p className={styles.help}>Connect a wallet: every step is signed by you, on Base Sepolia.</p>;
   if (at.kind === "switch") return <p className={styles.help}>Switch your wallet to Base Sepolia.</p>;
+  if (at.kind === "reading" && stuck) {
+    return (
+      <section className={styles.panel} data-tone="stop" data-row="read-failed">
+        <h3>{stuck.title}</h3>
+        <p>Next: {stuck.next}</p>
+      </section>
+    );
+  }
   if (at.kind === "reading") return <p className={styles.help}>Reading your pool from the chain…</p>;
   if (at.kind !== "step" || !at.wait) return null;
   return (
