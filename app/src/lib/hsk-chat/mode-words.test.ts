@@ -37,9 +37,9 @@ describe("what the model is told about simulated and not deployed", () => {
 
   it("never says a live fee did not move", () => {
     const note = (status: string) => view(mode("live", "deployed", "deployed"), "settle_and_record", { settle: { status }, record: { status: "waiting_settlement" } }).note;
-    for (const status of ["unknown", "not_deployed"]) expect(note(status)).toBe("nothing was settled yet");
+    for (const status of ["unknown", "not_deployed", "ready"]) expect(note(status)).not.toMatch(/move/);
     expect(note("simulated")).toContain("no fee moved");
-    expect(note("ready")).toContain("nothing has been sent yet");
+    expect(note("ready")).toContain("not known here");
   });
 
   it("never calls the numbers of a stand-in card real", () => {

@@ -111,8 +111,13 @@ describe("words say only what happened", () => {
     const settle = (status: string, record: string) =>
       modelView({ ok: true, card: { kind: "settle_and_record", settle: { status }, record: { status: record }, badges: [] } } as unknown as ToolAnswer);
     for (const s of ["simulated", "not_deployed"]) expect(settle(s, "not_deployed")).toMatchObject({ feeSettled: false, recorded: false, note: expect.stringMatching(/nothing (was )?settled/) });
-    // Ready is a transaction to send, not one that was sent.
-    expect(settle("ready", "ready")).toMatchObject({ feeSettled: false, recorded: false, note: expect.stringMatching(/ready to send/) });
+    // What the person sent from the card since never comes here: neither that it was nor that it was not.
+    for (const [s, r] of [["ready", "waiting_settlement"], ["ready", "ready"], ["unknown", "waiting_settlement"]] as const) {
+      const view = settle(s, r);
+      expect(view).toMatchObject({ feeSettled: "not known here", recorded: "not known here", note: "the person sends from the card what is ready: the card shows whether it was sent, that is not known here" });
+    }
+    expect(settle("simulated", "ready")).toMatchObject({ feeSettled: false, recorded: "not known here", note: expect.stringMatching(/^nothing was settled: the payment is simulated.*card shows whether it was sent/) });
+    expect(SYSTEM).toMatch(/feeSettled or recorded is not true/);
     expect(SYSTEM).toContain("feeSettled");
   });
 

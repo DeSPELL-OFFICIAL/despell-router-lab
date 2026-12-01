@@ -8,7 +8,7 @@ import { LAB_CHAINS, makeWagmiConfig } from "@/components/wallet/config";
 import { checkPaymentToSign, checkSettled, checkSettleTx, RECORD_ABI, SETTLE_ABI } from "@/lib/hsk-chat/checks";
 import { NO_TXS, type PayPhase, type Prepared } from "@/lib/hsk-chat/payment-steps";
 import type { Hex, OffersCard, PaymentCard, SettleCard, TxRequest, VerdictCard } from "@/lib/hsk-chat/types";
-import { payButton, recordButton, settleNote, SettleView, type CardContext } from "./cards";
+import { payButton, recordButton, settleNote, SettleView, signChainOf, type CardContext } from "./cards";
 
 /*
   The cards with a live HSP payment: signing and settling on the payment's own
@@ -115,6 +115,22 @@ describe("the settlement", () => {
     expect(settleNote(settleCard(), undefined)).not.toContain("undefined");
   });
 
+  it("has no button for a signature that was not verified, and says so when this page has not the network", () => {
+    expect(draw({ ...settleCard(), signer: { address: BUYER, verified: false } })).not.toContain("send-settle");
+    const far = { ...verdict, typedData: { ...verdict.typedData, message: { ...MESSAGE, settlementChainId: "133" } } } as VerdictCard;
+    const html = draw(settleCard(settleTx({ ...MESSAGE, settlementChainId: "133" }), { chain: { id: 133, name: "HashKey Chain Testnet" } }), { verdict: far, payment: { ...payment, settlement: { ...payment.settlement, chainId: 133 } } });
+    expect(html).toContain("This page cannot switch your wallet to chain 133.");
+    expect(html.match(/<button[^>]*data-action="send-settle"[^>]*>/)?.[0]).toContain("disabled");
+  });
+
+  it("offers to read it again only where it could not be read, and a signature was reported", () => {
+    const unread = settleCard(null, { status: "unknown" });
+    expect(draw(unread, { verdictSig: SIG })).toContain('data-action="ask-settlement"');
+    expect(draw(unread)).not.toContain("ask-settlement");
+    for (const c of [settleCard(), settleCard(null, { status: "not_deployed" }), settleCard(null, { status: "simulated" })]) expect(draw(c, { verdictSig: SIG })).not.toContain("ask-settlement");
+    expect(draw(settleCard(null, { status: "simulated" }))).not.toMatch(/allowed/);
+  });
+
   it("switches to the settlement's network, and is never offered again once sent", () => {
     const s = { hasAccount: true, checkOk: true, sim: "passed" as const, onChain: false, sending: false, done: false, chainName: "Sepolia", sendLabel: "Send settlement" };
     expect(recordButton(s)).toEqual({ kind: "switch", label: "Switch to Sepolia", disabled: false });
@@ -164,6 +180,13 @@ describe("the payment's button", () => {
     expect(checkPaymentToSign(prep, payment, offers, BUYER)).toEqual({ ok: true, problems: [] });
     const elsewhere = { ...prep, typedData: { ...prep.typedData, domain: { ...prep.typedData.domain, chainId: 8453 } } };
     expect(checkPaymentToSign(elsewhere, payment, offers, BUYER).ok).toBe(false);
+  });
+
+  it("names a network to switch to only for a live request that passed its check", () => {
+    expect(signChainOf({ kind: "prepared", prep }, true, false)).toBe(11155111);
+    expect(signChainOf({ kind: "prepared", prep }, false, false)).toBeNull();
+    expect(signChainOf({ kind: "prepared", prep }, true, true)).toBeNull();
+    expect(signChainOf({ kind: "idle" }, true, false)).toBeNull();
   });
 
   it("says why a request cannot be signed", () => {

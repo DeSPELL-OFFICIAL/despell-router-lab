@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkPaymentAgain, finalizePayment, MAX_MISSES, MIN_WAIT_MS, nextOf, NO_TXS, POLL_MS, preparePayment, StepError, submitPayment, waitForPayment, type Held, type PayIo, type PayPhase, type Prepared } from "./payment-steps";
+import { checkPaymentAgain, finalizePayment, MAX_MISSES, MIN_WAIT_MS, nextOf, NO_TXS, POLL_MS, preparePayment, QUOTE_MS, StepError, submitPayment, waitForPayment, type Held, type PayIo, type PayPhase, type Prepared } from "./payment-steps";
 import type { Hex } from "./types";
 
 /*
@@ -189,6 +189,19 @@ describe("after signing", () => {
     const expired = setup({ hsp_finalize: [new StepError("quote_expired", "The HSP quote expired.")], hsp_status: [{ stage: "quote-expired" }] }, { held: { confirmed: null } });
     await finalizePayment(expired.io, expired.held, "100000");
     expect(expired.last()).toEqual({ kind: "error", message: "The HSP quote expired." });
+  });
+
+  it("offers a new request for a signature it does not hold only once that quote has expired", async () => {
+    const t = setup({ hsp_status: [{ stage: "finalized", payment: null }] }, { held: { prep: null, signature: null, confirmed: null } });
+    await checkPaymentAgain(t.io, t.held);
+    expect(t.last()).toMatchObject({ kind: "stopped", message: expect.stringContaining("Check again in five minutes") });
+    await t.io.sleep(QUOTE_MS - 1);
+    await checkPaymentAgain(t.io, t.held);
+    expect(t.last().kind).toBe("stopped");
+    await t.io.sleep(1);
+    await checkPaymentAgain(t.io, t.held);
+    expect(t.last()).toMatchObject({ kind: "error", message: expect.stringContaining("Prepare it again") });
+    expect(t.actions()).not.toContain("hsp_prepare");
   });
 
   it("never says where the payment is when it could not be asked", async () => {
