@@ -21,7 +21,7 @@ describe("open tracks", () => {
   });
 
   it("leaves the open paths and unrelated ones alone", () => {
-    for (const path of ["/hsk", "/hsk/proof", "/reactive", "/api/hsk/chat", "/api/hsk/tools/seller_offers", "/icon.svg", "/", "/cards", "/swapper", "/hsk/cmc", "/nope", "/%E0%A4%A"]) {
+    for (const path of ["/hsk", "/hsk/proof", "/reactive", "/reactive/proof", "/api/reactive/trace", "/api/hsk/chat", "/api/hsk/tools/seller_offers", "/icon.svg", "/", "/cards", "/swapper", "/hsk/cmc", "/nope", "/%E0%A4%A"]) {
       expect(closedPath(path), path).toBe(false);
     }
   });

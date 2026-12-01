@@ -11,7 +11,7 @@
 export const TRACK_PATHS = {
   hsk: ["/hsk", "/api/hsk"],
   home: [],
-  reactive: ["/reactive"],
+  reactive: ["/reactive", "/api/reactive"],
   xlayer: ["/xlayer"],
   ethglobal: ["/ethglobal"],
   cmc: ["/cmc"],

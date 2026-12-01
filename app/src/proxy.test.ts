@@ -47,7 +47,7 @@ describe("proxy", () => {
   });
 
   it("lets other paths through", () => {
-    for (const path of ["/icon.svg", "/nope", "/hskx", "/reactive"]) expect(proxy(new NextRequest(SITE + path)).headers.get("x-middleware-next"), path).toBe("1");
+    for (const path of ["/icon.svg", "/nope", "/hskx", "/reactive", "/reactive/proof", "/api/reactive/trace"]) expect(proxy(new NextRequest(SITE + path)).headers.get("x-middleware-next"), path).toBe("1");
   });
 
   it("keeps track names out of the matcher, which Next publishes to browsers", () => {

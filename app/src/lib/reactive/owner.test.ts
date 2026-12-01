@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+import { fresh, narrowed, OWNER, pool, T } from "./fixture";
+import { FAIR_FEE, HIGH_FEE, lateReasons, markWaitLine, OUTCOMES, outcomeOf, ownerNow, stepStates, type OwnerFacts } from "./owner";
+
+const passes = { outcome: "Passed", retryAt: null, lossBps: 10 } as const;
+const facts = (over: Partial<OwnerFacts> = {}): OwnerFacts => ({
+  account: OWNER,
+  rightNetwork: true,
+  ready: true,
+  pool: fresh(2, { mark: { change: 1 } }),
+  fillsTrial: true,
+  feeCap: 10_000,
+  now: T,
+  preview: passes,
+  passedOnce: false,
+  refusalSeen: false,
+  ...over,
+});
+const step = (f: OwnerFacts) => {
+  const n = ownerNow(f);
+  return n.kind === "step" ? n.step : n.kind;
+};
+const open = (change: number, lpFee = FAIR_FEE) => pool(2, { change, lpFee });
+/** The fee went up and Reactive has not answered. */
+const changed = pool(2, { change: 2, lpFee: HIGH_FEE, mark: { change: 1 } });
+const closedHigh = narrowed(2, 1, { change: 2, lpFee: HIGH_FEE });
+const closedFair = narrowed(2, 9, { change: 3, lpFee: FAIR_FEE });
+
+describe("the owner's scenario, step by step", () => {
+  it("walks the whole path from what the chain says", () => {
+    expect(step(facts({ account: null }))).toBe("connect");
+    expect(step(facts({ rightNetwork: false }))).toBe("switch");
+    expect(step(facts({ ready: false }))).toBe("reading");
+    expect(step(facts({ pool: null, fillsTrial: null }))).toBe("open");
+    expect(step(facts({ fillsTrial: null }))).toBe("reading");
+    expect(step(facts({ fillsTrial: false }))).toBe("liquidity");
+    expect(step(facts())).toBe("first-test");
+    expect(step(facts({ pool: open(1) }))).toBe("raise");
+    expect(step(facts({ pool: changed }))).toBe("mark");
+    expect(step(facts({ pool: closedHigh }))).toBe("refuse");
+    expect(step(facts({ pool: closedHigh, refusalSeen: true }))).toBe("restore");
+    expect(step(facts({ pool: closedFair, refusalSeen: true }))).toBe("retest");
+    expect(step(facts({ pool: open(3), refusalSeen: true }))).toBe("finished");
+  });
+
+  it("setting the fee back does not open the pool: the mark stays until the test passes", () => {
+    const f = facts({ pool: closedFair, preview: { outcome: "NotStable", retryAt: T + 20, lossBps: 0 } });
+    expect(step(f)).toBe("retest");
+    expect(stepStates(f).retest).toBe("now");
+  });
+
+  it("every step before the current one is done, and the rest wait", () => {
+    expect(stepStates(facts({ pool: open(1) }))).toEqual({ open: "done", liquidity: "done", "first-test": "done", raise: "now", mark: "later", refuse: "later", restore: "later", retest: "later" });
+  });
+
+  it("does not call the test passed, or the refusal seen, when nobody vouches for it", () => {
+    const raisedFirst = facts({ pool: closedHigh, refusalSeen: true });
+    expect(stepStates(raisedFirst)["first-test"]).toBe("later");
+    expect(stepStates({ ...raisedFirst, passedOnce: null })["first-test"]).toBe("unknown");
+    expect(stepStates({ ...raisedFirst, passedOnce: true })["first-test"]).toBe("done");
+    expect(stepStates(facts({ pool: closedFair })).refuse).toBe("unknown");
+  });
+});
+
+describe("waiting for the test", () => {
+  const wait = (f: OwnerFacts) => {
+    const n = ownerNow(f);
+    return n.kind === "step" ? n.wait : null;
+  };
+  it("counts down by the chain's clock", () => {
+    expect(wait(facts({ preview: { outcome: "NotStable", retryAt: T + 25, lossBps: 0 } }))).toBe("quiet time: 25 s left");
+    expect(wait(facts({ preview: { outcome: "NotStable", retryAt: T, lossBps: 0 } }))).toBe("quiet time: almost over");
+    expect(wait(facts())).toBeNull();
+  });
+  it("an unreported change comes before the quiet time", () => {
+    const f = facts({ pool: narrowed(2, 9, { change: 3, lpFee: FAIR_FEE, mark: { change: 2 } }), preview: { outcome: "NotReported", retryAt: null, lossBps: 0 } });
+    expect(wait(f)).toBe("waiting for Reactive to report the newest change");
+  });
+  it("gives the contract's reason when it is not about time, and never passes on an unknown answer", () => {
+    expect(wait(facts({ preview: { outcome: "LossTooHigh", retryAt: null, lossBps: 900 } }))).toBe("the trial trade lost too much");
+    expect(outcomeOf(99)).toBe("Unknown");
+    expect(wait(facts({ preview: { outcome: outcomeOf(99), retryAt: null, lossBps: 0 } }))).toContain("does not know");
+    expect(wait(facts({ preview: null }))).toBe("reading the test");
+    expect(OUTCOMES.indexOf("Passed")).toBe(0);
+  });
+});
+
+describe("a late mark", () => {
+  it("is never called done or promised", () => {
+    expect(markWaitLine(4)).toBe("No mark yet · 4 s since the change.");
+    expect(markWaitLine(null)).toBe("No mark yet.");
+  });
+  it("names only what was read to be wrong", () => {
+    const fine = { guardDebt: 0n, guardFunds: 1n, reflexDebt: 0n, reflexFunds: 1n };
+    expect(lateReasons(fine)).toEqual([]);
+    expect(lateReasons({ ...fine, guardDebt: 1n })[0]).toContain("owes the callback proxy");
+    expect(lateReasons({ ...fine, guardFunds: 0n })[0]).toContain("no ETH left");
+    expect(lateReasons({ ...fine, reflexDebt: 1n })[0]).toContain("owes the Reactive network");
+    expect(lateReasons({ ...fine, reflexFunds: 0n })[0]).toContain("no lREACT left");
+    expect(lateReasons({ ...fine, reflexDebt: null, reflexFunds: null })).toEqual([]);
+    expect(lateReasons(null)[0]).toContain("could not be read");
+  });
+});
