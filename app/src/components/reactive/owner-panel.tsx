@@ -2,9 +2,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import type { Hex } from "viem";
 import { SignCard, type Outcome } from "@/components/sign-card/sign-card";
-import { findPool, poolName, poolsOf, type Pool, type Quote } from "@/lib/reactive/board";
+import { holdsOwnPools, ownPool, poolName, poolsOf, type Pool, type Quote } from "@/lib/reactive/board";
 import { revertedBox } from "@/lib/reactive/card";
 import { logClient, readClient } from "@/lib/reactive/clients";
 import { lateReasons, MARK_LATE_SECONDS, markWaitLine, ownerNow, readingProblem, STEP_TITLE, STEP_WHAT, STEPS, stepStates, type Now, type OwnerFacts, type StepId } from "@/lib/reactive/owner";
@@ -12,7 +11,7 @@ import { openedPoolOf } from "@/lib/reactive/owner-plan";
 import { actionFor, actionOfFacts, buildOwnerPlan, chainNow, ownerCard, ownerGate, ownerLacks, refusalSeen, type OwnerAction } from "@/lib/reactive/owner-view";
 import { txUrl } from "@/lib/reactive/platform";
 import { passedOnce } from "@/lib/reactive/pool-trace";
-import { readOwnPositions, readPositionIds } from "@/lib/reactive/reads";
+import { readOwnPositions, readPositionRanges } from "@/lib/reactive/reads";
 import { LOG_WINDOW } from "@/lib/reactive/rpc";
 import type { RunOutcome } from "@/lib/reactive/run";
 import { refusedByGuard } from "@/lib/reactive/simulate";
@@ -50,14 +49,17 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
   const [withdrawing, setWithdrawing] = useState(false);
 
   const mine = poolsOf(board, account);
-  const newest = mine.reduce<Pool | null>((a, b) => (a === null || b.index > a.index ? b : a), null);
-  const pool = another ? null : (findPool(board, chosen as Hex | null) ?? newest);
+  // Only one of the visitor's own pools, whatever this browser stored.
+  const pool = another ? null : ownPool(mine, chosen);
+  // With more pools than the board reads at once, "no pool here" is only true once the visitor's own are on it: before
+  // that the path does not offer to open (and pay the watch fee for) another.
+  const ownPools = board !== null && holdsOwnPools(board, live.ownPositions);
   const owner = useOwnerRead(platform, pool ? { id: pool.id, key: pool.key } : null, params?.trialUsdc ?? null, true);
   const trace = usePoolTrace(platform, pool?.id ?? null, 5_000);
   const [seenAt, setSeenAt] = useStored(pool ? `refused:${pool.id.toLowerCase()}` : null);
   const positions = useQuery({
     queryKey: ["reactive-positions", pool?.id, account],
-    queryFn: async () => readOwnPositions(readClient, account!, await readPositionIds(logClient, pool!.id, pool!.openedAtBlock, LOG_WINDOW)),
+    queryFn: async () => readOwnPositions(readClient, account!, await readPositionRanges(logClient, pool!.id, pool!.openedAtBlock, LOG_WINDOW)),
     enabled: pool !== null && account !== null,
     refetchInterval: 15_000,
     retry: 1,
@@ -67,7 +69,7 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
   const facts: OwnerFacts = {
     account,
     rightNetwork,
-    ready: board !== null && params !== null && wallet !== null,
+    ready: board !== null && params !== null && wallet !== null && ownPools,
     pool,
     fillsTrial: pool ? (owner.data?.fillsTrial ?? null) : null,
     feeCap: params?.maxFee ?? 0,
@@ -78,14 +80,15 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
   };
   const at = ownerNow(facts);
   const states = stepStates(facts);
-  const positionIds = positions.data ?? [];
+  const held = positions.data ?? [];
+  const positionIds = held.map((p) => p.id);
   const action: OwnerAction | null = withdrawing && positionIds.length > 0 ? { do: "withdraw", tokenIds: positionIds } : actionFor(at);
   const gate = ownerGate(board, live.boardFailing, now || (board?.receivedAt ?? 0), run.busy);
   const lacks = action ? ownerLacks(action, wallet, params) : null;
   const prep = usePrepared(
     platform,
     ["owner", account, actionKey(action), pool?.id ?? "new", pool?.change, pool?.lpFee, params?.watchFee.toString()],
-    (nowSec) => buildOwnerPlan(platform, account!, action!, pool, { board: board!, params: params! }, nowSec),
+    (nowSec) => buildOwnerPlan(platform, account!, action!, pool, { board: board!, params: params!, positions: held }, nowSec),
     Boolean(account && rightNetwork && action && board && params && wallet && gate.state === "ok" && !lacks && !run.frozen),
   );
   const phase = run.shownPhase(prep.preparedAt);
@@ -142,7 +145,7 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
         </label>
       ) : null}
       <Steps states={states} at={at} pool={pool} boardTime={clock} />
-      <NowPanel at={at} pool={pool} clock={clock} stuck={readingProblem({ board: board !== null, boardFailing: live.boardFailing, pool: pool !== null, poolRead: owner.data !== undefined, poolError: owner.error })} />
+      <NowPanel at={at} pool={pool} clock={clock} stuck={readingProblem({ board: board !== null, boardFailing: live.boardFailing, ownPools, ownFailing: live.ownFailing, pool: pool !== null, poolRead: owner.data !== undefined, poolError: owner.error })} />
       {at.kind === "step" && at.step === "mark" && pool ? (
         <section className={styles.panel} data-tone="wait" data-row="mark-wait">
           <h3>Waiting for the mark</h3>
@@ -314,7 +317,7 @@ function Refuse({ pool, run, onSeen }: { pool: Pool; run: ReturnType<typeof useR
         check={check}
         signLabel="Swap"
         sign={{ simulation: model.simulation, busy: run.busy, onSign: () => undefined }}
-        prerequisite={live.walletStep(() => undefined) ?? undefined}
+        prerequisite={phase.kind === "unconfirmed" ? { label: run.rechecking ? "Checking…" : "Check again", onClick: () => void run.recheck(), busy: run.rechecking } : (live.walletStep(() => undefined) ?? undefined)}
         outcome={
           phase.kind === "reverted" || phase.kind === "done"
             ? { received: { amount: phase.kind === "reverted" ? "0" : "see transaction", token: phase.kind === "reverted" ? "ETH" : "", note: phase.kind === "reverted" ? "your USDC stayed in your wallet" : undefined }, tx: { hash: phase.hash, href: txUrl(phase.hash) } }
@@ -322,11 +325,11 @@ function Refuse({ pool, run, onSeen }: { pool: Pool; run: ReturnType<typeof useR
         }
         notice={run.note ?? undefined}
       />
-      {phase.kind === "idle" && refused && prepared ? (
+      {phase.kind === "idle" && refused && prepared && !prep.stale ? (
         <div className={styles.actions}>
           {/* The path moves on only from [Next: set the fee back], so the chain's refusal stays on screen until then. */}
           {/* Buttons do not wrap: labels stay short enough for a phone. */}
-          <button type="button" className="ds-btn is-secondary" onClick={() => void run.sendAnyway(prepared)}>
+          <button type="button" className="ds-btn is-secondary" onClick={() => void run.sendAnyway(prepared, prep.stale)}>
             Send it anyway (network fee only)
           </button>
           <button type="button" className="ds-btn" onClick={onSeen}>

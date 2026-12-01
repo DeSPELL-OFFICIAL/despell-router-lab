@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { stringToHex } from "viem";
-import { bestQuote, BOARD_MAX_AGE_MS, boardGate, isOpenPool, leftOutPools, newlyOut, pagesFor, poolName, quotable, readBoard, readOwnPoolPositions, stateLine, usdcPerEth, type BoardClient, type Pool } from "./board";
+import { bestQuote, BOARD_MAX_AGE_MS, boardGate, holdsOwnPools, isOpenPool, leftOutPools, newlyOut, ownPool, pagesFor, poolName, quotable, readBoard, readOwnPoolPositions, stateLine, usdcPerEth, type BoardClient, type Pool } from "./board";
 import { board, fresh, HOOK, narrowed, OWNER, PLATFORM, pool, T } from "./fixture";
 import { DYNAMIC_FEE, ETH, poolIdOf, USDC, type PoolKey } from "./platform";
 
@@ -193,9 +193,33 @@ describe("reading the board", () => {
     const read = await readBoard(client, PLATFORM, 10_000_000n, null, () => 5, [20, 70]);
     expect(read.pools.filter((p) => p.owner === OWNER).map((p) => p.index)).toEqual([20, 70]);
     expect(read.pools).toHaveLength(51);
-    const few = chain(() => pools.slice(0, 3));
-    expect(await readOwnPoolPositions(few.client, PLATFORM, OWNER)).toEqual([]);
-    expect(few.calls).toHaveLength(1);
+    const few = chain(() => pools.slice(0, 3).map((p) => ({ ...p, owner: OWNER })));
+    expect(await readOwnPoolPositions(few.client, PLATFORM, OWNER)).toEqual([0, 1, 2]);
+    expect(few.calls).toHaveLength(2);
+  });
+
+  it("among many pools, the path waits until the visitor's own pools are on the board", async () => {
+    const someone = "0x00000000000000000000000000000000000000b0" as const;
+    const pools = Array.from({ length: 80 }, (_, i) => pool(i, { owner: i === 20 || i === 70 ? OWNER : someone }));
+    const { client } = chain(() => pools);
+    const many = await readBoard(client, PLATFORM, 10_000_000n, null, () => 5, []);
+    expect(many.pools.some((p) => p.index === 20)).toBe(false);
+    expect(holdsOwnPools(many, null)).toBe(false);
+    expect(holdsOwnPools(many, [])).toBe(true);
+    expect(holdsOwnPools(many, [20, 70])).toBe(false);
+    const withOwn = await readBoard(client, PLATFORM, 10_000_000n, null, () => 5, [20, 70]);
+    expect(holdsOwnPools(withOwn, [20, 70])).toBe(true);
+    // Few pools: the board reads them all, so nothing has to be found first.
+    expect(holdsOwnPools(board([pool(0), pool(1)]), null)).toBe(true);
+  });
+
+  it("shows as the visitor's own only one of theirs: the one chosen, or their newest", () => {
+    const mine = [pool(1), pool(4)];
+    expect(ownPool([], pool(1).id)).toBeNull();
+    expect(ownPool(mine, null)?.index).toBe(4);
+    expect(ownPool(mine, pool(1).id)?.index).toBe(1);
+    // A stored id of someone else's pool (pool 9, not in `mine`) does not become theirs.
+    expect(ownPool(mine, pool(9).id)?.index).toBe(4);
   });
 
   it("a pool that cannot fill the amount pays 0; a mark that could not be read fails the read", async () => {

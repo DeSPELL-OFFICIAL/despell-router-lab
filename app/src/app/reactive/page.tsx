@@ -10,7 +10,7 @@ import styles from "./page.module.css";
 export const metadata: Metadata = isOpen("reactive") ? {
   title: "On-chain reflex · Reactive Omni",
   description:
-    "Swap through pools a Reactive contract watches: when a pool changes, it is marked on-chain about a second later and the swap contract refuses it. Or open your own pool and take it through a change. Testnets, your own wallet.",
+    "Swap through pools a Reactive contract watches: when a pool changes, it is marked on-chain and the swap contract refuses it. Or open your own pool and take it through a change. Testnets, your own wallet.",
 } : {};
 
 export default function Page() {

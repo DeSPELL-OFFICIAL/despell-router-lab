@@ -16,7 +16,12 @@ export type SwapFacts = { action: "swap"; poolId: Hex; key: PoolKey; amountIn: b
 export type OpenFacts = { action: "open"; sqrtPriceX96: bigint; fee: number; watchFee: bigint };
 export type FeeFacts = { action: "fee"; poolId: Hex; oldFee: number; fee: number; watchFee: bigint };
 export type LiquidityFacts = { action: "liquidity"; poolId: Hex; key: PoolKey; amount: bigint; tickLower: number; tickUpper: number; liquidity: bigint };
-export type WithdrawFacts = { action: "withdraw"; poolId: Hex; tokenIds: readonly bigint[] };
+/** ETH and USDC, in base units. */
+export type AmountPair = { eth: bigint; usdc: bigint };
+/** `mins[i]` is the least position `tokenIds[i]` may give back, fees not counted. */
+export type WithdrawFacts = { action: "withdraw"; poolId: Hex; tokenIds: readonly bigint[]; mins: readonly AmountPair[] };
+/** What taking the positions out gives back at the least, all of them together. */
+export const leastBack = (facts: Pick<WithdrawFacts, "mins">): AmountPair => facts.mins.reduce((sum, m) => ({ eth: sum.eth + m.eth, usdc: sum.usdc + m.usdc }), { eth: 0n, usdc: 0n });
 export type TestFacts = { action: "test"; poolId: Hex };
 export type Facts = SwapFacts | OpenFacts | FeeFacts | LiquidityFacts | WithdrawFacts | TestFacts;
 export type Action = Facts["action"];

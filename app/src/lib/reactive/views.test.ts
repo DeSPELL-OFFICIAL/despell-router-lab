@@ -1,11 +1,11 @@
 import { encodeErrorResult } from "viem";
 import { describe, expect, it } from "vitest";
-import { guardedSwapAbi, tankAbi, testerAbi } from "./abi";
+import { guardedSwapAbi, positionManagerAbi, tankAbi, testerAbi } from "./abi";
 import { bestQuote } from "./board";
 import { checkFor, gasLimits, simulationState, TANK_GAS_LEFT, type Shared } from "./card";
 import { cancelledLine, errorText } from "./error-text";
 import { board, fresh, narrowed, OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
-import { LIQUIDITY_ETH } from "./owner-plan";
+import { LIQUIDITY_ETH, withdrawMin } from "./owner-plan";
 import { actionOfStep, buildOwnerPlan, FIRST_START, ownerCard, ownerLacks, priceSource } from "./owner-view";
 import { passedOnce, type PoolTrace } from "./pool-trace";
 import type { Params } from "./reads";
@@ -76,6 +76,29 @@ describe("the swap card", () => {
 });
 
 describe("the owner's cards", () => {
+  it("withdraw: asks each position for at least its principal at the pool's price, says so, and needs the positions read", () => {
+    const held = [
+      { id: 7n, tickLower: -202_220, tickUpper: -202_120, liquidity: 10n ** 12n },
+      { id: 9n, tickLower: -202_320, tickUpper: -202_220, liquidity: 10n ** 12n },
+    ];
+    const action = { do: "withdraw", tokenIds: [7n, 9n] } as const;
+    const out = buildOwnerPlan(PLATFORM, OWNER, action, A, { board: b, params: PARAMS, positions: held }, T);
+    if (out.facts.action !== "withdraw") throw new Error("not a withdraw plan");
+    expect(out.facts.mins).toEqual(held.map((h) => withdrawMin(h, A.sqrtPriceX96)));
+    expect(out.facts.mins.every((m) => m.eth + m.usdc > 0n)).toBe(true);
+    expect(() => buildOwnerPlan(PLATFORM, OWNER, action, A, { board: b, params: PARAMS, positions: held.slice(0, 1) }, T)).toThrow("position 9 was not read");
+    const sim: Simulated = { ok: true, planId: out.id, block: 9n, ethDelta: 10n ** 15n, usdcDelta: 1_000_000n, gas: [200_000n], gasPrice: 10n };
+    const card = ownerCard({ platform: PLATFORM, board: b, params: PARAMS, action, pool: A, phase: { kind: "idle" }, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan: out, sim }, prepError: null, stale: false });
+    const least = out.facts.mins.reduce((s, m) => ({ eth: s.eth + m.eth, usdc: s.usdc + m.usdc }), { eth: 0n, usdc: 0n });
+    expect(least.eth > 0n && least.usdc > 0n).toBe(true);
+    expect(card.receives?.note).toMatch(/^min [\d.]+ ETH \+ [\d.]+ USDC$/u);
+    // A coin with no minimum is left out of the short note.
+    const ethOnly = buildOwnerPlan(PLATFORM, OWNER, { do: "withdraw", tokenIds: [9n] }, A, { board: b, params: PARAMS, positions: [{ ...held[1], tickLower: -202_120, tickUpper: -202_020 }] }, T);
+    const ethCard = ownerCard({ platform: PLATFORM, board: b, params: PARAMS, action: { do: "withdraw", tokenIds: [9n] }, pool: A, phase: { kind: "idle" }, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan: ethOnly, sim: { ...sim, planId: ethOnly.id } }, prepError: null, stale: false });
+    expect(ethCard.receives?.note).toMatch(/^min [\d.]+ ETH$/u);
+    expect(card.check?.tone).toBe("ok");
+    expect(JSON.stringify(card.check)).toContain("the principal at this price, less 1%");
+  });
   it("open: starts at the first pool's price and sends exactly the watch fee read from the hook", () => {
     const open = buildOwnerPlan(PLATFORM, OWNER, { do: "open" }, null, { board: b, params: PARAMS }, T);
     expect(open.facts).toMatchObject({ action: "open", sqrtPriceX96: START_PRICE, fee: 500, watchFee: PARAMS.watchFee });
@@ -148,6 +171,11 @@ describe("contract refusals in words", () => {
     expect(errorText(failed).title).toBe("The test did not pass: the trial trade did not fill: add liquidity");
     expect(errorText({ name: "Whatever", args: [] }).title).toBe("The contract refused it (Whatever)");
   });
+  it("says a withdrawal's minimum was missed because the price moved, and what to do", () => {
+    const missed = decodeRevert(encodeErrorResult({ abi: positionManagerAbi, errorName: "MinimumAmountInsufficient", args: [10n, 9n] }))!;
+    expect(errorText(missed).title).toBe("The pool's price moved past the card's minimum");
+    expect(errorText(missed).next).toContain("sign again");
+  });
   it("names the tank's gas floor as the deposit's, with what to do", () => {
     const low = decodeRevert(encodeErrorResult({ abi: tankAbi, errorName: "NeedMoreGas" }))!;
     expect(errorText(low)).toEqual({ title: "The gas limit was too low for the watch fee's deposit", next: "Press the button again and keep the gas limit the page gives your wallet." });
@@ -211,7 +239,7 @@ describe("a signed owner plan keeps its card", () => {
     expect(actionOfFacts({ action: "liquidity", poolId: pool } as never)).toEqual({ do: "liquidity" });
     expect(actionOfFacts({ action: "test", poolId: pool })).toEqual({ do: "test" });
     expect(actionOfFacts({ action: "fee", poolId: pool, oldFee: 500, fee: 100_000, watchFee: 1n })).toEqual({ do: "fee", fee: 100_000 });
-    expect(actionOfFacts({ action: "withdraw", poolId: pool, tokenIds: [7n] })).toEqual({ do: "withdraw", tokenIds: [7n] });
+    expect(actionOfFacts({ action: "withdraw", poolId: pool, tokenIds: [7n], mins: [{ eth: 1n, usdc: 2n }] })).toEqual({ do: "withdraw", tokenIds: [7n] });
     expect(actionOfFacts({ action: "swap" } as never)).toBeNull();
   });
 });

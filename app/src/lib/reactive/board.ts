@@ -177,9 +177,9 @@ export async function readBoard(
 }
 
 /**
- * Where `owner`'s pools are on the hook, when it has more than the board reads at once: without this, an owner whose
- * pool is neither among the first nor the newest would not find it, and be offered to open (and pay for) another.
- * Empty when the board reads every pool anyway.
+ * Where `owner`'s pools are on the hook. With more pools than the board reads at once, the board reads these too:
+ * without it, an owner whose pool is neither among the first nor the newest would not find it, and be offered to open
+ * (and pay for) another.
  */
 export async function readOwnPoolPositions(client: BoardClient, platform: Platform, owner: Address): Promise<number[]> {
   const call = async (contracts: readonly unknown[]) => {
@@ -194,10 +194,24 @@ export async function readOwnPoolPositions(client: BoardClient, platform: Platfo
   };
   const [count] = await call([{ address: platform.hook, abi: hookAbi, functionName: "poolCount" }]);
   const total = Number(count as bigint);
-  if (total <= PAGE) return [];
   const starts = Array.from({ length: Math.ceil(total / PAGE) }, (_, i) => i * PAGE);
   const pages = await call(starts.map((start) => ({ address: platform.hook, abi: hookAbi, functionName: "pools", args: [BigInt(start), BigInt(PAGE)] })));
   return pages.flatMap((page, i) => (page as readonly View[]).flatMap((view, j) => (isAddressEqual(view.owner, owner) ? [starts[i] + j] : [])));
+}
+
+/**
+ * Whether the board shows every pool of a visitor whose pools are at `own` (null until they were read): all of them
+ * when it reads every pool, else the ones read at those positions. Until it does, nothing says they have no pool, and
+ * the watch fee for another one must not be asked for.
+ */
+export function holdsOwnPools(board: Board, own: readonly number[] | null): boolean {
+  return board.total <= PAGE || (own !== null && own.every((i) => board.pools.some((p) => p.index === i)));
+}
+
+/** The pool to show as the visitor's own: the one they chose when it is theirs, else their newest. */
+export function ownPool(mine: readonly Pool[], chosen: string | null): Pool | null {
+  const kept = chosen ? mine.find((p) => sameId(p.id, chosen as Hex)) : undefined;
+  return kept ?? mine.reduce<Pool | null>((a, b) => (a === null || b.index > a.index ? b : a), null);
 }
 
 /** "Pool A" to "Pool Z" for the first 26, then "Pool #27". */

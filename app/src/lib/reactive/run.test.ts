@@ -6,7 +6,10 @@ import { board, OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
 import { buildOpenPlan } from "./owner-plan";
 import type { OwnerPanel } from "@/components/reactive/owner-panel";
 import type { SwapPanel } from "@/components/reactive/swap-panel";
-import { afterCheck, afterRun, asSigningPlan, isBusy, outcomeOf, phaseNow, stillApproved, type RunOutcome } from "./run";
+import { afterCheck, afterRun, asSigningPlan, canSendRefused, isBusy, outcomeOf, phaseNow, stillApproved, type RunOutcome } from "./run";
+import { decodeRevert, type Failed } from "./simulate";
+import { guardedSwapAbi } from "./abi";
+import { encodeErrorResult } from "viem";
 import { buildSwapPlan } from "./swap-plan";
 
 const quote = bestQuote(board([pool(0)]))!;
@@ -112,5 +115,18 @@ describe("what a host page hears when a run ends", () => {
     expect(outcomeOf(null)).toBeNull();
     // Passing nothing hears nothing and changes nothing.
     expect(() => settle(ownerProps, { kind: "reverted", step: 0, total: 1, hash: H })).not.toThrow();
+  });
+});
+
+describe("sending a refused swap anyway", () => {
+  const refused = decodeRevert(encodeErrorResult({ abi: guardedSwapAbi, errorName: "PoolNotOpen", args: [pool(0).id, 2] }))!;
+  const sim: Failed = { ok: false, planId: swap.id, block: 9n, kind: "revert", reason: "PoolNotOpen", error: refused };
+  it("only a swap GuardedSwap refused, simulated for this very plan and not shown before the latest inputs", () => {
+    expect(canSendRefused({ plan: swap, sim }, false)).toBe(true);
+    expect(canSendRefused({ plan: swap, sim }, true)).toBe(false);
+    expect(canSendRefused({ plan: swap, sim: { ...sim, planId: open.id } }, false)).toBe(false);
+    // A simulation that passed, or that failed for another reason, is not a refusal to look at.
+    expect(canSendRefused({ plan: swap, sim: { ok: true, planId: swap.id, block: 9n, ethDelta: 0n, usdcDelta: 0n, gas: [1n], gasPrice: 1n } }, false)).toBe(false);
+    expect(canSendRefused({ plan: swap, sim: { ...sim, error: { name: "TooLittleReceived", args: [] } } }, false)).toBe(false);
   });
 });

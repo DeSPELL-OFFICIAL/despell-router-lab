@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ethOnlyRange, liquidityForAmount0, MAX_TICK, MIN_TICK, sqrtPriceAtTick } from "./ticks";
+import { amountsForLiquidity, ethOnlyRange, liquidityForAmount0, MAX_TICK, MIN_TICK, sqrtPriceAtTick } from "./ticks";
 
 describe("tick arithmetic, against Uniswap's own constants", () => {
   it("matches TickMath at its ends, at 0, and at ticks read from chain", () => {
@@ -33,5 +33,22 @@ describe("tick arithmetic, against Uniswap's own constants", () => {
     expect(ethOnlyRange(-1, 61)).toEqual({ tickLower: 0, tickUpper: 610 });
     expect(ethOnlyRange(0, 61)).toEqual({ tickLower: 61, tickUpper: 671 });
     expect(() => ethOnlyRange(887_200, 60)).toThrow();
+  });
+
+  it("gives back what a removal gives: all ETH below the range, all USDC above it, some of both inside", () => {
+    const lo = sqrtPriceAtTick(-202_200);
+    const hi = sqrtPriceAtTick(-202_100);
+    const L = liquidityForAmount0(lo, hi, 10n ** 15n);
+    const below = amountsForLiquidity(sqrtPriceAtTick(-202_300), lo, hi, L);
+    expect(below.amount1).toBe(0n);
+    // Rounded down twice: never more than was put in, and at most a few wei less.
+    expect(below.amount0 <= 10n ** 15n && below.amount0 > 10n ** 15n - 10n ** 6n).toBe(true);
+    const above = amountsForLiquidity(sqrtPriceAtTick(-202_000), lo, hi, L);
+    expect(above).toEqual({ amount0: 0n, amount1: (L * (hi - lo)) >> 96n });
+    const inside = amountsForLiquidity(sqrtPriceAtTick(-202_150), lo, hi, L);
+    expect(inside.amount0 > 0n && inside.amount1 > 0n && inside.amount0 < below.amount0 && inside.amount1 < above.amount1).toBe(true);
+    // At the range's own edge it is all one coin.
+    expect(amountsForLiquidity(lo, lo, hi, L)).toEqual(below);
+    expect(amountsForLiquidity(hi, lo, hi, L)).toEqual(above);
   });
 });

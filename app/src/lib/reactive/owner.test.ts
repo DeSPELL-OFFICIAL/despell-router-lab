@@ -103,7 +103,7 @@ describe("a late mark", () => {
 });
 
 describe("a read that keeps failing", () => {
-  const fine = { board: true, boardFailing: false, pool: true, poolRead: true, poolError: null };
+  const fine = { board: true, boardFailing: false, ownPools: true, ownFailing: false, pool: true, poolRead: true, poolError: null };
   it("says what failed and what to do, and nothing while a read is only slow", () => {
     expect(readingProblem(fine)).toBeNull();
     expect(readingProblem({ ...fine, poolRead: false, poolError: null })).toBeNull();
@@ -112,5 +112,9 @@ describe("a read that keeps failing", () => {
       next: "The page reads it again every 3 seconds. If this stays, reload the page.",
     });
     expect(readingProblem({ ...fine, board: false, boardFailing: true })?.title).toBe("The pools could not be read");
+    // Not found yet among many pools, and the read of where they are keeps failing: say so, and do not offer a new pool.
+    expect(readingProblem({ ...fine, ownPools: false })).toBeNull();
+    expect(readingProblem({ ...fine, ownPools: false, ownFailing: true })).toMatchObject({ title: "Your pools could not be read from the hook's list", next: expect.stringContaining("watch fee") });
+    expect(readingProblem({ ...fine, ownPools: false, ownFailing: true, board: false })).toBeNull();
   });
 });

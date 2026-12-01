@@ -1,9 +1,9 @@
 import { concatHex, decodeAbiParameters, decodeEventLog, decodeFunctionData, encodeAbiParameters, encodeFunctionData, getAddress, isAddressEqual, numberToHex, parseAbiParameters, type Address, type Hex, type TransactionReceipt } from "viem";
 import { hookAbi, positionManagerAbi, testerAbi } from "./abi";
 import { sameId, type Pool } from "./board";
-import { DEADLINE_SECONDS, makePlan, unexpected, type Facts, type FeeFacts, type LiquidityFacts, type OpenFacts, type Plan, type TestFacts, type WithdrawFacts } from "./plan";
+import { DEADLINE_SECONDS, makePlan, unexpected, type Facts, type FeeFacts, type LiquidityFacts, type OpenFacts, type AmountPair, type Plan, type TestFacts, type WithdrawFacts } from "./plan";
 import { DYNAMIC_FEE, ETH, poolIdOf, UNISWAP, USDC, type Platform } from "./platform";
-import { ethOnlyRange, liquidityForAmount0, sqrtPriceAtTick } from "./ticks";
+import { amountsForLiquidity, ethOnlyRange, liquidityForAmount0, sqrtPriceAtTick } from "./ticks";
 
 /*
   What a pool owner signs: open a pool, add ETH, change the fee, run the
@@ -72,17 +72,34 @@ export function buildLiquidityPlan(account: Address, pool: Pool, amount: bigint,
   return makePlan(owner, deadline, [{ kind: "act", tx: { to: UNISWAP.positionManager, data, value: max } }], { action: "liquidity", poolId: pool.id, key: pool.key, amount, tickLower, tickUpper, liquidity });
 }
 
-/** Closes the positions and takes everything in them, fees included, to the signer. */
-export function buildWithdrawPlan(account: Address, poolId: Hex, tokenIds: readonly bigint[], nowSec: number): Plan<WithdrawFacts> {
-  if (tokenIds.length === 0) throw new Error("No position to close");
+/** A position the signer holds: what is in it now, and the range its price runs in. */
+export type OwnPosition = { id: bigint; tickLower: number; tickUpper: number; liquidity: bigint };
+
+/** Taking liquidity out gives back at least the position's principal at the price the card was built at, less this. */
+export const WITHDRAW_SLIPPAGE_BPS = 100;
+
+/**
+ * The least a position may give back at `sqrtPriceX96`. Uniswap checks a burn's minimum against the principal, without
+ * the fees it also pays out (v4-periphery SlippageCheck), so the minimum comes from the liquidity and not from a
+ * simulated total.
+ */
+export function withdrawMin(p: OwnPosition, sqrtPriceX96: bigint): AmountPair {
+  const { amount0, amount1 } = amountsForLiquidity(sqrtPriceX96, sqrtPriceAtTick(p.tickLower), sqrtPriceAtTick(p.tickUpper), p.liquidity);
+  const least = (x: bigint) => (x * BigInt(10_000 - WITHDRAW_SLIPPAGE_BPS)) / 10_000n;
+  return { eth: least(amount0), usdc: least(amount1) };
+}
+
+/** Closes the positions and takes everything in them, fees included, to the signer; each gives back at least its `min`. */
+export function buildWithdrawPlan(account: Address, poolId: Hex, closing: readonly { id: bigint; min: AmountPair }[], nowSec: number): Plan<WithdrawFacts> {
+  if (closing.length === 0) throw new Error("No position to close");
   const owner = getAddress(account);
   const deadline = nowSec + DEADLINE_SECONDS;
   const unlockData = unlock(
-    [...tokenIds.map(() => ACTION.burn), ACTION.takePair],
-    [...tokenIds.map((id) => encodeAbiParameters(BURN, [id, 0n, 0n, "0x"])), encodeAbiParameters(TAKE_PAIR, [ETH, USDC, owner])],
+    [...closing.map(() => ACTION.burn), ACTION.takePair],
+    [...closing.map(({ id, min }) => encodeAbiParameters(BURN, [id, min.eth, min.usdc, "0x"])), encodeAbiParameters(TAKE_PAIR, [ETH, USDC, owner])],
   );
   const data = encodeFunctionData({ abi: positionManagerAbi, functionName: "modifyLiquidities", args: [unlockData, BigInt(deadline)] });
-  return makePlan(owner, deadline, [{ kind: "act", tx: { to: UNISWAP.positionManager, data, value: 0n } }], { action: "withdraw", poolId, tokenIds: [...tokenIds] });
+  return makePlan(owner, deadline, [{ kind: "act", tx: { to: UNISWAP.positionManager, data, value: 0n } }], { action: "withdraw", poolId, tokenIds: closing.map((c) => c.id), mins: closing.map((c) => c.min) });
 }
 
 type Movement = { to: Address; value: bigint };
@@ -153,11 +170,13 @@ export function decodeOwnerPlan(platform: Platform, plan: Plan<Exclude<Facts, { 
     }
     case "withdraw": {
       at(UNISWAP.positionManager, "PositionManager", 0n);
+      if (facts.mins.length !== facts.tokenIds.length) unexpected("minimums");
       const codes = [...facts.tokenIds.map(() => ACTION.burn), ACTION.takePair];
       const params = unlockOf(data, codes, plan.deadline);
       facts.tokenIds.forEach((id, i) => {
-        const [tokenId, , , hookData] = decodeAbiParameters(BURN, params[i]);
+        const [tokenId, min0, min1, hookData] = decodeAbiParameters(BURN, params[i]);
         if (tokenId !== id || hookData !== "0x") unexpected("position");
+        if (min0 !== facts.mins[i].eth || min1 !== facts.mins[i].usdc) unexpected("minimum amounts");
       });
       const [c0, c1, recipient] = decodeAbiParameters(TAKE_PAIR, params[params.length - 1]);
       if (!isPair(c0, c1) || !isAddressEqual(recipient, account)) unexpected("recipient");

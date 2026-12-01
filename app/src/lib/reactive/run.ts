@@ -2,8 +2,10 @@ import type { Hex, TransactionReceipt } from "viem";
 import { fmtUsdc } from "@/lib/swap/format";
 import { firstLine } from "@/lib/swap/outcome";
 import type { Rechecked, SigningPlan, SignResult } from "@/lib/swap/sign-loop";
+import type { Prepared } from "./card";
 import type { Plan } from "./plan";
 import { problemOf, type Problem } from "./problems";
+import { refusedByGuard } from "./simulate";
 
 /*
   What a card does after a signing run or a [Check again]: its next phase,
@@ -118,3 +120,10 @@ export function afterCheck(plan: Plan, step: number, r: Rechecked, nowMs: number
   }
 }
 
+/**
+ * Whether a swap the simulation refused may be sent anyway, for the chain to refuse it: only one simulated for this very
+ * plan, refused by GuardedSwap itself (its pool's mark or an unreported change), and not one shown before the latest inputs.
+ */
+export function canSendRefused(prepared: Prepared, stale: boolean): boolean {
+  return !stale && prepared.sim.planId === prepared.plan.id && refusedByGuard(prepared.sim);
+}

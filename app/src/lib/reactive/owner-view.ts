@@ -3,10 +3,10 @@ import { fmtEth, fmtFee, fmtUsdc } from "@/lib/swap/format";
 import type { ContestGate } from "@/lib/swap/view";
 import { BOARD_MAX_AGE_MS, isOpenPool, poolName, usdcPerEth, type Board, type Pool } from "./board";
 import { checkFor, commonDetail, costOf, simulationState, statusPill, toYou, type CheckParts, type Prepared, type Shared } from "./card";
-import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan, decodeOwnerPlan, LIQUIDITY_ETH } from "./owner-plan";
+import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan, decodeOwnerPlan, LIQUIDITY_ETH, WITHDRAW_SLIPPAGE_BPS, withdrawMin, type OwnPosition } from "./owner-plan";
 import { sqrtPriceAtTick } from "./ticks";
 import { FAIR_FEE, HIGH_FEE, type Now, type StepId } from "./owner";
-import type { Facts, FeeFacts, LiquidityFacts, OpenFacts, Plan, TestFacts, WithdrawFacts } from "./plan";
+import { leastBack, type AmountPair, type Facts, type FeeFacts, type LiquidityFacts, type OpenFacts, type Plan, type TestFacts, type WithdrawFacts } from "./plan";
 import { CHAIN_NAME, type Platform } from "./platform";
 import { notEnoughEth, type Problem } from "./problems";
 import type { Params } from "./reads";
@@ -60,6 +60,13 @@ export function actionOfStep(step: StepId): OwnerAction | null {
   }
 }
 
+const bothText = (a: AmountPair) => `${fmtEth(a.eth)} ETH and ${fmtUsdc(a.usdc)} USDC`;
+/** Short, as the swap card's: the note does not wrap. A coin with no minimum is left out. */
+const minNote = (a: AmountPair) => {
+  const parts = [a.eth > 0n ? `${fmtEth(a.eth)} ETH` : null, a.usdc > 0n ? `${fmtUsdc(a.usdc)} USDC` : null].filter(Boolean);
+  return parts.length ? `min ${parts.join(" + ")}` : "everything in it";
+};
+
 /** The first pool on the hook, whose price a new pool starts at. */
 export const priceSource = (board: Board | null): Pool | null => board?.pools.find((p) => p.index === 0) ?? null;
 
@@ -77,7 +84,8 @@ export function startPrice(board: Board | null): { sqrtPriceX96: bigint; copied:
   return first && first.sqrtPriceX96 > 0n ? { sqrtPriceX96: first.sqrtPriceX96, copied: true } : null;
 }
 
-export function buildOwnerPlan(platform: Platform, account: `0x${string}`, action: OwnerAction, pool: Pool | null, at: { board: Board; params: Params }, nowSec: number): OwnerPlan {
+/** `positions`: the visitor's, needed only to take liquidity out. */
+export function buildOwnerPlan(platform: Platform, account: `0x${string}`, action: OwnerAction, pool: Pool | null, at: { board: Board; params: Params; positions?: readonly OwnPosition[] }, nowSec: number): OwnerPlan {
   switch (action.do) {
     case "open": {
       const start = startPrice(at.board);
@@ -90,8 +98,15 @@ export function buildOwnerPlan(platform: Platform, account: `0x${string}`, actio
       return buildFeePlan(platform, account, needPool(pool), action.fee, at.params.watchFee, nowSec);
     case "test":
       return buildTestPlan(platform, account, needPool(pool).id, nowSec);
-    case "withdraw":
-      return buildWithdrawPlan(account, needPool(pool).id, action.tokenIds, nowSec);
+    case "withdraw": {
+      const { id: poolId, sqrtPriceX96 } = needPool(pool);
+      const closing = action.tokenIds.map((id) => {
+        const held = at.positions?.find((x) => x.id === id);
+        if (!held) throw new Error(`position ${id} was not read`);
+        return { id, min: withdrawMin(held, sqrtPriceX96) };
+      });
+      return buildWithdrawPlan(account, poolId, closing, nowSec);
+    }
   }
 }
 
@@ -170,12 +185,14 @@ function wordsFor(s: OwnerState): Words {
     case "withdraw": {
       const sim = s.prepared?.sim;
       const got = sim?.ok ? [sim.ethDelta > 0n ? `${fmtEth(sim.ethDelta)} ETH` : null, sim.usdcDelta > 0n ? `${fmtUsdc(sim.usdcDelta)} USDC` : null].filter(Boolean).join(" and ") : null;
+      const facts = s.prepared?.plan.facts;
+      const min = facts?.action === "withdraw" ? leastBack(facts) : null;
       return {
         title: `Take ${name}'s liquidity out`,
         sign: "Take it out",
         ok: `· PositionManager · ${name} · ${s.prepared ? toYou(s.prepared.plan.account) : "to you"}`,
         sends: { amount: action.tokenIds.length === 1 ? "1 position" : `${action.tokenIds.length} positions`, token: "" },
-        receives: got ? { amount: got, token: "", note: "everything in it" } : undefined,
+        receives: got ? { amount: got, token: "", note: min ? minNote(min) : "everything in it" } : undefined,
       };
     }
   }
@@ -203,7 +220,12 @@ export function ownerCard(s: OwnerState): OwnerCardModel {
           ? ([["Passes if", `a ${fmtUsdc(s.params.trialUsdc)} USDC trial loses at most ${s.params.maxLossBps / 100}%, and the fee is at most ${fmtFee(s.params.maxFee)}`]] as const)
           : []),
         ...(facts.action === "liquidity" ? ([["Range", `ticks ${facts.tickLower} to ${facts.tickUpper}, above the price: ETH only`]] as const) : []),
-        ...(facts.action === "withdraw" ? ([["Positions", facts.tokenIds.join(", ")]] as const) : []),
+        ...(facts.action === "withdraw"
+          ? ([
+              ["Positions", facts.tokenIds.join(", ")],
+              ["You get at least", `${bothText(leastBack(facts))}: the principal at this price, less ${WITHDRAW_SLIPPAGE_BPS / 100}%`],
+            ] as const)
+          : []),
         ...(d.recipient ? ([["Recipient", d.recipient]] as const) : []),
         ...commonDetail(prepared, facts.action === "liquidity" || facts.action === "withdraw"),
       ],

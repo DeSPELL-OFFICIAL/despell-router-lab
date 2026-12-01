@@ -22,6 +22,8 @@ export function errorText(error: DecodedRevert): ErrorText {
       return { title: "The deadline passed", next: "Take a new quote and sign again." };
     case "TooLittleReceived":
       return { title: "The price moved past your minimum", next: "Take a new quote and sign again." };
+    case "MinimumAmountInsufficient":
+      return { title: "The pool's price moved past the card's minimum", next: "Nothing moved. The card takes the minimum from the price again in a few seconds; check it and sign again." };
     case "PartialFill":
       return { title: "The pool can no longer fill the whole amount", next: "Try a smaller amount." };
     case "UnknownPool":

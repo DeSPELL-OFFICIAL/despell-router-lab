@@ -71,8 +71,11 @@ export const MARK_LATE_SECONDS = 30;
  * Why the owner's path is still reading, when a read keeps failing rather than being slow: what failed and what to do.
  * Null while nothing has failed.
  */
-export function readingProblem(r: { board: boolean; boardFailing: boolean; pool: boolean; poolRead: boolean; poolError: unknown }): { title: string; next: string } | null {
+export function readingProblem(r: { board: boolean; boardFailing: boolean; ownPools: boolean; ownFailing: boolean; pool: boolean; poolRead: boolean; poolError: unknown }): { title: string; next: string } | null {
   if (!r.board && r.boardFailing) return { title: "The pools could not be read", next: "The page reads them again every 2 seconds. If this stays, reload the page." };
+  if (r.board && !r.ownPools && r.ownFailing) {
+    return { title: "Your pools could not be read from the hook's list", next: "The page reads it again every 30 seconds. Opening another pool waits for it, since that pays the watch fee again; reload the page if this stays." };
+  }
   if (r.pool && !r.poolRead && r.poolError) {
     return { title: `Your pool's test could not be read (${firstLine(r.poolError)})`, next: "The page reads it again every 3 seconds. If this stays, reload the page." };
   }
