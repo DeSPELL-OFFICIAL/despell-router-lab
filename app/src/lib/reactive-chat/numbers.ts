@@ -1,8 +1,8 @@
 /*
   The model's words may hold no number the chain did not give. Every number
   and every hex value in its answer must also be in what the tools read in
-  this answer, in the person's own messages, or in our instructions. Anything
-  else is taken as made up, and the server's own words replace the answer.
+  this answer. Anything else is taken as made up, and the server's own words
+  replace the answer. Units, numbers as words and states: claims.ts.
 */
 
 const HEX = /0x[0-9a-f]+/giu;
@@ -31,7 +31,7 @@ export function numbersIn(text: string): Found {
   return { hex, numbers };
 }
 
-/** Everything the answer may use. `sources`: the tools' results, the person's messages, the instructions. */
+/** Everything the answer may use. `sources`: the tools' sentences. */
 export function allowedFrom(sources: readonly string[]): { text: string; numbers: Set<string> } {
   const text = sources.join("\n").toLowerCase();
   const numbers = new Set<string>();

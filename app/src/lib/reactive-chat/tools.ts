@@ -6,7 +6,7 @@ import type { Platform } from "@/lib/reactive/platform";
 import { changeFor, passedOnce, type PoolTrace } from "@/lib/reactive/pool-trace";
 import type { OwnerRead, Params } from "@/lib/reactive/reads";
 import type { RevertVerdict } from "@/lib/reactive/revert";
-import { NARROWED, age, statusName } from "@/lib/reactive/status";
+import { NARROWED, SMALL_CAP, age, statusName } from "@/lib/reactive/status";
 import { tookText, type Change } from "@/lib/reactive/trace";
 import { parseUsdc } from "@/lib/reactive/swap-view";
 import { fmtEth, fmtFee, fmtUsdc, short } from "@/lib/swap/format";
@@ -27,6 +27,14 @@ export type ToolName = (typeof TOOL_NAMES)[number];
 /** What the page shows for a tool's answer. `amountIn`: USDC units, as a decimal string. */
 export type Card = { kind: "swap"; amountIn: string } | { kind: "owner" };
 
+/** The states the tool read, for the check on the model's words (claims.ts). A changed pool is closed until its mark lands. */
+export type Facts = {
+  pools: Record<string, "Open" | "Small cap" | "Narrowed" | "Blocked" | "Changed">;
+  /** `reverted`: it reverted and why is not confirmed as the pool. */
+  tx?: "cancelled" | "reverted" | "success" | "pending" | "other";
+  test?: "passes" | "fails";
+};
+
 export type ToolResult = {
   tool: ToolName;
   ok: boolean;
@@ -34,6 +42,7 @@ export type ToolResult = {
   simulated: boolean;
   /** The answer in our words, from the chain's values. */
   say: string[];
+  facts?: Facts;
   card?: Card;
 };
 
@@ -77,7 +86,16 @@ const NOT_DEPLOYED = "The platform's contracts are not deployed on Base Sepolia 
 const NOT_READ = "The chain did not answer just now. Ask again in a moment.";
 const SIM_TOOK = "simulated: on this local fork a script writes the mark, there is no Reactive network";
 
-const ok = (tool: ToolName, ctx: ToolContext, say: string[], card?: Card): ToolResult => ({ tool, ok: true, simulated: ctx.rehearsal !== null, say, ...(card ? { card } : {}) });
+const ok = (tool: ToolName, ctx: ToolContext, say: string[], facts: Facts, card?: Card): ToolResult => ({ tool, ok: true, simulated: ctx.rehearsal !== null, say, facts, ...(card ? { card } : {}) });
+
+/** A pool's state as the answer may say it: open only where GuardedSwap would let a swap through. */
+export function stateOf(pool: Pool): Facts["pools"][string] {
+  if (isOpenPool(pool)) return pool.mark.status === SMALL_CAP ? "Small cap" : "Open";
+  if (pool.mark.status < NARROWED) return "Changed";
+  return pool.mark.status === NARROWED ? "Narrowed" : "Blocked";
+}
+const factsOf = (pools: readonly Pool[], more: Omit<Facts, "pools"> = {}): Facts => ({ pools: Object.fromEntries(pools.map((p) => [poolName(p.index), stateOf(p)])), ...more });
+const none: Facts = { pools: {} };
 const no = (tool: ToolName, ctx: ToolContext, say: string): ToolResult => ({ tool, ok: false, simulated: ctx.rehearsal !== null, say: [say] });
 
 /** "Open", "Narrowed · 12 s ago", with the fee and what it pays. */
@@ -117,14 +135,14 @@ export async function poolsTool(ctx: ToolContext, input: { amountUsdc?: string }
   if (amountIn === null || amountIn > MAX_USDC) return no("pools", ctx, "Ask about an amount from 0.000001 to 100 USDC.");
   const board = await readBoard(ctx, amountIn);
   if (!board) return no("pools", ctx, NOT_READ);
-  if (board.pools.length === 0) return ok("pools", ctx, [`Read at Base Sepolia block ${board.block}: no pool is open on the watched hook yet.`]);
+  if (board.pools.length === 0) return ok("pools", ctx, [`Read at Base Sepolia block ${board.block}: no pool is open on the watched hook yet.`], none);
   const best = bestQuote(board);
   const shown = board.pools.length < board.total ? ` (${board.pools.length} of ${board.total} shown: the first and the newest)` : "";
   return ok("pools", ctx, [
     `Read at Base Sepolia block ${board.block}${shown}:`,
     ...board.pools.map((p) => poolLine(p, board)),
     best ? `The best open pool for ${fmtUsdc(amountIn)} USDC is ${poolName(best.pool.index)}, ≈ ${fmtEth(best.expectedOut)} ETH.` : `No open pool can fill ${fmtUsdc(amountIn)} USDC right now.`,
-  ]);
+  ], factsOf(board.pools));
 }
 
 export async function swapTool(ctx: ToolContext, input: { amountUsdc: string; buyToken?: string }): Promise<ToolResult> {
@@ -144,7 +162,7 @@ export async function swapTool(ctx: ToolContext, input: { amountUsdc: string; bu
     out.length > 0 ? `Left out of the route: ${out.join(", ")}.` : "No pool is left out.",
     "The swap card below quotes again every 2 seconds, builds the transaction through GuardedSwap and checks it; the person signs it in their own wallet.",
   ];
-  return ok("swap_card", ctx, say, card);
+  return ok("swap_card", ctx, say, factsOf(board.pools), card);
 }
 
 const WANTS = ["open", "liquidity", "raise", "restore", "test", "where"] as const;
@@ -170,7 +188,7 @@ function nowLine(now: Now): string {
 export async function ownerTool(ctx: ToolContext, input: { want: Want }): Promise<ToolResult> {
   if (!ctx.platform) return no("my_pool", ctx, NOT_DEPLOYED);
   const card: Card = { kind: "owner" };
-  if (!ctx.account) return ok("my_pool", ctx, ["No wallet is connected. The card below connects one; a pool belongs to the wallet that opens it."], card);
+  if (!ctx.account) return ok("my_pool", ctx, ["No wallet is connected. The card below connects one; a pool belongs to the wallet that opens it."], none, card);
   const [board, params] = await Promise.all([readBoard(ctx, DEFAULT_USDC), ctx.reads.params().catch(() => null)]);
   if (!board || !params) return no("my_pool", ctx, NOT_READ);
   const mine = poolsOf(board, ctx.account);
@@ -219,7 +237,7 @@ export async function ownerTool(ctx: ToolContext, input: { want: Want }): Promis
   const line = nowLine(now);
   if (line) say.push(line);
   say.push(pool && pool.mark.status >= NARROWED ? "Only the test opens a narrowed pool; setting the fee back does not." : "The card builds each step's transaction and checks it; you sign in your own wallet.");
-  return ok("my_pool", ctx, say, card);
+  return ok("my_pool", ctx, say, factsOf(pool ? [pool] : [], owner ? { test: owner.preview.outcome === "Passed" ? "passes" : "fails" } : {}), card);
 }
 
 /** The change behind a pool's mark, in words, with the seconds only when they were measured. */
@@ -246,12 +264,12 @@ export async function whyPoolTool(ctx: ToolContext, input: { pool?: string }): P
     const closed = [...mine, ...leftOutPools(board), ...board.pools.filter((p) => !isOpenPool(p))];
     pool = closed[0];
   }
-  if (!pool) return ok("why_pool", ctx, [`Read at Base Sepolia block ${board.block}: every pool is open; none is marked.`]);
+  if (!pool) return ok("why_pool", ctx, [`Read at Base Sepolia block ${board.block}: every pool is open; none is marked.`], factsOf(board.pools));
   const name = poolName(pool.index);
   const say = [`Read at Base Sepolia block ${board.block}: ${name} is ${stateLine(pool, board.timestamp)}, fee ${fmtFee(pool.lpFee)}.`];
   if (isOpenPool(pool)) {
     say.push(`${name} is open: GuardedSwap lets swaps through it.`);
-    return ok("why_pool", ctx, say);
+    return ok("why_pool", ctx, say, factsOf([pool]));
   }
   if (pool.mark.status < NARROWED) {
     say.push(`${name} changed (change ${pool.change}) and Reactive has reported up to change ${pool.mark.change}: until the mark for the newest change lands, GuardedSwap refuses it.`);
@@ -265,7 +283,7 @@ export async function whyPoolTool(ctx: ToolContext, input: { pool?: string }): P
   if (change) say.push(...changeWords(change, ctx.rehearsal !== null));
   else say.push(trace ? "The change behind it is older than the logs read here." : "The pool's logs could not be read just now.");
   say.push("Marks only tighten: setting the fee back does not open the pool; only passing the test does.");
-  return ok("why_pool", ctx, say);
+  return ok("why_pool", ctx, say, factsOf([pool]));
 }
 
 function verdictWords(v: RevertVerdict, board: Board | null): string {
@@ -292,28 +310,30 @@ export async function whyTxTool(ctx: ToolContext, input: { hash?: string }): Pro
   if (!hash) return no("why_tx", ctx, given ? "That is not a transaction hash (0x and 64 hex digits)." : "No transaction from a card in this chat is known. Paste its hash.");
   const read = await ctx.reads.tx(hash, ctx.platform).catch(() => null);
   if (!read) return no("why_tx", ctx, NOT_READ);
-  if (!read.found) return ok("why_tx", ctx, [`Transaction ${hash} is not on Base Sepolia${ctx.rehearsal ? " (this local fork)" : ""}.`]);
+  if (!read.found) return ok("why_tx", ctx, [`Transaction ${hash} is not on Base Sepolia${ctx.rehearsal ? " (this local fork)" : ""}.`], none);
   const p = ctx.platform;
   const ours = read.to !== null && [p.guardedSwap, p.hook, p.tester, p.guard].some((a) => isAddressEqual(a, read.to!));
   const say = [`Transaction ${hash}${read.block !== null ? ` at Base Sepolia block ${read.block}` : ""}:`];
   if (!ours) {
     say.push("It was not sent to this platform's contracts, so there is nothing here to explain about it.");
-    return ok("why_tx", ctx, say);
+    return ok("why_tx", ctx, say, { pools: {}, tx: "other" });
   }
-  if (read.status === "pending") return ok("why_tx", ctx, [...say, "It is not in a block yet."]);
+  if (read.status === "pending") return ok("why_tx", ctx, [...say, "It is not in a block yet."], { pools: {}, tx: "pending" });
   if (read.status === "success") {
     say.push(read.to && isAddressEqual(read.to, p.guardedSwap) ? "It went through: the pool was open inside the transaction." : "It went through.");
-    return ok("why_tx", ctx, say);
+    return ok("why_tx", ctx, say, { pools: {}, tx: "success" });
   }
   const board = await readBoard(ctx, DEFAULT_USDC);
   say.push(read.verdict ? verdictWords(read.verdict, board) : "It reverted.");
-  if (read.verdict && (read.verdict.kind === "pool-marked" || read.verdict.kind === "pool-changed")) {
+  const poolVerdict = read.verdict && (read.verdict.kind === "pool-marked" || read.verdict.kind === "pool-changed") ? read.verdict : null;
+  if (poolVerdict) {
     say.push(`Nothing was swapped: the USDC stayed in the wallet${read.gasSpent !== null ? `, and only the network fee was spent (${feeText(read.gasSpent)})` : ""}.`);
-    const trace = await ctx.reads.trace(read.verdict.poolId).catch(() => null);
+    const trace = await ctx.reads.trace(poolVerdict.poolId).catch(() => null);
     const change = trace?.changes.find((c) => read.block !== null && c.change.block <= read.block) ?? null;
     if (change) say.push(...changeWords(change, ctx.rehearsal !== null));
   } else if (read.gasSpent !== null) {
     say.push(`The network fee spent: ${feeText(read.gasSpent)}.`);
   }
-  return ok("why_tx", ctx, say);
+  // The pool's state now, so that the answer cannot give the state it was cancelled on as today's.
+  return ok("why_tx", ctx, say, factsOf(board?.pools.filter((p) => poolVerdict && sameId(p.id, poolVerdict.poolId)) ?? [], { tx: poolVerdict ? "cancelled" : "reverted" }));
 }

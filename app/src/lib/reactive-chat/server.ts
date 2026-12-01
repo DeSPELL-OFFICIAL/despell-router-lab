@@ -1,7 +1,8 @@
 import { createUIMessageStream, createUIMessageStreamResponse, generateText, isStepCount, tool, type LanguageModel, type ModelMessage, type ToolSet, type UIMessage } from "ai";
 import { z } from "zod";
 import type { ChatLimits } from "@/lib/hsk-chat/guard";
-import { allowedFrom, madeUp } from "./numbers";
+import { notRead } from "./claims";
+import { SCRIPTED_HELP } from "./scripted";
 import { isWant, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool, type Card, type ToolContext, type ToolName, type ToolResult } from "./tools";
 
 /*
@@ -9,9 +10,8 @@ import { isWant, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool, type Ca
 
   The model reads the person's words and calls the tools; the tools read the
   chain and answer in our sentences. The model's answer is checked before it
-  is sent: a number or hex value that is not in what the tools read, in the
-  person's words or in these instructions replaces it with the tools' own
-  sentences. The answer comes whole, not word by word, so nothing unchecked is
+  is sent (claims.ts): a number, hash, time or state that is not in what the
+  tools read replaces it with the tools' own sentences. The answer comes whole, not word by word, so nothing unchecked is
   ever on screen. With the answer go what the tools read (data-reads) and the
   card they named (data-card); the page builds every transaction itself.
 */
@@ -65,6 +65,8 @@ const ADDED_BYTES = 6_000;
 export const TIMEOUT_MS = 40_000;
 /** First words of every answer on a fork: the marks there are written by a script, not by Reactive. */
 export const SIMULATED = "Simulated (local fork).";
+/** When the model spoke of the chain without reading it. */
+export const UNREAD_LINE = "Nothing was read from the chain for that, so there is no answer to give.";
 export const SLOW_LINE = "The model did not answer just now. Please send it again.";
 
 const jsonError = (status: number, error: string, message: string) => Response.json({ error, message }, { status });
@@ -119,11 +121,11 @@ export function fallbackText(results: readonly ToolResult[]): string {
 }
 
 /** The words sent: the model's if they pass the check, else the tools'. On a fork they always start by saying it is simulated. */
-export function finalText(modelText: string, results: readonly ToolResult[], sources: readonly string[], rehearsal: boolean): { text: string; replaced: boolean } {
-  const allowed = allowedFrom([...sources, ...results.flatMap((r) => r.say)]);
+export function finalText(modelText: string, results: readonly ToolResult[], rehearsal: boolean): { text: string; replaced: boolean } {
   const clean = modelText.trim();
-  const bad = clean === "" || madeUp(clean, allowed).length > 0;
-  let text = bad ? fallbackText(results) : clean;
+  const bad = clean === "" || notRead(clean, results).length > 0;
+  // With nothing read there is nothing to show in its place but what the chat can do.
+  let text = !bad ? clean : clean !== "" && results.length === 0 ? `${UNREAD_LINE} ${SCRIPTED_HELP}` : fallbackText(results);
   if (rehearsal && !text.startsWith(SIMULATED)) text = `${SIMULATED} ${text}`;
   return { text, replaced: bad && clean !== "" };
 }
@@ -183,8 +185,7 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
     // Failed or too slow: the reservation stands, and the tools' sentences (if any ran) are the answer.
   }
 
-  const sources = [SYSTEM, ...messages.filter((m) => m.role === "user").map(textOf)];
-  const { text, replaced } = finalText(modelText, ran, sources, deps.tools.rehearsal !== null);
+  const { text, replaced } = finalText(modelText, ran, deps.tools.rehearsal !== null);
   const card = ran.findLast((r) => r.card)?.card;
   const stream = createUIMessageStream<ReactiveUIMessage>({
     execute: ({ writer }) => {

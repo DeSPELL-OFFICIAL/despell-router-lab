@@ -138,7 +138,7 @@ export function ReactiveChat() {
                       Read from the chain: {results.map((r) => TOOL_LABEL[r.tool] ?? r.tool).join(", ")}
                       {results.some((r) => r.simulated) ? " · Simulated" : ""}
                     </summary>
-                    {replaced ? <p className={`${styles.line} ${styles.replaced}`}>The model&apos;s words had a number these reads do not have, so the reads are shown in its place.</p> : null}
+                    {replaced ? <p className={`${styles.line} ${styles.replaced}`}>The model&apos;s words said something these reads do not have, so the reads are shown in its place.</p> : null}
                     <ul>
                       {results.flatMap((r, j) =>
                         r.say.map((s, k) => (
@@ -197,7 +197,7 @@ export function ReactiveChat() {
         )}
       </form>
       <p className={styles.foot}>
-        {state === null ? "Checking the model…" : !state.open ? "LLM not configured" : state.scripted ? "Scripted model (no LLM key, local only)" : "Model: the same as the /hsk chat"} · Every number in an answer is
+        {state === null ? "Checking the model…" : !state.open ? "LLM not configured" : state.scripted ? "Scripted model (no LLM key, local only)" : "Model: the same as the /hsk chat"} · Every number and state in an answer is
         checked against what the tools read. The chat never signs or sends; you sign on the card.
       </p>
     </section>

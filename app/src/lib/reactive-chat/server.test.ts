@@ -100,10 +100,10 @@ describe("/api/reactive/chat", () => {
 
   it("replaces a made-up hash, and names Simulated on a fork whatever the model said", () => {
     const results: ToolResult[] = [{ tool: "why_tx", ok: true, simulated: true, say: [`Transaction ${SWAP_TX} at Base Sepolia block 11:`] }];
-    expect(finalText("It was 0xabcdef.", results, [], false)).toMatchObject({ replaced: true });
-    expect(finalText(`It was ${SWAP_TX} at block 11.`, results, [], false)).toEqual({ text: `It was ${SWAP_TX} at block 11.`, replaced: false });
-    expect(finalText("It went through at block 11.", results, [], true).text).toBe("Simulated (local fork). It went through at block 11.");
-    expect(finalText("", [], [], false).text).toBe("The model did not answer just now. Please send it again.");
+    expect(finalText("It was 0xabcdef.", results, false)).toMatchObject({ replaced: true });
+    expect(finalText(`It was ${SWAP_TX} at block 11.`, results, false)).toEqual({ text: `It was ${SWAP_TX} at block 11.`, replaced: false });
+    expect(finalText("It is at block 11.", results, true).text).toBe("Simulated (local fork). It is at block 11.");
+    expect(finalText("", [], false).text).toBe("The model did not answer just now. Please send it again.");
   });
 
   it("explains a cancelled swap from the hash a card reported", async () => {
