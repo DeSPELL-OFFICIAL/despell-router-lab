@@ -52,6 +52,7 @@ contract MockFaucet is ILreactFaucet {
     mapping(address receiver => uint256) public requested;
     bool public refusing;
     uint256 public burn;
+    uint256 public minGas;
 
     function setRefusing(bool refusing_) external {
         refusing = refusing_;
@@ -62,8 +63,14 @@ contract MockFaucet is ILreactFaucet {
         burn = loops;
     }
 
+    /// @notice Makes `request` refuse, cheaply, when it gets less than `gas_`.
+    function setMinGas(uint256 gas_) external {
+        minGas = gas_;
+    }
+
     function request(address receiver) external payable {
         require(!refusing, "refused");
+        require(gasleft() >= minGas, "low gas");
         for (uint256 i; i < burn; i++) {
             requested[address(uint160(i + 1))] = i + 1;
         }

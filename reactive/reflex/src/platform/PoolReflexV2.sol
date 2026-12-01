@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.29;
 
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
+import {IPayer} from "@reactive/src/interfaces/IPayer.sol";
 import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
+import {AbstractPayer} from "@reactive/src/base/AbstractPayer.sol";
 import {AbstractReactive} from "@reactive/src/base/AbstractReactive.sol";
 
 import {PoolGuardV2} from "./PoolGuardV2.sol";
@@ -19,6 +22,8 @@ contract PoolReflexV2 is AbstractReactive {
     /// @notice Gas for the PoolGuard callback. The proxy keeps 80k + 50k of it for its own accounting. The fee is
     ///         charged on gas used, not on this limit.
     uint64 public constant CALLBACK_GAS_LIMIT = 400_000;
+    /// @notice Gas a transfer must bring for it to settle debt on arrival.
+    uint256 public constant COVER_GAS = 100_000;
 
     uint256 public immutable originChainId;
     address public immutable hook;
@@ -96,6 +101,20 @@ contract PoolReflexV2 is AbstractReactive {
             log_.blockNumber,
             bytes32(log_.txHash)
         );
+    }
+
+    /// @notice Pays debt with the lREACT that arrives. Reactive stops calling `react` while this contract owes
+    ///         anything, and a plain transfer settles nothing by itself, so the watch would stay stopped until someone
+    ///         called `coverDebt`. With this it resumes by itself when the next watch fees arrive.
+    /// @dev Never reverts, and does nothing when the sender passes little gas, so no transfer can fail because of it.
+    receive() external payable override(AbstractPayer, IPayer) {
+        if (gasleft() < COVER_GAS) return;
+        (bool ok, bytes memory result) = address(SYSTEM).staticcall(abi.encodeCall(IPayable.debt, (address(this))));
+        if (!ok || result.length != 32) return;
+        uint256 owed = abi.decode(result, (uint256));
+        if (owed == 0) return;
+        if (owed > address(this).balance) owed = address(this).balance;
+        (ok,) = address(SYSTEM).call{value: owed}("");
     }
 
     /// @notice Pays any debt to the system contract from this contract's balance. Anyone may call it.
