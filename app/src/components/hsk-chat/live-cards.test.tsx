@@ -83,6 +83,14 @@ describe("the settlement", () => {
     expect(checkSettleTx(settleCard(), verdict, { ...payment, settlement: { ...payment.settlement, chainId: 1 } }, BUYER).check.ok).toBe(false);
   });
 
+  it("refuses a signed verdict that names another escrow or network than the payment", () => {
+    for (const other of [{ escrow: A(9) }, { settlementChainId: "1" }]) {
+      const m = { ...MESSAGE, ...other };
+      const signed = { ...verdict, typedData: { ...verdict.typedData, message: m } } as VerdictCard;
+      expect(checkSettleTx(settleCard(settleTx(m)), signed, payment, BUYER).check.problems).toHaveLength(1);
+    }
+  });
+
   it("refuses every changed field of the verdict, and any other call", () => {
     const changes: Array<Partial<Message>> = [{ orderId: H(9) }, { buyer: A(9) }, { promiseHash: H(9) }, { settlementChainId: "1" }, { escrow: A(9) }, { kind: 0 }, { sellerShareBps: 10_000 }];
     for (const c of changes) expect(check(settleCard(settleTx({ ...MESSAGE, ...c }))).ok, JSON.stringify(c)).toBe(false);
@@ -124,6 +132,7 @@ describe("the settlement", () => {
     expect(checkSettled(settleCard(), { ...ready(H(5)), commitmentId: "c_2" }, H(5)).ok).toBe(false);
     expect(checkSettled(settleCard(), { ...ready(H(5)), signer: { address: A(9), verified: true } }, H(5)).ok).toBe(false);
     expect(checkSettled(settleCard(), { ...ready(H(5)), settle: { ...settleCard().settle, tx: settleTx(MESSAGE, A(9)) } }, H(5)).ok).toBe(false);
+    expect(checkSettled(settleCard(), { ...ready(H(5)), settle: { ...settleCard().settle, tx: settleTx({ ...MESSAGE, sellerShareBps: 1 }) } }, H(5)).ok).toBe(false);
     expect(checkSettled(settleCard(), undefined, H(5)).ok).toBe(false);
     // Not taken yet: the reason is shown, nothing to check.
     expect(checkSettled(settleCard(), settleCard(), H(5)).ok).toBe(true);

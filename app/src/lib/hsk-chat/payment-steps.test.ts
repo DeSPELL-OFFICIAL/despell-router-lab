@@ -117,6 +117,12 @@ describe("after submitting", () => {
     expect(t.actions().filter((a) => a !== "hsp_status")).toEqual(["hsp_submit"]);
   });
 
+  it("counts only answers lost in a row", async () => {
+    const t = setup({ hsp_submit: [SUBMITTED], hsp_status: [...Array.from({ length: 2 * MAX_MISSES }, () => [lost(), SUBMITTED]).flat(), PAID] });
+    await submitPayment(t.io, t.held);
+    expect(t.last().kind).toBe("paid");
+  });
+
   it("waits until the promise expires, and no less than three minutes", async () => {
     const t = setup({ hsp_submit: [SUBMITTED], hsp_status: [SUBMITTED] }, { until: 1_200_000 });
     await submitPayment(t.io, t.held);
