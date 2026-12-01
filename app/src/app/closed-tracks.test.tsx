@@ -35,7 +35,7 @@ const digestOf = async (page: AnyPage) => {
   }
 };
 
-const PAGES: Record<string, () => Promise<{ default: AnyPage }>> = {
+const PAGES: Record<string, () => Promise<{ default: AnyPage; metadata?: unknown }>> = {
   "/reactive": () => import("./reactive/page"),
   "/xlayer": () => import("./xlayer/page"),
   "/xlayer/pools/[pool]": () => import("./xlayer/pools/[pool]/page"),
@@ -48,7 +48,9 @@ const PAGES: Record<string, () => Promise<{ default: AnyPage }>> = {
 describe("closed pages", () => {
   for (const [path, load] of Object.entries(PAGES)) {
     it(`${path} is not found, and reads nothing outside`, async () => {
-      expect(await digestOf((await load()).default)).toBe("NEXT_HTTP_ERROR_FALLBACK;404");
+      const page = await load();
+      expect(page.metadata, "a closed page's title would stay in its prerendered 404").toEqual({});
+      expect(await digestOf(page.default)).toBe("NEXT_HTTP_ERROR_FALLBACK;404");
       expect(fetchSpy).not.toHaveBeenCalled();
     }, 60_000);
   }
