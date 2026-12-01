@@ -17,7 +17,7 @@ test("joins a Streamable HTTP server, keeps its session, and joins again once wh
     fake.dropSessions();
     const before = fake.stats().httpRequests;
     const config = await client.callTool("get_chain_config", {});
-    assert.equal(readChainConfig(config).entries.length, 1);
+    assert.equal(readChainConfig(config).entries.length, 11);
     assert.equal(fake.stats().httpRequests - before, 4, "404, initialize, initialized, the call again");
     // A closed client joins again on its next call.
     await client.close();

@@ -1,16 +1,16 @@
 /*
   A stand-in for HSP's MCP server, for tests and local runs only (never on the
-  relay server). Before HSP QA allows the relay's IP, the real server is not
-  called (HSP guide section 1), so this one plays the eight tools in the shapes
-  of the HSP Seoul guide and the Cart Mandate documentation.
+  relay server), so that they never call the real one.
+
+  Real, as HSP QA sent them on 2026-12-01 (test/fixtures/hsp-qa-2026-12-01.json):
+  the eight tools' input schemas and the get_chain_config answer. The answers of
+  the other seven tools are still in the shapes of the HSP Seoul guide and the
+  Cart Mandate documentation: no real order has been opened yet.
 
   It speaks Streamable HTTP by hand (initialize with a session id, JSON or SSE
   answers, 404 for a stale session) and checks each call against the tool's
   input schema the way an MCP server does (-32602 for unknown or missing
-  arguments). Parts are guesses until `server.ts --probe` reads the real
-  schemas: the outer shape of get_chain_config (`networks[].tokens[]`), the
-  payer field name of prepare_payment (`payer_address`), and query_payment's
-  `{ attribution_verified, payment: {...} }`.
+  arguments).
 
     node hsk/relay/fake-hsp.ts --port 3190 [--sse]
     GET /__calls   requests and calls per tool (test only)
@@ -18,6 +18,7 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { getAddress, isAddress, isAddressEqual, recoverTypedDataAddress, type Address, type Hex } from "viem";
 
@@ -25,8 +26,29 @@ export const FAKE_SEPOLIA_USDC: Address = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379
 
 const DEFAULT_STATUS_PLAN = ["payment-submitted", "payment-verified", "payment-processing", "payment-included", "payment-safe", "payment-finalized"];
 
-type JsonSchema = { type: "object"; properties: Record<string, { type?: string; enum?: string[] }>; required?: string[]; additionalProperties?: boolean };
+type JsonSchema = { type: "object"; properties?: Record<string, { type?: string }>; required?: string[]; additionalProperties?: boolean };
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
+
+export type ChainConfigAnswer = {
+  networks: { chain_id: number; display_name: string; is_testnet: boolean; name: string }[];
+  tokens: {
+    address: string;
+    chain_id: number;
+    decimals: number;
+    is_stablecoin: boolean;
+    name: string;
+    payment_protocol: string;
+    permit2_spender: string;
+    symbol: string;
+    version: string;
+  }[];
+};
+
+/** What HSP QA answered on 2026-12-01: the eight tools' input schemas (no description texts) and get_chain_config. */
+export const HSP_QA = JSON.parse(readFileSync(new URL("../test/fixtures/hsp-qa-2026-12-01.json", import.meta.url), "utf8")) as {
+  tools: Record<string, JsonSchema>;
+  chain_config: ChainConfigAnswer;
+};
 
 /** A fault for the next call of one tool. */
 export type FakeFault =
@@ -66,8 +88,6 @@ export type FakeHspOptions = {
   statusPlan?: string[];
   /** Fixes `attribution_verified` to this value (otherwise: the expected merchant name matches the order's). */
   attribution?: boolean;
-  /** The payer field name in prepare_payment's schema (default payer_address). */
-  payerField?: string;
   /** Called on submit; the hash it returns becomes `tx_signature`. */
   onSubmit?: (order: { flowId: string; payer: Address; payTo: Address; token: Address; valueRaw: string; nonce: Hex }) => Promise<Hex>;
   /** Milliseconds; HSP's own clock (default: the real one). */
@@ -104,28 +124,56 @@ function rec(value: unknown): Record<string, any> | null {
 }
 
 /** Checks arguments the way an MCP server checks its tool schema: missing, unknown or mistyped fields are refused. */
-function schemaProblem(schema: JsonSchema, args: Record<string, unknown>): string | null {
+export function schemaProblem(schema: JsonSchema, args: Record<string, unknown>): string | null {
   for (const name of schema.required ?? []) if (!(name in args)) return `missing required argument ${name}`;
   for (const [name, value] of Object.entries(args)) {
-    const property = schema.properties[name];
-    if (!property) return schema.additionalProperties === false ? `unknown argument ${name}` : null;
+    const property = schema.properties?.[name];
+    if (!property) {
+      if (schema.additionalProperties === false) return `unknown argument ${name}`;
+      continue;
+    }
     if (property.type === "string" && typeof value !== "string") return `${name} must be a string`;
     if (property.type === "object" && !rec(value)) return `${name} must be an object`;
-    if (property.enum && !property.enum.includes(value as string)) return `${name} must be one of ${property.enum.join(", ")}`;
   }
   return null;
 }
 
+/** HSP QA's get_chain_config answer, with the fake's own network and token in it (added, or in place of the same one). */
+function chainConfigAnswer(own: { chainId: number; network: string; token: Address; decimals: number; protocol: string; coin: string; tokenName: string }): ChainConfigAnswer {
+  const { networks, tokens } = HSP_QA.chain_config;
+  return {
+    networks: [
+      ...networks.filter((n) => n.chain_id !== own.chainId),
+      { chain_id: own.chainId, display_name: own.network, is_testnet: true, name: own.network },
+    ],
+    tokens: [
+      ...tokens.filter((t) => t.chain_id !== own.chainId || !isAddressEqual(t.address as Address, own.token)),
+      {
+        address: own.token,
+        chain_id: own.chainId,
+        decimals: own.decimals,
+        is_stablecoin: true,
+        name: own.tokenName,
+        payment_protocol: own.protocol,
+        permit2_spender: tokens[0]!.permit2_spender,
+        symbol: own.coin,
+        version: "2",
+      },
+    ],
+  };
+}
+
 export async function startFakeHsp(options: FakeHspOptions = {}) {
   const chainId = options.chainId ?? 11155111;
-  const network = options.network ?? "sepolia";
   const token = getAddress(options.token ?? FAKE_SEPOLIA_USDC);
+  const known = HSP_QA.chain_config.tokens.find((t) => t.chain_id === chainId && isAddressEqual(t.address as Address, token));
+  const network = options.network ?? HSP_QA.chain_config.networks.find((n) => n.chain_id === chainId)?.name ?? "sepolia";
   const decimals = options.decimals ?? 6;
   const protocol = options.protocol ?? "eip3009";
   const coin = options.coin ?? "USDC";
+  const tokenName = known?.name ?? coin;
   const quoteTtlMs = options.quoteTtlMs ?? 5 * 60_000;
   const statusPlan = options.statusPlan ?? DEFAULT_STATUS_PLAN;
-  const payerField = options.payerField ?? "payer_address";
   const clock = options.clock ?? Date.now;
   const orders = new Map<string, FakeOrder>();
   const cartIds = new Set<string>();
@@ -136,37 +184,10 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
   /** While true, query_payment leaves tx_signature and to_pay_address empty (HSP has not filled them yet). */
   let hidePaymentFields = false;
 
-  const object = (properties: JsonSchema["properties"], required: string[]): JsonSchema => ({ type: "object", properties, required, additionalProperties: false });
-  const schemas: Record<string, { description: string; inputSchema: JsonSchema }> = {
-    get_chain_config: { description: "Supported networks and tokens.", inputSchema: object({}, []) },
-    create_order: {
-      description: "Create a one-time order from a cart mandate.",
-      inputSchema: object({ merchant_name: { type: "string" }, pay_to: { type: "string" }, cart_mandate: { type: "object" } }, ["merchant_name", "pay_to", "cart_mandate"]),
-    },
-    get_order: { description: "Read an order.", inputSchema: object({ flow_id: { type: "string" } }, ["flow_id"]) },
-    prepare_payment: {
-      description: "Lock a quote and return EIP-712 data for the payer to sign.",
-      inputSchema: object({ flow_id: { type: "string" }, [payerField]: { type: "string" }, protocol: { type: "string", enum: ["eip3009", "permit2"] } }, ["flow_id", payerField, "protocol"]),
-    },
-    finalize_payment: {
-      description: "Insert the wallet signature and build the payment mandate.",
-      inputSchema: object(
-        { signature: { type: "string" }, payment_payload: { type: "object" }, payment_mandate_contents: { type: "object" }, cart_hash: { type: "string" } },
-        ["signature", "payment_payload", "payment_mandate_contents", "cart_hash"],
-      ),
-    },
-    estimate_fee: { description: "Estimate the network fee.", inputSchema: object({ flow_id: { type: "string" } }, ["flow_id"]) },
-    submit_payment: { description: "Submit the payment mandate to the gateway.", inputSchema: object({ payment_mandate_json: { type: "string" } }, ["payment_mandate_json"]) },
-    query_payment: {
-      description: "Query a payment by flow_id or payment_request_id.",
-      inputSchema: object({ flow_id: { type: "string" }, payment_request_id: { type: "string" }, expected_merchant_name: { type: "string" } }, ["expected_merchant_name"]),
-    },
-  };
-
   async function runTool(name: string, args: Record<string, any>): Promise<ToolResult> {
     switch (name) {
       case "get_chain_config":
-        return text({ networks: [{ network, chain_id: chainId, tokens: [{ coin, address: token, decimals, payment_protocol: protocol }] }] });
+        return text(chainConfigAnswer({ chainId, network, token, decimals, protocol, coin, tokenName }));
       case "create_order": {
         const cart = args.cart_mandate as Record<string, any>;
         if (!isAddress(args.pay_to)) return gatewayError(10001, "pay_to must be an EVM address");
@@ -177,7 +198,9 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
         if (!contents?.id || !contents.cart_expiry || !method || !details) return gatewayError(10001, "cart mandate is missing required fields");
         if (cartIds.has(contents.id)) return gatewayError(40001, "cart_mandate_id already used");
         if (method.supported_methods !== "https://www.x402.org/" || method.data?.x402Version !== 2) return gatewayError(10001, "x402 v2 only");
-        if (method.data.chain_id !== chainId || !isAddressEqual(method.data.contract_address, token)) return gatewayError(10001, "unsupported network or token");
+        // create_order's own description: network, chain_id, contract_address and coin come from get_chain_config.
+        const d = method.data;
+        if (d.network !== network || d.chain_id !== chainId || d.contract_address !== token || d.coin !== coin) return gatewayError(10001, "unsupported network or token");
         if (details.total?.amount?.currency !== "USD") return gatewayError(10001, "currency must be USD");
         if (Date.parse(contents.cart_expiry) <= clock()) return gatewayError(10001, "cart already expired");
         cartIds.add(contents.id);
@@ -209,7 +232,7 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
         if (!order) return gatewayError(10003, "order not found");
         if (order.submitted) return gatewayError(40001, "order already paid");
         if (args.protocol !== protocol) return gatewayError(10001, "protocol does not match the token");
-        const payerText = args[payerField];
+        const payerText = args.payer;
         if (!isAddress(payerText)) return gatewayError(10001, "payer must be an EVM address");
         const totalRaw = decimalToRaw(order.totalUsd, decimals);
         const expiresAt = clock() + quoteTtlMs;
@@ -222,7 +245,7 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
           nonce: `0x${randomBytes(32).toString("hex")}`,
         };
         const eip712 = {
-          domain: { name: coin, version: "2", chainId, verifyingContract: token },
+          domain: { name: tokenName, version: "2", chainId, verifyingContract: token },
           types: {
             EIP712Domain: [
               { name: "name", type: "string" },
@@ -279,7 +302,7 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
         return text({ payment_mandate_json: JSON.stringify(order.mandate) });
       }
       case "estimate_fee":
-        return orders.has(args.flow_id) ? text({ gas_fee: "0.05", gas_fee_advanced: true }) : gatewayError(10003, "order not found");
+        return [...orders.values()].some((o) => o.paymentRequestId === args.payment_request_id) ? text({ gas_fee: "0.05", gas_fee_advanced: true }) : gatewayError(10003, "order not found");
       case "submit_payment": {
         let mandate: Record<string, unknown>;
         try {
@@ -396,7 +419,7 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
       return;
     }
     if (message.method === "tools/list") {
-      reply(res, 200, { jsonrpc: "2.0", id, result: { tools: Object.entries(schemas).map(([name, s]) => ({ name, ...s })) } });
+      reply(res, 200, { jsonrpc: "2.0", id, result: { tools: Object.entries(HSP_QA.tools).map(([name, inputSchema]) => ({ name, inputSchema })) } });
       return;
     }
     if (message.method !== "tools/call") {
@@ -405,12 +428,12 @@ export async function startFakeHsp(options: FakeHspOptions = {}) {
     }
     const name = String(message.params?.name ?? "");
     const args = rec(message.params?.arguments) ?? {};
-    const schema = schemas[name];
+    const schema = HSP_QA.tools[name];
     if (!schema) {
       reply(res, 200, { jsonrpc: "2.0", id, error: { code: -32602, message: `Tool ${name} not found` } });
       return;
     }
-    const problem = schemaProblem(schema.inputSchema, args);
+    const problem = schemaProblem(schema, args);
     if (problem) {
       reply(res, 200, { jsonrpc: "2.0", id, error: { code: -32602, message: `Invalid arguments for tool ${name}: ${problem}` } });
       return;

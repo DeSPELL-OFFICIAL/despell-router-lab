@@ -7,14 +7,19 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { getAddress, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createRelayHspClient, orderIdForFlow, paymentReady, type HspClient } from "../../src/hsp.ts";
 import { promiseHash, verifyPromiseSignature, promiseFromJson } from "../../src/promise.ts";
 import { ROUTE_FEE_USD } from "../../src/constants.ts";
 import { CHAIN_ID, ESCROW, SECRET, TOKEN, promiseFor, signPayment, startHarness, type Harness } from "./harness.ts";
 
-function appClient(h: Harness, secret = SECRET): HspClient {
-  return createRelayHspClient({ url: h.url, secret, escrow: ESCROW, chainId: CHAIN_ID, token: TOKEN, decimals: 6 });
+const SEPOLIA = { chainId: CHAIN_ID, token: TOKEN };
+/** HSP QA's other network with an eip3009 USDC (get_chain_config, 2026-12-01). */
+const HASHKEY_TESTNET = { chainId: 133, token: getAddress("0x8FE3cB719Ee4410E236Cd6b72ab1fCDC06eF53c6") };
+
+function appClient(h: Harness, secret = SECRET, settlement: { chainId: number; token: Address } = SEPOLIA): HspClient {
+  return createRelayHspClient({ url: h.url, secret, escrow: ESCROW, ...settlement, decimals: 6 });
 }
 
 /** Polls the relay as its timer would, 16 seconds apart, until `done` or `max` rounds. */
@@ -26,13 +31,13 @@ async function pollUntil(h: Harness, done: () => boolean, max = 12): Promise<voi
 }
 
 for (const variant of [
-  { name: "JSON answers", fake: {} },
-  { name: "SSE answers and a payer field named payer", fake: { sse: true, payerField: "payer" } },
+  { name: "Sepolia, JSON answers", settlement: SEPOLIA, network: "sepolia", sse: false },
+  { name: "HashKey Chain Testnet, SSE answers", settlement: HASHKEY_TESTNET, network: "hashkey-testnet", sse: true },
 ]) {
   test(`app relay mode to the relay to HSP and back (${variant.name}): order, prepare, sign, finalize, submit, register once`, async () => {
-    const h = await startHarness({ fake: variant.fake });
+    const h = await startHarness({ fake: { ...variant.settlement, sse: variant.sse }, chain: variant.settlement });
     try {
-      const app = appClient(h);
+      const app = appClient(h, SECRET, variant.settlement);
       const payer = privateKeyToAccount(generatePrivateKey());
       h.chain.balances.set(payer.address.toLowerCase(), 1_000_000n);
 
@@ -47,6 +52,7 @@ for (const variant of [
       const flow = order.value.flow;
       assert.equal(flow.promiseHash, promiseHash(promise));
       assert.equal(flow.orderId, orderIdForFlow(flow.flowId));
+      assert.deepEqual([flow.chainId, flow.network, flow.token], [variant.settlement.chainId, variant.network, variant.settlement.token]);
       assert.equal(await verifyPromiseSignature(promise, flow.promiseSignature, h.router.address), true);
       // The HSP cart line names the promise digest; the order pays the escrow in the escrow's token.
       const hspOrder = h.fake.orders.get(flow.flowId)!;
