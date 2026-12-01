@@ -22,6 +22,11 @@ describe("/api/hsk/chat cards' steps (?card=1)", () => {
     expect((await card(JSON.stringify({ action: "hsp_status", args: { pad: "x".repeat(140_000) } }))).status).toBe(413);
     expect((await card("{}", { "content-length": String(1_000_000) })).status).toBe(413);
     expect((await card(JSON.stringify({ action: "seller_offers", args: {} }))).status).toBe(400);
+    // settle_and_record only with the settlement it follows; the first one is the chat's.
+    for (const args of [{}, { settlementTx: "0x12" }, { settlementTx: 1 }]) expect((await card(JSON.stringify({ action: "settle_and_record", args }))).status).toBe(400);
+    const settled = await card(JSON.stringify({ action: "settle_and_record", args: { commitmentId: "c_0", settlementTx: `0x${"ab".repeat(32)}` } }));
+    expect(settled.status).toBe(200);
+    expect(await settled.json()).toMatchObject({ ok: false });
     const res = await card(JSON.stringify({ action: "hsp_status", args: { commitmentId: "c_0", flowId: "f_0", payToken: "x" } }));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ ok: false, error: "unknown_flow" });

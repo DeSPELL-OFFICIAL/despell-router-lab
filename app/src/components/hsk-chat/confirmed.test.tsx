@@ -14,6 +14,11 @@ describe("confirmed lines", () => {
   it("links Base and HashKey Chain transactions to their Blockscout explorers", () => {
     expect(explorerTx(8453, HASH)).toBe(`https://base.blockscout.com/tx/${HASH}`);
     expect(explorerTx(177, HASH)).toBe(`https://hsk.blockscout.com/tx/${HASH}`);
+    // The HSP payment, its registration and the settlement.
+    expect(explorerTx(11155111, HASH)).toBe(`https://sepolia.etherscan.io/tx/${HASH}`);
+    const settled = renderToStaticMarkup(<ConfirmedLine line={{ kind: "settle", chainId: 11155111, hash: HASH }} />);
+    expect(settled).toContain("Fee settled");
+    expect(settled).toContain(`href="https://sepolia.etherscan.io/tx/${HASH}"`);
   });
 
   it("draws a confirmed swap or record as a short line with its transaction", () => {
