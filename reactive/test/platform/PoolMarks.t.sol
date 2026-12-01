@@ -282,6 +282,21 @@ contract PoolMarksTest is Test {
         assertEq(m.change, 2);
     }
 
+    /// @dev The change that went unreported is newer than the last reported one. A second report of the last reported
+    ///      change (a duplicate) says nothing about it.
+    function test_duplicateReportAfterTheFlag_keepsThePlaceholder() public {
+        marks.report(POOL, 2, 2, TX2);
+        skip(STABLE);
+        _reopenTested(2);
+        skip(10);
+        vm.prank(tester);
+        marks.markUnreported(POOL);
+        marks.report(POOL, 2, 2, TX2);
+        IPoolGuardV2.Mark memory m = marks.markOf(POOL);
+        assertEq(m.reason, marks.UNREPORTED_CHANGE());
+        assertEq(m.originTx, bytes32(0));
+    }
+
     /// @dev A report that tightens further (a blocked pool) still writes its own origin.
     function test_tighterReportAfterTheFlag_isItsOwnMark() public {
         marks.report(POOL, 2, 1, TX1);

@@ -195,19 +195,23 @@ export function parseTxs(text) {
 
 /**
  * Lines for txs.tsv from one forge broadcast record: `chainId step hash block contract`. With more than one transaction
- * the step gets the contract created or the function called, as `deploy:WatchTank`.
+ * the step gets the contract created or the function called, as `deploy:WatchTank`. Transactions that went through are
+ * kept even when a later one in the same run failed or was never sent; those are listed in `problems`.
  */
 export function broadcastTxs(record, step) {
   const { transactions = [], receipts = [], chain } = record;
-  const failed = receipts.find((r) => Number(r.status) !== 1);
-  if (failed) throw new Error(`${step}: transaction ${failed.transactionHash} failed`);
-  if (receipts.length !== transactions.length) throw new Error(`${step}: ${transactions.length} sent, ${receipts.length} receipts`);
-  return receipts.map((r, i) => {
-    const t = transactions[i];
+  const byHash = new Map(receipts.map((r) => [String(r.transactionHash).toLowerCase(), r]));
+  const lines = [];
+  const problems = [];
+  transactions.forEach((t, i) => {
     const what = t.transactionType === "CALL" ? String(t.function ?? "call").split("(")[0] : t.contractName;
-    const label = receipts.length > 1 ? `${step}:${what}` : step;
-    return [chain, label, r.transactionHash, Number(r.blockNumber), r.contractAddress ?? ""].join("\t");
+    const label = transactions.length > 1 ? `${step}:${what}` : step;
+    const r = (t.hash && byHash.get(String(t.hash).toLowerCase())) || receipts[i];
+    if (!r) problems.push(`${label}: no receipt (not sent, or not mined yet)`);
+    else if (Number(r.status) !== 1) problems.push(`${label}: transaction ${r.transactionHash} failed`);
+    else lines.push([chain, label, r.transactionHash, Number(r.blockNumber), r.contractAddress ?? ""].join("\t"));
   });
+  return { lines, problems };
 }
 
 export function parseEvidence(text) {
@@ -628,10 +632,13 @@ export async function main(argv) {
     case "preview":
       need("tester", "pool", "out");
       return preview(base, values);
-    case "txs":
+    case "txs": {
       need("file", "step");
-      for (const line of broadcastTxs(JSON.parse(readFileSync(values.file, "utf8")), values.step)) console.log(line);
-      return 0;
+      const { lines, problems } = broadcastTxs(JSON.parse(readFileSync(values.file, "utf8")), values.step);
+      for (const line of lines) console.log(line);
+      for (const p of problems) console.error(p);
+      return problems.length ? 1 : 0;
+    }
     case "record":
       need("addresses", "txs");
       return record(base, lasna, values);

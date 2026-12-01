@@ -183,8 +183,8 @@ abstract contract PoolMarks is IPoolGuardV2 {
     {
         Stored storage m = _marks[poolId];
         m.lastChangeAt = uint40(block.timestamp);
-        // A report of an older change must not hide that the newest one was never reported.
-        bool current = change >= m.change;
+        // Only a report of a change newer than the last reported one can be the change that went unreported.
+        bool current = change > m.change;
         if (change > m.change) m.change = change;
         _tighten(poolId, m, status, reason, change, originBlock, originTx, current);
     }

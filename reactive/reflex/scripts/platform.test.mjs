@@ -91,25 +91,34 @@ test("the person's files parse, and a broken hash stops the record", () => {
   assert.throws(() => parseTxs("84532\topen\t0x12\t1\n"), /not a transaction hash/);
 });
 
-test("broadcastTxs turns a forge record into txs.tsv lines, and stops on a failed transaction", () => {
+test("broadcastTxs turns a forge record into txs.tsv lines, and keeps what went through when a later one failed", () => {
   const record = {
     chain: 84532,
     transactions: [
-      { transactionType: "CREATE", contractName: "WatchTank" },
-      { transactionType: "CALL", contractName: null, function: "deploy(bytes32,bytes)" },
+      { transactionType: "CREATE", contractName: "WatchTank", hash: h("a") },
+      { transactionType: "CALL", contractName: null, function: "deploy(bytes32,bytes)", hash: h("b") },
     ],
     receipts: [
-      { transactionHash: h("a"), blockNumber: "0x10", status: "0x1", contractAddress: "0x00000000000000000000000000000000000000aa" },
       { transactionHash: h("b"), blockNumber: "0x11", status: "0x1", contractAddress: null },
+      { transactionHash: h("a"), blockNumber: "0x10", status: "0x1", contractAddress: "0x00000000000000000000000000000000000000aa" },
     ],
   };
-  const lines = broadcastTxs(record, "deploy");
+  const { lines, problems } = broadcastTxs(record, "deploy");
+  assert.deepEqual(problems, []);
   assert.deepEqual(lines, [`84532\tdeploy:WatchTank\t${h("a")}\t16\t0x00000000000000000000000000000000000000aa`, `84532\tdeploy:deploy\t${h("b")}\t17\t`]);
   assert.deepEqual(parseTxs(lines.join("\n")).map((t) => t.step), ["deploy:WatchTank", "deploy:deploy"]);
-  const one = { ...record, transactions: record.transactions.slice(1), receipts: record.receipts.slice(1) };
-  assert.equal(broadcastTxs(one, "setFee 3000")[0].split("\t")[1], "setFee 3000");
-  record.receipts[1].status = "0x0";
-  assert.throws(() => broadcastTxs(record, "deploy"), /failed/);
+  const one = { ...record, transactions: record.transactions.slice(1), receipts: record.receipts.slice(0, 1) };
+  assert.equal(broadcastTxs(one, "setFee 3000").lines[0].split("\t")[1], "setFee 3000");
+
+  // The pool opened, then the liquidity failed: the open stays on record, so its change is still measured.
+  record.receipts[0].status = "0x0";
+  const half = broadcastTxs(record, "open");
+  assert.deepEqual(half.lines.map((l) => l.split("\t")[1]), ["open:WatchTank"]);
+  assert.match(half.problems[0], /open:deploy: transaction .* failed/);
+  // Sent but no receipt yet, and records without hashes (matched by order).
+  const unsent = broadcastTxs({ chain: 84532, transactions: record.transactions.map(({ hash, ...t }) => t), receipts: [record.receipts[1]] }, "x");
+  assert.equal(unsent.lines.length, 1);
+  assert.match(unsent.problems[0], /x:deploy: no receipt/);
 });
 
 /** Logs shaped as eth_getLogs returns them. */

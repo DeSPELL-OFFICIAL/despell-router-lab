@@ -183,23 +183,25 @@ contract WatchTankTest is PlatformBase {
         assertEq(faucet.requested(reflex), 11 * WATCH_FEE - 11 * WATCH_FEE * 500 / 10_000);
     }
 
-    /// @dev Reactive's faucet keeps anything above 5 ETH without giving lREACT: the rest waits for the next top-up.
+    /// @dev The faucet keeps anything above its cap (1 ETH on Base Sepolia) without giving lREACT: the rest waits for
+    ///      the next top-up.
     function test_faucetCap_restWaitsForTheReflex() public {
+        assertEq(tank.MAX_FAUCET_REQUEST(), 1 ether);
         vm.deal(bob, 20 ether);
         vm.prank(bob);
-        (bool ok,) = address(tank).call{value: 12 ether}("");
+        (bool ok,) = address(tank).call{value: 2.4 ether}("");
         assertTrue(ok);
         _opens(1);
-        uint256 total = 12 ether + WATCH_FEE;
-        assertEq(faucet.requested(reflex), tank.MAX_FAUCET_REQUEST());
-        assertEq(tank.heldForReflex(), total - total * 500 / 10_000 - 5 ether);
+        uint256 total = 2.4 ether + WATCH_FEE;
+        assertEq(faucet.requested(reflex), 1 ether);
+        assertEq(tank.heldForReflex(), total - total * 500 / 10_000 - 1 ether);
         assertEq(proxy.reserves(address(guard)), total * 500 / 10_000);
         assertEq(address(tank).balance, tank.heldForReflex(), "what waits is the tank's whole balance");
 
-        _opens(1); // another 5 ETH leaves: the cap is per request
-        assertEq(faucet.requested(reflex), 10 ether);
+        _opens(1); // another 1 ETH leaves: the cap is per request
+        assertEq(faucet.requested(reflex), 2 ether);
         _opens(1);
-        uint256 all = 12 ether + 3 * WATCH_FEE;
+        uint256 all = 2.4 ether + 3 * WATCH_FEE;
         assertEq(address(tank).balance, 0);
         assertEq(faucet.requested(reflex) + proxy.reserves(address(guard)), all);
         assertEq(proxy.reserves(address(guard)), all * 500 / 10_000);
@@ -283,7 +285,12 @@ contract WatchTankTest is PlatformBase {
         fresh.setTargets(address(guard), reflex);
         fresh.topUp();
         assertEq(proxy.reserves(address(guard)), 0.1 ether);
+        assertEq(faucet.requested(reflex), 1 ether, "one request carries the faucet's cap");
+        assertEq(fresh.heldForReflex(), 0.9 ether);
+        fresh.topUp();
         assertEq(faucet.requested(reflex), 1.9 ether);
+        assertEq(proxy.reserves(address(guard)), 0.1 ether, "held money is not split again");
+        assertEq(address(fresh).balance, 0);
     }
 
     function test_constructor_rejectsZeroAddresses() public {

@@ -258,7 +258,7 @@ function refillAt() view returns (uint256)    // 0.001 ETH: every 5 changes   de
 function GUARD_BPS() view returns (uint256)   // 500: 5% to PoolGuard's callback reserves, 95% to lREACT for PoolReflexV2
 function heldForGuard() view returns (uint256)    // refused shares waiting for PoolGuard; never split again
 function heldForReflex() view returns (uint256)   // refused shares, or what the faucet cap held back, waiting for PoolReflexV2
-function MAX_FAUCET_REQUEST() view returns (uint256)   // 5 ETH: one faucet request carries no more (Reactive: above it is lost)
+function MAX_FAUCET_REQUEST() view returns (uint256)   // 1 ETH: one faucet request carries no more (the faucet keeps the rest)
 function TOP_UP_GAS() view returns (uint256)  // 420,000: gas every deposit must have left
 
 event Deposited(address indexed from, uint256 amount)
@@ -275,6 +275,12 @@ Gas: every deposit needs `TOP_UP_GAS` left, so `setFee` needs a gas limit of abo
 540,000 (measured in the unit tests), the same whether or not the deposit tops up. A wallet's `eth_estimateGas` finds
 it; the gas actually used is far less. Because the limit does not depend on the tank, a top-up that becomes due
 because someone else deposited first, between the estimate and the block, does not make the change fail.
+
+A tool that sets the limit from the gas a simulation used fails here: `forge script` uses the gas used × 1.3, about
+240,000 for `openPool` and 80,000 for `setFee` in a dry run, and both revert `NeedMoreGas`
+(`test_gasLimits_forgesWouldRevert_visitsPass` in the Base Sepolia fork test). `Visit.s.sol` sets fixed limits,
+700,000 for `openPool` and 600,000 for `setFee` (`test_visit_setsTheGasLimits`). An app sends what `eth_estimateGas`
+returns, or a fixed 600,000 or more for `setFee` (700,000 for `openPool`); only the gas used is paid.
 
 ## PoolReflexV2 (Reactive Lasna)
 
@@ -391,8 +397,10 @@ both while the contract owes anything ([economy](https://dev.reactive.network/ec
   callback proxy for PoolGuardV2 (`depositTo`) and 95% to the lREACT faucet for PoolReflexV2 (`request`, 100 lREACT per
   ETH). If either refuses, the change still goes through and the money waits in the tank for `topUp()`. Only new
   money is split: a refused share waits for its own target (`heldForGuard`, `heldForReflex`), so PoolGuardV2 keeps
-  exactly 5%. One faucet request carries at most 5 ETH, since Reactive's faucet keeps anything above it without
-  giving lREACT ([faucet](https://dev.reactive.network/reactive-mainnet)); the rest waits for the next top-up.
+  exactly 5%. One faucet request carries at most 1 ETH: the Base Sepolia faucet gives lREACT for no more than the cap
+  it holds (1 ETH, read from the faucet; its owner may change it) and keeps the rest. Reactive's
+  [docs](https://dev.reactive.network/reactive-mainnet) say 5 ETH; the faucet's own cap is lower. The rest waits for the
+  next top-up.
 - **Why a fee and no cooldown.** A change without its fee is refused, so no change exists that the watch was not paid
   for. A cooldown would not limit spending (opening more pools gets around it) and could only make a real change wait,
   so there is none. Marking comes before saving money: nothing in the watch skips a change because funds are low.
@@ -446,12 +454,16 @@ Not fixed by this design, each with the test that keeps it on record:
   its own price (`test_farLiquidity_isTestedAtItsOwnPrice`) and `minOut` refuses the trade.
 - **Callbacks asked by someone else.** Another reactive contract can request callbacks with PoolGuardV2 as the
   recipient. The call fails (`testFuzz_callbacksAskedByOthers_doNothing`), but the proxy charges PoolGuardV2 for it. The
-  attacker pays its own `react` and callback request in lREACT, about 40 times what one failed callback costs
-  PoolGuardV2. A debt from it is at most one callback, and the next `depositTo` pays it first. Asking for a callback to
+  attacker pays its own `react` on Lasna (0.0133 lREACT measured for this shape, about 0.00013 ETH at the faucet's
+  rate); a callback cost PoolGuardV2 0.00000093 ETH when it marked, and a refused one stops earlier. A debt from it
+  is at most one callback, and the next `depositTo` pays it first. Asking for a callback to
   `pay` does nothing: the proxy overwrites the first argument with the asker's address, so the amount is out of range
   (the same test).
 - **Gas prices.** Lasna's gas can rise above what `watchFee` covers ([The numbers](#the-numbers)). The faucet is a
-  testnet service; if it stops, lREACT must be bridged or sent by hand.
+  testnet service; if it stops, lREACT must be bridged or sent by hand, and the reflex's share stays in the tank with
+  no other way out (`heldForReflex`): the tank sends money nowhere but its two targets.
+- **The faucet's cap** is the faucet owner's to change. If it is lowered under 1 ETH, a top-up above the new cap loses
+  the difference. A top-up is 0.00095 ETH unless someone sends the tank more than that at once.
 - **The operator's emergency reopen** skips the test, also for a fee above `maxFee`. GuardedSwap still refuses the pool
   until its newest change is reported (`test_reopen_isTheOperatorsEmergency`,
   `test_operatorReopen_doesNotOpenAnUnreportedChange`).
@@ -459,6 +471,9 @@ Not fixed by this design, each with the test that keeps it on record:
   `test_callbackAfterTheReopen_closesThePoolAgain`). It fails closed and costs one more test.
 - **Before `setGuard`** PoolReflexV2 ignores changes (`test_beforeSetGuard_changesAreIgnored`). A pool opened between
   deployment steps 1 and 4 stays narrowed until its owner's next `setFee`. The scripts run the four steps back to back.
+- **Changes missed while PoolReflexV2 owes.** Reactive stops calling `react` while the contract is in debt. Whether it
+  delivers the missed events after the debt is paid is not in its docs. If it does not, those pools stay narrowed until
+  their owners' next `setFee`, the same as before `setGuard`: closed, not open.
 - **Setup races.** `setTargets`, `setTester` and `setGuard` are owner-only and one-time
   (`test_setTargets_onceByTheOwner`, `test_setTester_onceByTheOwner`, `test_setGuard_onceByTheOwner`). Nobody can set
   them first; until they are set, fees wait in the tank and nothing reopens (`test_beforeTargets_feesWait`,
@@ -503,6 +518,11 @@ again: what exists is kept and its settings are checked.
 3. Base Sepolia, `DeployGuardAndTester.s.sol` (5 tx): `PoolGuardV2{value: 0.0002 ETH}` with PoolReflexV2's address →
    `PoolTester` → `GuardedSwap` → `guard.setTester(tester)` → `tank.setTargets(guard, reflex)`.
 4. Lasna, `SetGuardV2.s.sol` (1 tx): `reflex.setGuard(guard)`.
+
+Lasna asks a sender to hold `gas limit × max fee + value` before it accepts a transaction, and forge's default max fee
+is twice the base fee: step 2 would ask about 0.36 lREACT for 0.15 sent. The person's script sends Lasna transactions
+at 1.25 times the current base fee (`--with-gas-price`). If the wallet is still short, it first buys what is missing
+with `BuyLreact.s.sol` (Base Sepolia ETH through the faucet, at most 1 ETH) and waits for it on Lasna.
 
 `Visit.s.sol` is what a visitor does, one action per call: `open`, `addLiquidity`, `setFee`, `reopen` (runs the preview
 first and sends nothing unless it passes), `swap` (at 99% of the V4Quoter quote), `removeLiquidity`.

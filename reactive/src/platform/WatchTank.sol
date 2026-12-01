@@ -33,9 +33,10 @@ contract WatchTank is IWatchTank {
     /// @notice Gas every deposit must have left, whether or not it tops up, so that the gas a wallet estimated does not
     ///         depend on what other people deposited first, and a low gas limit cannot make a top-up fail quietly.
     uint256 public constant TOP_UP_GAS = 420_000;
-    /// @notice Most ETH one faucet request may carry. Reactive's docs say anything above it is lost:
-    ///         https://dev.reactive.network/reactive-mainnet
-    uint256 public constant MAX_FAUCET_REQUEST = 5 ether;
+    /// @notice Most ETH one faucet request may carry. The Base Sepolia faucet keeps what is above its cap without giving
+    ///         lREACT; the cap it holds is 1 ETH (its owner may change it), lower than the 5 ETH in Reactive's docs
+    ///         (https://dev.reactive.network/reactive-mainnet).
+    uint256 public constant MAX_FAUCET_REQUEST = 1 ether;
 
     ICallbackProxy public immutable callbackProxy;
     ILreactFaucet public immutable faucet;

@@ -36,7 +36,7 @@ contract Visit is PlatformConfig {
         _requireChain(BASE_SEPOLIA);
         uint160 price = TickMath.getSqrtPriceAtTick(START_TICK);
         address visitor = _start();
-        (poolId,) = hook.openPool{value: hook.watchFee()}(price, fee);
+        (poolId,) = hook.openPool{value: hook.watchFee(), gas: OPEN_GAS}(price, fee);
         vm.stopBroadcast();
         tokenId = _seed(hook.keyOf(poolId), seedWei, visitor);
         require(hook.ownerOf(poolId) == visitor, "owner");
@@ -56,7 +56,7 @@ contract Visit is PlatformConfig {
     function setFee(OpenFeeHook hook, bytes32 poolId, uint24 fee) external {
         _requireChain(BASE_SEPOLIA);
         _start();
-        hook.setFee{value: hook.watchFee()}(poolId, fee);
+        hook.setFee{value: hook.watchFee(), gas: SET_FEE_GAS}(poolId, fee);
         vm.stopBroadcast();
         console.log("CHANGE=%s", hook.changeOf(poolId));
         console.log("FEE=%s", hook.feeOf(poolId));

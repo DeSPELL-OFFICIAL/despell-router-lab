@@ -19,8 +19,9 @@ contract PoolReflexV2 is AbstractReactive {
     /// @notice keccak256("FeeUpdated(bytes32,uint64,uint24,uint24)"), emitted by OpenFeeHook.
     uint256 public constant FEE_UPDATED_TOPIC0 = uint256(keccak256("FeeUpdated(bytes32,uint64,uint24,uint24)"));
     bytes32 public constant FEE_CHANGED = "fee_changed";
-    /// @notice Gas for the PoolGuard callback. The proxy keeps 80k + 50k of it for its own accounting. The fee is
-    ///         charged on gas used, not on this limit.
+    /// @notice Gas for the PoolGuard callback; Reactive ignores requests under 100,000. The proxy keeps `_extraGas` and
+    ///         `_maxChargeGas` of it for its own accounting (80,000 and 50,000, read from the Base Sepolia proxy at
+    ///         block 66127369; https://dev.reactive.network/economy). The fee is charged on gas used, not on this limit.
     uint64 public constant CALLBACK_GAS_LIMIT = 400_000;
     /// @notice Gas a transfer must bring for it to settle debt on arrival.
     uint256 public constant COVER_GAS = 100_000;

@@ -21,6 +21,13 @@ abstract contract PlatformConfig is ReflexConfig {
     uint256 internal constant WATCH_FEE = 0.0002 ether;
     /// @notice The tank tops up when it holds this much: every 5 changes.
     uint256 internal constant REFILL_AT = 0.001 ether;
+    /// @notice Gas limits the scripts set on `openPool` and `setFee`. WatchTank wants TOP_UP_GAS (420,000) left at every
+    ///         deposit, more than either call uses, and forge script would set the limit from the gas used (x1.3).
+    ///         The least that works is about 560,000 and 460,000 per transaction.
+    uint256 public constant OPEN_GAS = 700_000;
+    uint256 public constant SET_FEE_GAS = 600_000;
+    /// @notice Most Base Sepolia ETH one faucet request may carry: the faucet's own cap (1 ETH, read from it).
+    uint256 internal constant MAX_FAUCET_WEI = 1 ether;
     uint40 internal constant STABLE_SECONDS = 60;
     /// @notice 1%.
     uint24 internal constant MAX_FEE = 10_000;
@@ -33,15 +40,22 @@ abstract contract PlatformConfig is ReflexConfig {
     /// @notice The only hook flag: `beforeInitialize`, which turns away every pool not opened through the hook.
     uint160 internal constant HOOK_FLAGS = uint160(Hooks.BEFORE_INITIALIZE_FLAG);
 
-    /// @dev Starts a broadcast and returns who sends.
+    /// @dev Starts a broadcast and returns who sends. With EXPECT_SENDER set, anyone else stops the script before
+    ///      it sends anything.
     function _start() internal returns (address sender) {
         uint256 pk = vm.envOr("PRIVATE_KEY", uint256(0));
         if (pk != 0) {
             vm.startBroadcast(pk);
-            return vm.addr(pk);
+            sender = vm.addr(pk);
+        } else {
+            vm.startBroadcast();
+            (, sender,) = vm.readCallers();
         }
-        vm.startBroadcast();
-        (, sender,) = vm.readCallers();
+        _requireSender(sender, vm.envOr("EXPECT_SENDER", address(0)));
+    }
+
+    function _requireSender(address sender, address expected) internal pure {
+        require(expected == address(0) || sender == expected, "the key is not EXPECT_SENDER's");
     }
 
     /// @dev Who `_start` will send as, without starting a broadcast.
