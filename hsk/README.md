@@ -330,28 +330,61 @@ or less than what could be used then.
 
 What that did was measured with the quotes taken at the check, as the demo did then (4 USDC; each round checked at the
 same block 20 s and 150 s after the offers). "Later quotes favour the buyer" had three criteria, written down
-before the first set's results were opened; any one met counts. The second set was judged by the same three.
+before the first set's results were opened; any one met counts. The second and third sets were judged by the same three.
 
-| | First set | Second set |
-| --- | --- | --- |
-| When (KST) | 2026-11-30 22:42 to 23:07 | 2026-11-30 23:57 to 2026-12-01 00:10 |
-| Rounds, Base blocks | 10, 64278752 to 64285676 | 5 of 10 planned, 64301446 to 64304538 |
-| Verdicts at 150 s against 20 s, for the seller: worse / better / same | 2 / 5 / 23 | 4 / 1 / 10 |
-| 1. at least two more worse than better | not met | met |
-| 2. the best buyer quote's lead over the best seller route grew by a median of at least 3 bps | -2.665, not met | 3.21, met |
-| 3. a round where that lead grew by at least 10 bps and the best was a buyer quote | 0 rounds, not met | 1 round (64304538), met |
+| | First set | Second set | Third set |
+| --- | --- | --- | --- |
+| When (KST) | 2026-11-30 22:42 to 23:07 | 2026-11-30 23:57 to 2026-12-01 00:10 | 2026-12-01 09:09 to 09:34 |
+| Rounds, Base blocks | 10, 64278752 to 64285676 | 5 of 10 planned, 64301446 to 64304538 | 10 of 10 planned, 64466858 to 64473873 |
+| Verdicts at 150 s against 20 s, for the seller: worse / better / same | 2 / 5 / 23 | 4 / 1 / 10 | 1 / 4 / 25 |
+| 1. at least two more worse than better | not met | met | not met |
+| 2. the best buyer quote's lead over the best seller route grew by a median of at least 3 bps | -2.665, not met | 3.21, met | -1.605, not met |
+| 3. a round where that lead grew by at least 10 bps and the best was a buyer quote | 0 rounds, not met | 1 round (64304538), met | 0 rounds, not met |
 
 The second set ended after 5 rounds because the machine's one-minute load (49.94) had passed the limit of 40 set before it
-started, not because of its results. There were rounds in which later quotes favoured the buyer: at block 64304538 Birch's
-sale was a buy at 20 s and a refund at 150 s, and Cedar's a buy and then a partial. Both sets together (15 rounds; not a
-count decided on beforehand): 6 worse, 6 better, a median of -0.99 bps, 1 round of 10 bps or more. In one round of each set
-the buyer's routes at 150 s were not from the same vendors as at 20 s. In the second set quotes sealed with the offers were
-measured too, at once and again at 150 s: 0 of 15 sales differed.
+started, not because of its results; the third ran to its end. The second set met all three criteria, the first and the
+third none. In the second, at block 64304538, Birch's sale was a buy at 20 s and a refund at 150 s, and Cedar's a buy and
+then a partial. The buyer's routes at 150 s were not from the same vendors as at 20 s in one round of each of the first
+two sets and in two of the third.
 
-Either way, sealed quotes do not change the answer. So the quotes are taken with the offers and sealed, every check runs
-the same routes at the same block, and when the buyer pays or checks changes nothing. Every route sealed could be measured
-at block N before paying; one the node cannot measure afterwards is asked for once more, and then there is no comparison
-(`simulation_unavailable`) rather than a smaller one.
+All three sets together are 25 rounds. That they would be put together was decided before the third was measured, but
+after the first two had been seen: 7 worse, 10 better and 58 the same (criterion 1 not met), a median of -0.99 bps
+(2 not met), one round of 10 bps or more (3 met, by block 64304538 of the second set alone). Criterion 3 counts growth
+only, and the more rounds there are the easier it is to meet. Counted after the results were seen, and no criterion: the
+lead grew in 8 rounds, shrank in 15 and stayed the same in 2, and in two rounds of the third set it shrank by more than
+10 bps (64473064 by 20.06, 64473873 by 22.47).
+
+By the letter of the rule the second set and the 25 rounds together count as favouring the buyer, the latter by one round;
+in the verdicts and in the median the 25 rounds did not show it. What they did show is that a check which takes
+its quotes when it is run need not answer the same twice: 17 of the 75 sales had another verdict at 150 s than at 20 s
+(7 worse for the seller, 10 better). In the second and third sets quotes sealed with the offers were measured too, at
+once and again at 150 s: 0 of 45 sales differed (15 and 30), as the same calldata at the same block should.
+
+So the quotes are sealed to make the answer the same whenever the check is run, not because later quotes favour a side.
+They are taken with the offers, every check runs the same routes at the same block, and when the buyer pays or checks
+changes nothing. Every route sealed could be measured at block N before paying; one the node cannot measure afterwards is
+asked for once more, and then there is no comparison (`simulation_unavailable`) rather than a smaller one.
+
+With quotes sealed with the offers, checked at once (buy / partial / refund; few rounds, one pair, as above):
+
+| Seller (source) | Second set (5 rounds) | Third set (10 rounds) |
+| --- | --- | --- |
+| Alder (LI.FI) | 0 / 0 / 5 | 0 / 1 / 9 |
+| Birch (OpenOcean) | 4 / 1 / 0 | 9 / 1 / 0 |
+| Cedar (Uniswap v3) | 5 / 0 / 0 | 10 / 0 / 0 |
+| The pick | 3 / 0 / 2 | 5 / 1 / 4 |
+
+OpenOcean did not answer the buyer in time in three places of the third set: at block 64469173 for the 20 s check, at
+64469947 for the 150 s check, and at 64473873 for the sealed quotes. In the second set it did not at 64303793, for the
+sealed quotes.
+
+**The code that was measured** is older than today's. The first set ran the demo's check as it was then; the second and
+third ran the functions of the first version that seals the quotes, one and the same for both, and took the 20 s and 150 s
+quotes with them. Since that version the rule on which rows count has changed: only routes that gave something at block N
+make up the three a comparison needs, a buyer's route that gave nothing is no row, and a broken promise needs no
+comparison. The verdict's words were rewritten too. In the saved rows of the three sets one route gave nothing (the buyer's
+LI.FI route at 64302991, 150 s), and every sale checked had at least three routes that gave something, one of them the
+buyer's, so today's rule changes no verdict above.
 
 A quote and block N are still some seconds apart (vendors answer in a second or so, each from its own view of the chain,
 and N is the head minus two once all have answered), and the best of three is taken. The verdict therefore keeps an
@@ -367,7 +400,7 @@ What the two allowances add up to, for a seller that is best among its own route
 buyer found: up to 12 bps better (10 freshness + 2 noise) the sale is still a buy; from 13 bps the seller keeps less
 (partial); a refund needs the hidden route to be more than the promised tolerance plus 10 bps better (more than 20 bps
 when the tolerance is 10). This is the buyer's rule, chosen so an honest sale is not penalized for quotes a few seconds
-apart from block N; it is listed for the team to confirm.
+apart from block N; it is [for the team to confirm](#for-the-team-to-confirm).
 
 When the promise was kept, the comparison needs at least three routes that gave something, one of them the buyer's own
 (`not_enough_candidates` otherwise): the seller's routes alone only show the seller agreeing with itself. Both are checked
@@ -630,3 +663,15 @@ settlement escrow waits for HSP QA to allow the relay: its network and token com
 not exist yet says "none yet". A line is added by appending a kind, a chain and a hash to
 `app/src/lib/hsk-proof/proof.json`; amounts, verdicts and differences come from the receipt, and a receipt that does
 not show what its line claims reads "does not match".
+
+## For the team to confirm
+
+- **The 10 bps freshness allowance** (`FRESH_QUOTE_BAND_BPS`) stays although the buyer's quotes are taken at the same
+  moment as the sellers'. With the noise band, a sale measured 12 bps short of the best is still a buy when what beat it is
+  a buyer's quote. The reason is that a vendor's quote and block N are still some seconds apart. It decides a lot: in the
+  third set above 16 of the 19 buys were 4 to 12 bps short of the best.
+- **A fee without a verdict waits.** When the sealed routes cannot be measured after paying, when too few of them give
+  something, when the promise runs out before the check, or when the buyer signs nothing, there is no settlement: the fee
+  stays in the escrow until its deadline, a day after the payment is registered there (`VERDICT_WINDOW_SEC` in
+  `relay/registrar.ts`), and then anyone can return it to the buyer (`refundExpired`). This applies once settlement is
+  on; today no fee moves, so none waits.
