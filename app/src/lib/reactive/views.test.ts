@@ -1,0 +1,142 @@
+import { encodeErrorResult } from "viem";
+import { describe, expect, it } from "vitest";
+import { guardedSwapAbi, testerAbi } from "./abi";
+import { bestQuote } from "./board";
+import { checkFor, gasLimits, simulationState, type Shared } from "./card";
+import { cancelledLine, errorText } from "./error-text";
+import { board, fresh, narrowed, OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
+import { LIQUIDITY_ETH } from "./owner-plan";
+import { actionOfStep, buildOwnerPlan, ownerCard, ownerLacks, priceSource } from "./owner-view";
+import { passedOnce, type PoolTrace } from "./pool-trace";
+import type { Params } from "./reads";
+import { decodeRevert, type Simulated } from "./simulate";
+import { buildSwapPlan } from "./swap-plan";
+import { leftOutLines, parseUsdc, planStop, swapCard, swapLacks, type SwapState } from "./swap-view";
+import { watchLine } from "./watch";
+
+const PARAMS: Params = { watchFee: 200_000_000_000_000n, stableSeconds: 60, maxFee: 10_000, trialUsdc: 1_000_000n, maxLossBps: 250, unreportedAfter: 120 };
+const A = pool(0, { sqrtPriceX96: START_PRICE });
+const B = pool(1, { pays: 3_200_000_000_000_000n });
+const b = board([A, B]);
+const wallet = { account: OWNER, usdc: 50_000_000n, eth: 10n ** 16n, allowance: 0n };
+const plan = buildSwapPlan(PLATFORM, bestQuote(b)!, wallet, T);
+const passed = (p: { id: `0x${string}` }): Simulated => ({ ok: true, planId: p.id, block: 9n, ethDelta: 1n, usdcDelta: -1n, gas: [50_000n, 150_000n], gasPrice: 10n });
+
+function swapState(over: Partial<SwapState> = {}): SwapState {
+  return { platform: PLATFORM, board: b, amountIn: 10_000_000n, quote: bestQuote(b), wallet, phase: { kind: "idle" }, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan, sim: passed(plan) }, prepError: null, stale: false, ...over };
+}
+
+describe("the swap card", () => {
+  it("says what leaves, what arrives at least, and through which pool, from the decoded bytes", () => {
+    const card = swapCard(swapState());
+    expect(card.check).toMatchObject({ tone: "ok", title: "Checked" });
+    expect(card.check?.items).toContain("Pool A open");
+    expect(card.check?.items).toContain(`your wallet ${OWNER.slice(0, 6)}`);
+    expect(card.sends).toMatchObject({ amount: "-10", token: "USDC" });
+    expect(card.receives?.note).toBe(`min ${"0.0032835"}`);
+    expect(card.route?.label).toBe("Pool A · Uniswap v4");
+    expect(card.signLabel).toBe("Approve and swap");
+    expect(card.simulation).toBe("passed");
+  });
+  it("refuses a plan whose pool is not on the list", () => {
+    const card = swapCard(swapState({ board: board([B]) }));
+    expect(card.check).toMatchObject({ tone: "stop", title: "These transactions do not match the card" });
+  });
+  it("names the guard's refusal in simulation", () => {
+    const error = decodeRevert(encodeErrorResult({ abi: guardedSwapAbi, errorName: "PoolNotOpen", args: [A.id, 2] }));
+    const card = swapCard(swapState({ prepared: { plan, sim: { ok: false, planId: plan.id, block: 9n, kind: "revert", reason: "x", error } } }));
+    expect(card.check).toMatchObject({ tone: "stop", title: "The pool is narrowed" });
+    expect(card.simulation).toBe("failed");
+  });
+  it("puts what stops the card first", () => {
+    expect(checkFor({ ...swapState(), gate: { state: "hold", title: "No route" } } as Shared, () => ({ ok: { title: "", items: "" }, detail: [] })).title).toBe("No route");
+    expect(swapCard(swapState({ connected: false, prepared: null })).check?.tone).toBe("plain");
+    expect(swapCard(swapState({ lacks: swapLacks({ ...wallet, usdc: 0n }, 10_000_000n) })).check).toMatchObject({ tone: "stop", title: "Not enough test USDC" });
+    expect(swapCard(swapState({ stale: true })).simulation).toBe("pending");
+    expect(simulationState({ ...swapState(), prepared: { plan, sim: passed({ id: "0x01" }) } } as Shared)).toBe("failed");
+  });
+  it("lists the pools left out, newest first, and stops a plan whose pool just left the route", () => {
+    const later = board([narrowed(0, 3), narrowed(1, 9), pool(2)]);
+    expect(leftOutLines(later).map((l) => l.line)).toEqual(["Narrowed · 3 s ago", "Narrowed · 9 s ago"]);
+    expect(planStop(plan.facts, later)).toBe("Pool A just changed (Narrowed, 3 s ago)");
+    expect(planStop(plan.facts, b)).toBeNull();
+    expect(planStop(plan.facts, board([B]))).toContain("not on the list");
+  });
+  it("reads amounts the way a person types them", () => {
+    expect(parseUsdc("10")).toBe(10_000_000n);
+    expect(parseUsdc(" 0.5 ")).toBe(500_000n);
+    expect(parseUsdc("1.1234567")).toBeNull();
+    expect([parseUsdc("0"), parseUsdc("-1"), parseUsdc("1e3"), parseUsdc("")]).toEqual([null, null, null, null]);
+  });
+});
+
+describe("the owner's cards", () => {
+  it("open: starts at the first pool's price and sends exactly the watch fee read from the hook", () => {
+    const open = buildOwnerPlan(PLATFORM, OWNER, { do: "open" }, null, { board: b, params: PARAMS }, T);
+    expect(open.facts).toMatchObject({ action: "open", sqrtPriceX96: START_PRICE, fee: 500, watchFee: PARAMS.watchFee });
+    const card = ownerCard({ platform: PLATFORM, board: b, params: PARAMS, action: { do: "open" }, pool: null, phase: { kind: "idle" }, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan: open, sim: passed(open) }, prepError: null, stale: false });
+    expect(card.sends).toMatchObject({ amount: "-0.0002", token: "ETH", note: "watch fee, to WatchTank" });
+    expect(card.check).toMatchObject({ tone: "ok" });
+    expect(card.route?.note).toBe("starts at 1,650.83 USDC per ETH");
+  });
+  it("open: without a readable starting price there is nothing to sign", () => {
+    expect(() => buildOwnerPlan(PLATFORM, OWNER, { do: "open" }, null, { board: board([]), params: PARAMS }, T)).toThrow(/starting price/u);
+    expect(() => buildOwnerPlan(PLATFORM, OWNER, { do: "open" }, null, { board: board([pool(0, { sqrtPriceX96: 0n })]), params: PARAMS }, T)).toThrow(/starting price/u);
+    expect(priceSource(board([pool(1)]))).toBeNull();
+  });
+  it("each step asks for one transaction, and two steps ask for none", () => {
+    expect(actionOfStep("raise")).toEqual({ do: "fee", fee: 100_000 });
+    expect(actionOfStep("restore")).toEqual({ do: "fee", fee: 500 });
+    expect(actionOfStep("retest")).toEqual({ do: "test" });
+    expect(actionOfStep("mark")).toBeNull();
+    expect(actionOfStep("refuse")).toBeNull();
+  });
+  it("asks for test ETH before simulating when the wallet cannot pay", () => {
+    expect(ownerLacks({ do: "liquidity" }, { ...wallet, eth: LIQUIDITY_ETH }, PARAMS)?.kind).toBe("no-gas");
+    expect(ownerLacks({ do: "fee", fee: 1 }, { ...wallet, eth: PARAMS.watchFee * 2n }, PARAMS)).toBeNull();
+    expect(ownerLacks({ do: "test" }, { ...wallet, eth: 0n }, PARAMS)?.kind).toBe("no-gas");
+  });
+  it("gives the wallet gas limits with room for the watch's top-up", () => {
+    const fee = buildOwnerPlan(PLATFORM, OWNER, { do: "fee", fee: 100_000 }, A, { board: b, params: PARAMS }, T);
+    const test = buildOwnerPlan(PLATFORM, OWNER, { do: "test" }, A, { board: b, params: PARAMS }, T);
+    const sim = (p: { id: `0x${string}` }): Simulated => ({ ok: true, planId: p.id, block: 1n, ethDelta: 0n, usdcDelta: 0n, gas: [100_000n], gasPrice: 1n });
+    expect(gasLimits({ plan: fee, sim: sim(fee) })).toEqual([660_000n]);
+    expect(gasLimits({ plan: test, sim: sim(test) })).toEqual([210_000n]);
+  });
+});
+
+describe("contract refusals in words", () => {
+  it("tells the two pool reasons apart", () => {
+    expect(cancelledLine({ kind: "pool-marked", status: 2 })).toContain("mark was already there");
+    expect(cancelledLine({ kind: "pool-changed" })).toContain("still on the way");
+    expect(errorText({ name: "PoolChangeNotReported", args: [A.id, 2n, 1n] }).title).toContain("mark is on the way");
+  });
+  it("explains a failed test by its outcome, and names an unknown error", () => {
+    const failed = decodeRevert(encodeErrorResult({ abi: testerAbi, errorName: "TestFailed", args: [A.id, 7, 0n] }))!;
+    expect(errorText(failed).title).toBe("The test did not pass: the trial trade did not fill: add liquidity");
+    expect(errorText({ name: "Whatever", args: [] }).title).toBe("The contract refused it (Whatever)");
+  });
+});
+
+describe("the watch", () => {
+  const ok = { guardDebt: 0n, guardFunds: 5n, reflexDebt: 0n, reflexFunds: 5n };
+  it("is stopped by a debt on either chain", () => {
+    expect(watchLine(ok, false).tone).toBe("ok");
+    expect(watchLine({ ...ok, guardDebt: 1n }, false)).toMatchObject({ tone: "stop", title: "Watch stopped: a pool that changes now is not swapped through" });
+    expect(watchLine({ ...ok, reflexDebt: 1n }, false).tone).toBe("stop");
+    expect(watchLine({ ...ok, reflexFunds: 0n }, false).tone).toBe("warn");
+    expect(watchLine({ ...ok, reflexDebt: null, reflexFunds: null }, false).title).toBe("Watch partly checked");
+    expect(watchLine(null, true).title).toBe("Watch not checked");
+  });
+});
+
+describe("whether a pool has passed the test", () => {
+  const trace = (from: bigint, tested: boolean): PoolTrace => ({ poolId: A.id, changes: [], reopens: tested ? [{ tested: true } as never] : [], from, head: 100n, lasna: true });
+  it("is known only when the read reaches its opening or finds a pass", () => {
+    expect(passedOnce(trace(50n, true), 10n)).toBe(true);
+    expect(passedOnce(trace(5n, false), 10n)).toBe(false);
+    expect(passedOnce(trace(50n, false), 10n)).toBeNull();
+    expect(passedOnce(null, 10n)).toBeNull();
+    expect(fresh(3).mark.status).toBe(2);
+  });
+});

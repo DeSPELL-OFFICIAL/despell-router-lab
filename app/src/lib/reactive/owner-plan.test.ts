@@ -1,8 +1,8 @@
 import { concatHex, decodeAbiParameters, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionData, getAddress, parseAbi, parseAbiParameters, type Address, type Hex, type TransactionReceipt } from "viem";
 import { describe, expect, it } from "vitest";
 import { hookAbi } from "./abi";
-import { OWNER, PLATFORM, pool, T } from "./fixture";
-import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan, decodeOwnerPlan, DEFAULT_SQRT_PRICE, openedPoolOf } from "./owner-plan";
+import { OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
+import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan, decodeOwnerPlan, openedPoolOf } from "./owner-plan";
 import type { Facts, Plan } from "./plan";
 import { DYNAMIC_FEE, ETH, USDC } from "./platform";
 
@@ -16,7 +16,7 @@ const OTHER: Address = getAddress("0x9999999999999999999999999999999999999999");
 
 const WATCH = 200_000_000_000_000n;
 const p = pool(2, { tick: -202_230 });
-const openPlan = buildOpenPlan(PLATFORM, OWNER, { sqrtPriceX96: DEFAULT_SQRT_PRICE, fee: 500, watchFee: WATCH }, T);
+const openPlan = buildOpenPlan(PLATFORM, OWNER, { sqrtPriceX96: START_PRICE, fee: 500, watchFee: WATCH }, T);
 const feePlan = buildFeePlan(PLATFORM, OWNER, p, 100_000, WATCH, T);
 const testPlan = buildTestPlan(PLATFORM, OWNER, p.id, T);
 const addPlan = buildLiquidityPlan(OWNER, p, 10n ** 15n, T);
@@ -26,9 +26,9 @@ describe("an owner's transactions", () => {
   it("open: the hook, with the watch fee, at the price and fee on the card", () => {
     const [{ tx }] = openPlan.steps;
     expect([tx.to, tx.value]).toEqual([PLATFORM.hook, WATCH]);
-    expect(decodeFunctionData({ abi: HOOK, data: tx.data })).toEqual({ functionName: "openPool", args: [DEFAULT_SQRT_PRICE, 500] });
+    expect(decodeFunctionData({ abi: HOOK, data: tx.data })).toEqual({ functionName: "openPool", args: [START_PRICE, 500] });
     // 1650.83 USDC for one ETH.
-    expect((Number(DEFAULT_SQRT_PRICE) / 2 ** 96) ** 2 * 1e12).toBeCloseTo(1650.83, 1);
+    expect((Number(START_PRICE) / 2 ** 96) ** 2 * 1e12).toBeCloseTo(1650.83, 1);
   });
 
   it("fee: the hook, with the watch fee; never the fee the pool already has", () => {
@@ -105,7 +105,7 @@ describe("a transaction whose bytes say anything else is not shown", () => {
     ["open: more ETH than the watch fee", withTx(openPlan, { value: WATCH + 1n })],
     ["open: another contract", withTx(openPlan, { to: OTHER })],
     ["open: another price", withTx(openPlan, { data: encodeFunctionData({ abi: HOOK, functionName: "openPool", args: [1n << 96n, 500] }) })],
-    ["open: another fee", withTx(openPlan, { data: encodeFunctionData({ abi: HOOK, functionName: "openPool", args: [DEFAULT_SQRT_PRICE, 501] }) })],
+    ["open: another fee", withTx(openPlan, { data: encodeFunctionData({ abi: HOOK, functionName: "openPool", args: [START_PRICE, 501] }) })],
     ["open: a fee change instead", withTx(openPlan, { data: feePlan.steps[0].tx.data })],
     ["fee: another pool", withTx(feePlan, { data: encodeFunctionData({ abi: HOOK, functionName: "setFee", args: [pool(1).id, 100_000] }) })],
     ["fee: another fee", withTx(feePlan, { data: encodeFunctionData({ abi: HOOK, functionName: "setFee", args: [p.id, 999_999] }) })],

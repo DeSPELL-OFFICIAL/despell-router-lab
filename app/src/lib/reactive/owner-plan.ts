@@ -17,8 +17,11 @@ import { ethOnlyRange, liquidityForAmount0, sqrtPriceAtTick } from "./ticks";
   (decodeOwnerPlan); anything else throws.
 */
 
-/** The fee a pool opens with, and starting price when there is no pool to take one from (tick -202230, 1650.83 USDC). */
-export const DEFAULT_SQRT_PRICE = sqrtPriceAtTick(-202_230);
+/**
+ * The ETH the liquidity step adds: enough for the test's trial trade (about twice its size at the seeded price). One
+ * constant, so a change of the trial amount is one change here.
+ */
+export const LIQUIDITY_ETH = 1_000_000_000_000_000n;
 
 /** v4-periphery Actions.sol */
 const ACTION = { burn: 0x03, mint: 0x02, settlePair: 0x0d, takePair: 0x11, sweep: 0x14 } as const;

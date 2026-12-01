@@ -2,14 +2,14 @@ import type { TransactionReceipt } from "viem";
 import { describe, expect, it } from "vitest";
 import { runSigning, type SignDeps, type WaitResult } from "@/lib/swap/sign-loop";
 import { bestQuote } from "./board";
-import { board, OWNER, PLATFORM, pool, T } from "./fixture";
-import { buildOpenPlan, DEFAULT_SQRT_PRICE } from "./owner-plan";
+import { board, OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
+import { buildOpenPlan } from "./owner-plan";
 import { afterCheck, afterRun, asSigningPlan, isBusy, phaseNow, stillApproved } from "./run";
 import { buildSwapPlan } from "./swap-plan";
 
 const quote = bestQuote(board([pool(0)]))!;
 const swap = buildSwapPlan(PLATFORM, quote, { account: OWNER, usdc: 10n ** 7n, eth: 10n ** 16n, allowance: 0n }, T);
-const open = buildOpenPlan(PLATFORM, OWNER, { sqrtPriceX96: DEFAULT_SQRT_PRICE, fee: 500, watchFee: 1n }, T);
+const open = buildOpenPlan(PLATFORM, OWNER, { sqrtPriceX96: START_PRICE, fee: 500, watchFee: 1n }, T);
 const H = `0x${"ab".repeat(32)}` as const;
 const receipt = (status: "success" | "reverted" = "success") => ({ status, transactionHash: H, blockNumber: 5n, logs: [] }) as unknown as TransactionReceipt;
 

@@ -1,0 +1,180 @@
+import type { Address, Hex } from "viem";
+import { readHistory, windows, type GetLogs, type History, type HistoryPlaces, type LogQuery, type RawLog } from "./history";
+import { LASNA_LOG_WINDOW, LASNA_RPCS, LOG_INDEX, LOG_RPCS, LOG_WINDOW, WIDE_LOG_RPC, WIDE_LOG_WINDOW } from "./rpc";
+
+/*
+  Where the proof page's history comes from, on the server. For Base Sepolia
+  the explorer's log index first (one request a contract, a few pages at
+  most), then a wide-range public node. Its values are for the history only:
+  no route, mark or open pool is ever judged from them.
+
+  Every request has a time limit and the whole read has one. One read is
+  shared by every visitor for HISTORY_TTL_MS. When nothing can be read the
+  answer says so; it is never an empty history.
+*/
+
+const REQUEST_MS = 8_000;
+const WHOLE_MS = 25_000;
+export const HISTORY_TTL_MS = 30_000;
+const FAILED_TTL_MS = 10_000;
+/** Explorer pages of 1000 logs a contract. More than that and the RPC reads it instead. */
+const INDEX_PAGES = 5;
+/** Lasna windows at most (about 16 days). */
+const LASNA_WINDOWS = 48n;
+
+export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+async function json(fetcher: Fetch, url: string, body?: unknown): Promise<unknown> {
+  const res = await fetcher(url, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(REQUEST_MS),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function rpc<T>(fetcher: Fetch, url: string, method: string, params: unknown[]): Promise<T> {
+  const answer = (await json(fetcher, url, { jsonrpc: "2.0", id: 1, method, params })) as { result?: T; error?: { message?: string } };
+  if (answer.error || answer.result === undefined) throw new Error(answer.error?.message ?? "no result");
+  return answer.result;
+}
+
+const hex = (n: bigint) => `0x${n.toString(16)}`;
+
+/** eth_getLogs as the node returns it, so fields some nodes add (block time in ms) are kept. */
+export const rpcLogs = (fetcher: Fetch, url: string): GetLogs => (q) =>
+  rpc<RawLog[]>(fetcher, url, "eth_getLogs", [{ address: q.address, topics: q.topics, fromBlock: hex(q.fromBlock), toBlock: hex(q.toBlock) }]);
+
+/** The first of `urls` that answers. */
+const firstOf = <A extends unknown[], R>(fns: ((...a: A) => Promise<R>)[]) => async (...a: A): Promise<R> => {
+  let last: unknown = new Error("no node");
+  for (const fn of fns) {
+    try {
+      return await fn(...a);
+    } catch (e) {
+      last = e;
+    }
+  }
+  throw last;
+};
+
+type IndexLog = { address: Address; topics: (Hex | null)[]; data: Hex; blockNumber: Hex; timeStamp: Hex; logIndex: Hex; transactionHash: Hex; transactionIndex: Hex };
+
+/** The explorer's logs of one contract from `fromBlock`, oldest first, as RawLog. Throws when it cannot give them all. */
+export async function indexLogs(fetcher: Fetch, base: string, q: LogQuery): Promise<RawLog[]> {
+  const seen = new Map<string, RawLog>();
+  let from = q.fromBlock;
+  for (let page = 0; page < INDEX_PAGES; page++) {
+    const url = `${base}?module=logs&action=getLogs&address=${q.address}&fromBlock=${from}&toBlock=${q.toBlock}`;
+    const answer = (await json(fetcher, url)) as { status?: string; message?: string; result?: IndexLog[] | string };
+    if (!Array.isArray(answer.result)) {
+      if (answer.status === "0" && /no (records|logs) found/iu.test(answer.message ?? "")) return [...seen.values()];
+      throw new Error(`log index: ${answer.message ?? "no answer"}`);
+    }
+    for (const l of answer.result) {
+      const raw: RawLog = {
+        address: l.address,
+        topics: l.topics.filter((t): t is Hex => t !== null),
+        data: l.data,
+        blockNumber: l.blockNumber,
+        transactionHash: l.transactionHash,
+        transactionIndex: l.transactionIndex,
+        logIndex: l.logIndex,
+        blockTimestamp: l.timeStamp,
+      };
+      seen.set(`${l.transactionHash}:${BigInt(l.logIndex)}`, raw);
+    }
+    if (answer.result.length < 1000) return [...seen.values()];
+    // A full page: ask again from its last block (logs of that block may repeat; they are kept once).
+    from = BigInt(answer.result[answer.result.length - 1].blockNumber);
+  }
+  throw new Error("log index: too many logs to page through");
+}
+
+/** Block times in milliseconds, for the logs of the last window, from a node that reports them. One request. */
+export async function msOf(fetcher: Fetch, addresses: Address[], head: bigint): Promise<Map<string, Hex>> {
+  const from = head > LOG_WINDOW ? head - LOG_WINDOW : 0n;
+  const logs = await rpcLogs(fetcher, LOG_RPCS[0])({ address: addresses as unknown as Address, topics: [], fromBlock: from, toBlock: head });
+  return new Map(logs.filter((l) => l.blockTimestampMs).map((l) => [`${l.transactionHash.toLowerCase()}:${BigInt(l.logIndex)}`, l.blockTimestampMs!]));
+}
+
+export type HistoryAnswer = { ok: true; history: History; readAt: number; source: string } | { ok: false; why: string; readAt: number };
+
+export async function loadHistory(places: HistoryPlaces, fetcher: Fetch = fetch, nowMs: () => number = Date.now): Promise<HistoryAnswer> {
+  const baseHead = firstOf(LOG_RPCS.map((url) => () => rpc<Hex>(fetcher, url, "eth_blockNumber", []).then(BigInt)));
+  const lasnaHead = firstOf(LASNA_RPCS.map((url) => () => rpc<Hex>(fetcher, url, "eth_blockNumber", []).then(BigInt)));
+  const wide = rpcLogs(fetcher, WIDE_LOG_RPC);
+  let used = LOG_INDEX ? "log index" : "RPC";
+  // One request for a contract's whole range: the explorer's index, else the wide node window by window.
+  const baseLogs: GetLogs = async (q) => {
+    if (LOG_INDEX) {
+      try {
+        return await indexLogs(fetcher, LOG_INDEX, q);
+      } catch {
+        used = "RPC";
+      }
+    }
+    const out: RawLog[] = [];
+    for (const [fromBlock, toBlock] of windows(q.fromBlock, q.toBlock, WIDE_LOG_WINDOW)) out.push(...(await wide({ ...q, fromBlock, toBlock })));
+    return out;
+  };
+  const lasnaLogs = firstOf(LASNA_RPCS.map((url) => rpcLogs(fetcher, url)));
+  const run = async (): Promise<HistoryAnswer> => {
+    const head = await baseHead();
+    let lasnaStart = places.lasnaFromBlock;
+    const lasna = {
+      getLogs: lasnaLogs,
+      window: LASNA_LOG_WINDOW,
+      head: async () => {
+        const h = await lasnaHead();
+        const earliest = h > LASNA_WINDOWS * LASNA_LOG_WINDOW ? h - LASNA_WINDOWS * LASNA_LOG_WINDOW : 0n;
+        if (earliest > lasnaStart) lasnaStart = earliest;
+        return h;
+      },
+    };
+    const history = await readHistory(
+      { base: { getLogs: baseLogs, head: async () => head, window: head - places.fromBlock + 1n }, lasna: { ...lasna, getLogs: (q) => lasnaLogs({ ...q, fromBlock: q.fromBlock < lasnaStart ? lasnaStart : q.fromBlock }) } },
+      places,
+    );
+    if (lasnaStart > places.lasnaFromBlock) history.gaps.push(`reactions on Reactive Lasna before block ${lasnaStart} (not read)`);
+    try {
+      const ms = await msOf(fetcher, [places.hook, places.guard], head);
+      const fill = <T extends { tx: Hex; logIndex: number; atMs: number | null }>(w: T | null) => {
+        const v = w && ms.get(`${w.tx.toLowerCase()}:${w.logIndex}`);
+        if (w && v) w.atMs = Number(BigInt(v));
+      };
+      for (const c of history.changes) {
+        fill(c.change);
+        fill(c.mark);
+        if (c.mark && c.change.atMs !== null && c.mark.atMs !== null) c.took = { blocks: Number(c.mark.block - c.change.block), seconds: (c.mark.atMs - c.change.atMs) / 1000, precision: "ms" };
+      }
+    } catch {
+      // Whole-second times stay, and say so.
+    }
+    return { ok: true, history, readAt: nowMs(), source: used };
+  };
+  try {
+    return await Promise.race([run(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the chains took too long to answer")), WHOLE_MS))]);
+  } catch (error) {
+    return { ok: false, why: (error instanceof Error ? error.message : String(error)).split("\n")[0].slice(0, 160), readAt: nowMs() };
+  }
+}
+
+let cached: { key: string; until: number; answer: Promise<HistoryAnswer> } | null = null;
+
+/** One read shared by every request for a while; a failed read is retried sooner. */
+export function sharedHistory(places: HistoryPlaces, nowMs: () => number = Date.now): Promise<HistoryAnswer> {
+  const key = JSON.stringify(places, (_, v) => (typeof v === "bigint" ? v.toString() : v));
+  const now = nowMs();
+  if (cached && cached.key === key && cached.until > now) return cached.answer;
+  const answer = loadHistory(places, fetch, nowMs);
+  const entry = { key, until: now + HISTORY_TTL_MS, answer };
+  cached = entry;
+  void answer.then((a) => {
+    if (!a.ok && cached === entry) entry.until = nowMs() + FAILED_TTL_MS;
+  });
+  return answer;
+}

@@ -39,6 +39,8 @@ export type History = {
   head: { base: bigint; lasna: bigint | null };
   /** What could not be read; empty when everything was. */
   gaps: string[];
+  /** Which logs were read in full. A list whose logs were not read is "not read", never empty. */
+  read: { fees: boolean; marks: boolean; tests: boolean; reactions: boolean };
 };
 
 const hexNum = (h: Hex | undefined) => (h === undefined ? null : Number(BigInt(h)));
@@ -157,5 +159,5 @@ export async function readHistory(src: HistorySource, at: HistoryPlaces): Promis
   const changes = hookL ? pairChanges(feeLogs(hookL), reflexL ? reflexLogs(reflexL) : [], marks) : [];
   const reopens = guardL ? reopenLogs(guardL, testerL ?? []) : [];
   const flags = newestFirst(marks.filter((m) => m.reason === UNREPORTED));
-  return { changes, reopens, flags, head: { base: head, lasna: lasnaHead }, gaps };
+  return { changes, reopens, flags, head: { base: head, lasna: lasnaHead }, gaps, read: { fees: hookL !== null, marks: guardL !== null, tests: testerL !== null, reactions: reflexL !== null } };
 }

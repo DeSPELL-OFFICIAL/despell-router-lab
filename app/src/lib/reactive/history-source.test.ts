@@ -1,0 +1,56 @@
+import { encodeAbiParameters, encodeEventTopics, pad, parseAbiParameters, type Hex } from "viem";
+import { describe, expect, it } from "vitest";
+import { hookAbi } from "./abi";
+import { indexLogs, loadHistory, type Fetch } from "./history-source";
+import { HOOK, PLATFORM } from "./fixture";
+
+const POOL = pad("0x01");
+const feeTopics = (change: bigint) => encodeEventTopics({ abi: hookAbi, eventName: "FeeUpdated", args: { poolId: POOL, change } }) as Hex[];
+const feeData = encodeAbiParameters(parseAbiParameters("uint24, uint24"), [500, 100_000]);
+const H = (n: number) => pad(`0x${n.toString(16)}`) as Hex;
+const indexLog = (block: number, i: number) => ({ address: HOOK, topics: [...feeTopics(BigInt(i + 1)), null, null], data: feeData, blockNumber: `0x${block.toString(16)}`, timeStamp: "0x10", logIndex: "0x0", transactionHash: H(i), transactionIndex: "0x0" });
+
+const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+describe("the explorer's log index", () => {
+  it("pages through full pages from the last block and keeps each log once", async () => {
+    const asked: string[] = [];
+    const first = Array.from({ length: 1000 }, (_, i) => indexLog(100 + Math.floor(i / 2), i));
+    const fetcher: Fetch = async (url) => {
+      asked.push(url);
+      return asked.length === 1 ? reply({ status: "1", result: first }) : reply({ status: "1", result: [first[999], indexLog(700, 1000)] });
+    };
+    const logs = await indexLogs(fetcher, "https://index", { address: HOOK, topics: [], fromBlock: 1n, toBlock: 900n });
+    expect(logs).toHaveLength(1001);
+    expect(asked[1]).toContain(`fromBlock=${100 + 499}`);
+    expect(logs[0].topics).toHaveLength(3);
+    expect(logs[0].blockTimestamp).toBe("0x10");
+  });
+  it("reads none as none, and an error as an error", async () => {
+    expect(await indexLogs(async () => reply({ status: "0", message: "No logs found", result: [] }), "u", { address: HOOK, topics: [], fromBlock: 1n, toBlock: 2n })).toEqual([]);
+    await expect(indexLogs(async () => reply({ status: "0", message: "Max rate limit reached", result: "Max rate limit reached" }), "u", { address: HOOK, topics: [], fromBlock: 1n, toBlock: 2n })).rejects.toThrow(/rate limit/u);
+  });
+});
+
+describe("the history read", () => {
+  it("is not an empty history when nothing answers", async () => {
+    const answer = await loadHistory(PLATFORM, async () => reply({}, 503), () => 7);
+    expect(answer).toEqual({ ok: false, why: "HTTP 503", readAt: 7 });
+  });
+  it("falls back to the RPC when the index fails, and says which lists it could not read", async () => {
+    const fetcher: Fetch = async (url, init) => {
+      if (!init?.body) return reply({}, 429);
+      const { method, params } = JSON.parse(String(init.body)) as { method: string; params: [{ address: string | string[] }] };
+      if (method === "eth_blockNumber") return reply({ jsonrpc: "2.0", id: 1, result: "0x64" });
+      const address = params[0].address;
+      if (Array.isArray(address)) return reply({ jsonrpc: "2.0", id: 1, result: [] });
+      if (address === PLATFORM.guard) return reply({ jsonrpc: "2.0", id: 1, error: { message: "boom" } });
+      return reply({ jsonrpc: "2.0", id: 1, result: [] });
+    };
+    const answer = await loadHistory(PLATFORM, fetcher, () => 7);
+    if (!answer.ok) throw new Error(answer.why);
+    expect(answer.source).toBe("RPC");
+    expect(answer.history.read).toEqual({ fees: true, marks: false, tests: true, reactions: true });
+    expect(answer.history.gaps).toEqual(["marks on Base Sepolia (boom)"]);
+  });
+});

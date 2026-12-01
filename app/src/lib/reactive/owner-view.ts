@@ -1,0 +1,185 @@
+import type { SignCardProps } from "@/components/sign-card/sign-card";
+import { fmtEth, fmtFee, fmtUsdc } from "@/lib/swap/format";
+import { isOpenPool, poolName, usdcPerEth, type Board, type Pool } from "./board";
+import { checkFor, commonDetail, costOf, simulationState, statusPill, toYou, type CheckParts, type Prepared, type Shared } from "./card";
+import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan, decodeOwnerPlan, LIQUIDITY_ETH } from "./owner-plan";
+import { FAIR_FEE, HIGH_FEE, type Now, type StepId } from "./owner";
+import type { FeeFacts, LiquidityFacts, OpenFacts, Plan, TestFacts, WithdrawFacts } from "./plan";
+import { CHAIN_NAME, type Platform } from "./platform";
+import { notEnoughEth, type Problem } from "./problems";
+import type { Params } from "./reads";
+import type { Wallet } from "./swap-plan";
+
+/* The owner's cards: which transaction the step asks for, and what its card says. Pure. */
+
+export type OwnerFactsUnion = OpenFacts | FeeFacts | LiquidityFacts | TestFacts | WithdrawFacts;
+export type OwnerPlan = Plan<OwnerFactsUnion>;
+
+/** What the owner is asked to sign at a step. "withdraw" is the one they can choose at any time. */
+export type OwnerAction = { do: "open" } | { do: "liquidity" } | { do: "fee"; fee: number } | { do: "test" } | { do: "withdraw"; tokenIds: readonly bigint[] };
+
+export function actionFor(now: Now): OwnerAction | null {
+  if (now.kind !== "step" || now.wait) return null;
+  return actionOfStep(now.step);
+}
+
+export function actionOfStep(step: StepId): OwnerAction | null {
+  switch (step) {
+    case "open":
+      return { do: "open" };
+    case "liquidity":
+      return { do: "liquidity" };
+    case "first-test":
+    case "retest":
+      return { do: "test" };
+    case "raise":
+      return { do: "fee", fee: HIGH_FEE };
+    case "restore":
+      return { do: "fee", fee: FAIR_FEE };
+    case "mark":
+    case "refuse":
+      return null;
+  }
+}
+
+/** The first pool on the hook, whose price a new pool starts at. */
+export const priceSource = (board: Board | null): Pool | null => board?.pools.find((p) => p.index === 0) ?? null;
+
+export function buildOwnerPlan(platform: Platform, account: `0x${string}`, action: OwnerAction, pool: Pool | null, at: { board: Board; params: Params }, nowSec: number): OwnerPlan {
+  switch (action.do) {
+    case "open": {
+      const from = priceSource(at.board);
+      if (!from || from.sqrtPriceX96 <= 0n) throw new Error("the starting price could not be read from the first pool");
+      return buildOpenPlan(platform, account, { sqrtPriceX96: from.sqrtPriceX96, fee: FAIR_FEE, watchFee: at.params.watchFee }, nowSec);
+    }
+    case "liquidity":
+      return buildLiquidityPlan(account, needPool(pool), LIQUIDITY_ETH, nowSec);
+    case "fee":
+      return buildFeePlan(platform, account, needPool(pool), action.fee, at.params.watchFee, nowSec);
+    case "test":
+      return buildTestPlan(platform, account, needPool(pool).id, nowSec);
+    case "withdraw":
+      return buildWithdrawPlan(account, needPool(pool).id, action.tokenIds, nowSec);
+  }
+}
+
+function needPool(pool: Pool | null): Pool {
+  if (!pool) throw new Error("no pool");
+  return pool;
+}
+
+/** A coin the wallet lacks for this action, before simulating it. */
+export function ownerLacks(action: OwnerAction, wallet: Wallet | null, params: Params | null): Problem | null {
+  if (!wallet) return null;
+  const sends = action.do === "liquidity" ? LIQUIDITY_ETH : action.do === "open" || action.do === "fee" ? (params?.watchFee ?? 0n) : 0n;
+  if (wallet.eth > sends) return null;
+  return notEnoughEth(fmtEth(wallet.eth), fmtEth(sends + 20_000_000_000_000n));
+}
+
+export type OwnerState = Omit<Shared, "prepared"> & {
+  platform: Platform;
+  board: Board | null;
+  params: Params | null;
+  action: OwnerAction;
+  pool: Pool | null;
+  prepared: Prepared<OwnerFactsUnion> | null;
+};
+
+export type OwnerCardModel = Pick<SignCardProps, "title" | "scope" | "sends" | "receives" | "route" | "cost" | "check" | "signLabel"> & {
+  status: { text: string; accent: boolean };
+  simulation: NonNullable<SignCardProps["sign"]>["simulation"];
+};
+
+const price = (sqrtPriceX96: bigint) => {
+  const p = usdcPerEth(sqrtPriceX96);
+  return p === null ? "—" : `${p.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC per ETH`;
+};
+
+type Words = { title: string; sign: string; ok: string; sends: SignCardProps["sends"]; receives: SignCardProps["receives"]; routeNote?: string };
+
+function wordsFor(s: OwnerState): Words {
+  const { action, params } = s;
+  const name = s.pool ? poolName(s.pool.index) : "your pool";
+  const fee = params ? fmtEth(params.watchFee) : "…";
+  const watch: SignCardProps["sends"] = { amount: `-${fee}`, token: "ETH", note: "watch fee, to WatchTank" };
+  switch (action.do) {
+    case "open": {
+      const from = priceSource(s.board);
+      const start = from ? price(from.sqrtPriceX96) : "—";
+      return { title: "Open your pool", sign: "Open the pool", ok: `· OpenFeeHook · watch fee ${fee} ETH · yours`, sends: watch, receives: { amount: "ETH/USDC pool", token: "", mark: null, note: "yours, starts Narrowed" }, routeNote: `starts at ${start}` };
+    }
+    case "fee":
+      return {
+        title: `Set ${name}'s fee to ${fmtFee(action.fee)}`,
+        sign: `Set the fee to ${fmtFee(action.fee)}`,
+        ok: `· OpenFeeHook · ${name} · watch fee ${fee} ETH`,
+        sends: watch,
+        receives: { amount: `Fee ${fmtFee(action.fee)}`, token: "", mark: null, note: s.pool ? `now ${fmtFee(s.pool.lpFee)}` : undefined },
+      };
+    case "liquidity":
+      return {
+        title: `Add liquidity to ${name}`,
+        sign: "Add liquidity",
+        ok: `· PositionManager · ${name} · the position is yours`,
+        sends: { amount: `-${fmtEth(LIQUIDITY_ETH)}`, token: "ETH", note: "at most" },
+        receives: { amount: "Position", token: "", mark: null, note: "yours to take out at any time" },
+      };
+    case "test":
+      return {
+        title: `Test ${name}`,
+        sign: "Run the test",
+        ok: `· PoolTester · ${name} · the test passes on this block`,
+        sends: { amount: "0", token: "ETH", note: "network fee only" },
+        receives: { amount: `${name} opens`, token: "", mark: null, note: "if the trial passes" },
+        routeNote: params ? `trial of ${fmtUsdc(params.trialUsdc)} USDC, at most ${params.maxLossBps / 100}% lost, fee at most ${fmtFee(params.maxFee)}` : undefined,
+      };
+    case "withdraw": {
+      const sim = s.prepared?.sim;
+      const got = sim?.ok ? [sim.ethDelta > 0n ? `${fmtEth(sim.ethDelta)} ETH` : null, sim.usdcDelta > 0n ? `${fmtUsdc(sim.usdcDelta)} USDC` : null].filter(Boolean).join(" and ") : null;
+      return {
+        title: `Take ${name}'s liquidity out`,
+        sign: "Take it out",
+        ok: `· PositionManager · ${name} · ${s.prepared ? toYou(s.prepared.plan.account) : "to you"}`,
+        sends: { amount: action.tokenIds.length === 1 ? "1 position" : `${action.tokenIds.length} positions`, token: "", mark: null },
+        receives: got ? { amount: got, token: "", mark: null, note: "everything in it" } : undefined,
+      };
+    }
+  }
+}
+
+export function ownerCard(s: OwnerState): OwnerCardModel {
+  const w = wordsFor(s);
+  const parts = (): CheckParts => {
+    const prepared = s.prepared!;
+    const d = decodeOwnerPlan(s.platform, prepared.plan);
+    const { facts } = prepared.plan;
+    const pool = "poolId" in facts ? ([["Pool", `${s.pool ? `${poolName(s.pool.index)} ` : ""}${facts.poolId}`]] as const) : ([] as const);
+    return {
+      ok: { title: "Checked", items: w.ok },
+      detail: [
+        ["Contract", `${d.contract} ${d.to}`],
+        ...d.lines,
+        ...pool,
+        ["Sends", `${fmtEth(d.sendsEth)} ETH`],
+        ...(facts.action === "open" ? ([["Starting price", price(facts.sqrtPriceX96)], ["Starting fee", fmtFee(facts.fee)]] as const) : []),
+        ...(facts.action === "fee" ? ([["Fee", `${fmtFee(facts.oldFee)} → ${fmtFee(facts.fee)}`]] as const) : []),
+        ...(facts.action === "liquidity" ? ([["Range", `ticks ${facts.tickLower} to ${facts.tickUpper}, above the price: ETH only`]] as const) : []),
+        ...(facts.action === "withdraw" ? ([["Positions", facts.tokenIds.join(", ")]] as const) : []),
+        ...(d.recipient ? ([["Recipient", d.recipient]] as const) : []),
+        ...commonDetail(prepared, facts.action === "liquidity" || facts.action === "withdraw"),
+      ],
+    };
+  };
+  return {
+    title: w.title,
+    scope: `· ${CHAIN_NAME}`,
+    status: statusPill(s.phase, "Ready to check"),
+    sends: w.sends,
+    receives: w.receives,
+    route: { label: s.pool ? `${poolName(s.pool.index)} · ${isOpenPool(s.pool) ? "Open" : "Narrowed"}` : "New pool on OpenFeeHook", note: w.routeNote },
+    cost: costOf(s.prepared),
+    check: checkFor(s, parts),
+    signLabel: w.sign,
+    simulation: simulationState(s),
+  };
+}

@@ -62,6 +62,7 @@ describe("the history", () => {
   it("pairs each change with its reaction and mark, and times it on Base Sepolia's clock", async () => {
     const h = await readHistory({ base: { getLogs, head: async () => 300n, window: 50n }, lasna: { getLogs, head: async () => 9_100n, window: 1_000n } }, places);
     expect(h.gaps).toEqual([]);
+    expect(h.read).toEqual({ fees: true, marks: true, tests: true, reactions: true });
     expect(h.changes).toHaveLength(2);
     const [raise, open] = h.changes;
     expect([raise.change.oldFee, raise.change.newFee]).toEqual([500, 100_000]);
@@ -80,6 +81,7 @@ describe("the history", () => {
     };
     const h = await readHistory({ base: { getLogs: failing, head: async () => 300n, window: 50n }, lasna: null }, places);
     expect(h.gaps).toEqual(["marks on Base Sepolia (HTTP 429)", "reactions on Reactive Lasna (not read)"]);
+    expect(h.read).toEqual({ fees: true, marks: false, tests: true, reactions: false });
     expect(h.changes.every((c) => c.mark === null && c.detect === null && c.took === null)).toBe(true);
     expect([h.reopens, h.flags]).toEqual([[], []]);
   });

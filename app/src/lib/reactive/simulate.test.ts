@@ -2,8 +2,8 @@ import { encodeAbiParameters, encodeErrorResult, encodeEventTopics, numberToHex,
 import { describe, expect, it } from "vitest";
 import { guardAbi, guardedSwapAbi, hookAbi } from "./abi";
 import { bestQuote } from "./board";
-import { board, OWNER, PLATFORM, pool, T } from "./fixture";
-import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan, DEFAULT_SQRT_PRICE } from "./owner-plan";
+import { board, OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
+import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan } from "./owner-plan";
 import { refusedByGuard, simulatePlan, wrongMoves, type SimulateClient } from "./simulate";
 import { buildSwapPlan } from "./swap-plan";
 
@@ -27,7 +27,7 @@ describe("what a simulation must show", () => {
     expect(wrongMoves(PLATFORM, swap, moved(min, 0n))).toContain("USDC");
   });
   it("open and fee: exactly the watch fee, and the hook's own event", () => {
-    const open = buildOpenPlan(PLATFORM, OWNER, { sqrtPriceX96: DEFAULT_SQRT_PRICE, fee: 500, watchFee: WATCH }, T);
+    const open = buildOpenPlan(PLATFORM, OWNER, { sqrtPriceX96: START_PRICE, fee: 500, watchFee: WATCH }, T);
     expect(wrongMoves(PLATFORM, open, moved(-WATCH, 0n, [opened]))).toBeNull();
     expect(wrongMoves(PLATFORM, open, moved(-WATCH, 0n))).toContain("opens no pool");
     expect(wrongMoves(PLATFORM, open, moved(-WATCH - 1n, 0n, [opened]))).toContain("ETH");

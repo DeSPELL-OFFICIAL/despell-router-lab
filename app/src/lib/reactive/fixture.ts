@@ -1,5 +1,6 @@
 import { getAddress, type Address } from "viem";
 import type { Board, Mark, Pool } from "./board";
+import { sqrtPriceAtTick } from "./ticks";
 import { DYNAMIC_FEE, ETH, poolIdOf, USDC, type Platform } from "./platform";
 
 /* Test data only: pools and a board the tests build their cases from. Nothing in the app imports this. */
@@ -18,6 +19,9 @@ export const PLATFORM: Platform = {
   fromBlock: 1n,
   lasnaFromBlock: 1n,
 };
+
+/** 1650.83 USDC for one ETH. */
+export const START_PRICE = sqrtPriceAtTick(-202_230);
 
 export const ORIGIN_TX = `0x${"cc".repeat(32)}` as const;
 
