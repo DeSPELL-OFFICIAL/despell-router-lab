@@ -9,9 +9,10 @@ import type { ToolName, Want } from "./tools";
 
 export type Intent = { tool: ToolName; input: Record<string, unknown> };
 
-const HEX64 = /0x[0-9a-f]{64}/iu;
-/** Another coin, or nothing to do with the platform. */
-const ELSEWHERE = /비트코인|bitcoin|\bbtc\b|\bsol(?:ana)?\b|도지|doge|\bpoem\b|(?:^|\s)시\s*(?:한\s*편|써|를\s*써)|날씨|weather|주식|stock/u;
+/** A transaction the person names, whole or not; an address (40 digits) is none. The tool says so when it is not a hash. */
+const NAMED_TX = /0x(?![0-9a-f]{40}(?![0-9a-f]))[0-9a-f]+/iu;
+export const namedTx = (text: string): string | null => NAMED_TX.exec(text)?.[0] ?? null;
+
 const SWAP = /\bswap|\btrade|바꿔|바꾸|바꿀|교환|스왑/u;
 const OUTCOME = /\b(?:go|went|gone)\s+through|succe(?:ss|ed)|\bconfirmed\b|\bdone\b|\bcomplete|\bcancel|\brevert|\bfail|\bland|\bwork(?:ed)?\b|됐|되었|됬|성공|완료|체결|취소|실패|통과|되돌려졌|되돌아|끝났/u;
 /** A question of how something went with nothing named: "됐어?", "Did it go through?", "Where is my ETH?". */
@@ -50,66 +51,70 @@ export function swapAsked(text: string): string | null {
 }
 
 /* The only questions the model's own words may answer: how the platform works, in a few forms. Every sentence of the message
-   has to fit one, and none may speak of the person's own, of now, or of what has been. */
-const THING = String.raw`(?:reactive(?: lasna)?|lasna|pool ?guard|guarded ?swap|narrowed|pools?|swaps?|marks?|tests?|hooks?|callbacks?|platform|app|chat|cards?|liquidity|fees?|uniswap|base sepolia|testnets?|contracts?)`;
+   has to fit one, and none may speak of the person's own, of now, or of what has been. What a thing is, it may say of a name
+   or of a kind ("a pool", "pools"), not of the one there is ("the pool", "this fee"): that is a question of its state. */
+const NAME = String.raw`(?:reactive(?: lasna)?|lasna|pool ?guard|guarded ?swap|narrowed|uniswap|base sepolia|liquidity)`;
+const KIND = String.raw`(?:pool|swap|mark|test|hook|callback|card|fee|testnet|contract)`;
+const THIS = String.raw`(?:(?:this|the) (?:platform|app|chat))`;
+const A_THING = String.raw`(?:${NAME}|${THIS}|an? ${KIND}|${KIND}s)`;
+const THING = String.raw`(?:${NAME}|${THIS}|(?:(?:an?|the) )?${KIND}s?)`;
 const REST = String.raw`(?: [a-z'’,-]+){0,10}`;
 const HOW_EN = new RegExp(
   "^(?:" +
     [
-      String.raw`how (?:does|do) (?:it|this|(?:(?:a|an|the|this|your) )?${THING}${REST}) work`,
+      String.raw`how (?:does|do) (?:it|this|${THING}${REST}) work`,
       String.raw`how (?:do|does|can) (?:i|you|we|people|someone|anyone) (?:open|reopen|swap|add|pass|raise|use|start|mark|test|sign)${REST}`,
-      String.raw`what(?:'s|’s| is| are) (?:a |an |the )?(?:${THING})`,
-      String.raw`what(?:'s|’s| is) this (?:platform|app|chat)`,
-      String.raw`what does (?:a |an |the )?(?:${THING}) (?:mean|do)`,
-      String.raw`what (?:can|do) (?:you|i) do(?: here)?`,
-      String.raw`what happens (?:if|when|once|after) (?:a|an|any|someone|anyone|people) ${THING}?${REST}`,
-      String.raw`why (?:do|does) (?:you|we|people|(?:a |an |the )?${THING}) (?:use|need|watch)${REST}`,
-      String.raw`(?:please )?(?:explain|describe|tell me about) (?:a |an |the |this )?(?:how )?(?:${THING})(?: works?)?`,
+      String.raw`what(?:'s|’s| is| are) ${A_THING}`,
+      String.raw`what (?:do|does) ${A_THING} (?:mean|do)`,
+      String.raw`what (?:can|do) you do(?: here)?`,
+      String.raw`what happens (?:if|when|once|after) (?:an? ${KIND}|any ${KIND}|${KIND}s|someone|anyone|people)${REST}`,
+      String.raw`why (?:do|does) (?:you|we|people|${A_THING}) (?:use|need|watch)${REST}`,
+      String.raw`(?:please )?(?:explain|describe|tell me) how (?:it|this|${THING}${REST}) works?`,
     ].join("|") +
     ")$",
   "u",
 );
-const THING_KO = String.raw`(?:reactive|리액티브|lasna|라스나|poolguard|guardedswap|narrowed|풀|스왑|표시|딱지|시험|테스트|훅|콜백|플랫폼|앱|채팅|카드|유동성|수수료|유니스왑|uniswap|base sepolia|테스트넷|시험망|계약)`;
+const NAME_KO = String.raw`(?:(?:이 )?(?:플랫폼|앱|채팅)|reactive|리액티브|lasna|라스나|poolguard|guardedswap|narrowed|시험|테스트|훅|콜백|카드|유동성|유니스왑|uniswap|base sepolia|테스트넷|시험망|계약)`;
+const THING_KO = String.raw`(?:${NAME_KO}|풀|스왑|표시|딱지|수수료)`;
 const HOW_KO: readonly RegExp[] = [
-  new RegExp(String.raw`^(?:이 )?${THING_KO}(?:이|가|은|는|란|이란)? (?:뭐야|뭐예요|뭐에요|뭔가요|무엇인가요|무슨 뜻이야|무슨 뜻이에요|무슨 뜻인가요)$`, "u"),
-  new RegExp(String.raw`^(?:이 )?(?:[가-힣]+ )?${THING_KO}(?:이|가|은|는|을|를|에)? (?:다시 )?어떻게 (?:동작|작동|돌아가|하는|하나|해요?$|해야|열어|열지|열면|열기|넣|통과|바꾸|바꿔|쓰|써|사용|시작|만들)[가-힣 ]{0,10}$`, "u"),
+  new RegExp(String.raw`^${NAME_KO}(?:이|가|은|는|란|이란)? (?:뭐야|뭐예요|뭐에요|뭔가요|무엇인가요|무슨 뜻이야|무슨 뜻이에요|무슨 뜻인가요)$`, "u"),
+  new RegExp(String.raw`^${THING_KO}(?:이|가|은|는|을|를|에)? (?:다시 )?어떻게 (?:동작|작동|돌아가|하는|하나|해요?$|해야|열어|열지|열면|열기|넣|통과|바꾸|바꿔|쓰|써|사용|시작|만들)[가-힣 ]{0,10}$`, "u"),
   new RegExp(String.raw`^(?:이건|이거|여기는?) 어떻게 (?:동작|작동|돌아가|쓰|써|사용)[가-힣 ]{0,10}$`, "u"),
-  new RegExp(String.raw`^(?:[가-힣]+ )?${THING_KO}(?:이|가|은|는|을|를)? [가-힣]+면 어떻게 (?:돼|되나|되는)[가-힣 ]{0,6}$`, "u"),
+  /^(?:서명|승인)(?:은|을)? 어떻게 해(?:요|야 해|야 해요)?$/u,
+  new RegExp(String.raw`^${THING_KO}(?:이|가|은|는|을|를)? [가-힣]+면 어떻게 (?:돼|되나|되는)[가-힣 ]{0,6}$`, "u"),
   new RegExp(String.raw`^왜 ${THING_KO}(?:이|가|을|를)? (?:필요|써야|쓰는)[가-힣 ]{0,6}$`, "u"),
-  new RegExp(String.raw`^(?:이 )?${THING_KO}(?:을|를|에 대해|에 대해서)? 설명해 ?(?:줘|주세요|줄래)요?$`, "u"),
+  new RegExp(String.raw`^${THING_KO}(?:이|가|은|는)? 어떻게 (?:동작|작동)하는지 설명해 ?(?:줘|주세요|줄래)요?$`, "u"),
   /^(?:여기서 |넌 |너는 )?(?:뭐|뭘|무엇을) (?:할 수 있어|할 수 있어요|할 수 있나요|할 수 있니)$/u,
 ];
+/** The one there is, not the kind: a question of its state. */
+const THE_ONE = /\b(?:the|this|that|these|those)\s+(?:[a-z]+\s+)?(?:pool|swap|fee|mark|trade|transaction|quote)s?\b|(?:^|\s)(?:이|그|저)\s*(?:풀|스왑|수수료|표시|딱지|거래)|[가-힣]고\s*있|(?:는|은)\s*중/u;
 /** The person's own, now, or what has been: never a question of how things work. A pool by name, or a number, neither. */
 const OWN_OR_PAST = /\b(?:my|mine|now|already|yet|just|last|latest|recent|did|was|were|went|got|has|had|done)\b|(?:^|\s)(?:내|제|방금|아까|지금|이미|아직|벌써)(?=\s)|\d|\bpool [a-z]\b/u;
 /** A Korean past ending (았, 었, 했, 됐, 왔, ...): a syllable ending in ㅆ, other than 있 and 겠. */
-const koPast = (t: string) => [...t].some((c) => c >= "가" && c <= "힣" && (c.charCodeAt(0) - 0xac00) % 28 === 20 && c !== "있" && c !== "겠");
+export const koPast = (t: string) => [...t].some((c) => c >= "가" && c <= "힣" && (c.charCodeAt(0) - 0xac00) % 28 === 20 && c !== "있" && c !== "겠");
 
 /** Every sentence asks how the platform works. */
 function asksHow(text: string): boolean {
   const t = text.toLowerCase().replace(/uniswap v4/gu, "uniswap").replace(/\s+/gu, " ").trim();
   const sentences = t.split(/[?.!]+/u).map((s) => s.trim().replace(/^(?:hi|hey|hello|ok|so|안녕|안녕하세요)[, ]+/u, "")).filter((s) => s !== "");
-  return sentences.length > 0 && sentences.every((s) => !OWN_OR_PAST.test(s) && !koPast(s) && (HOW_EN.test(s) || HOW_KO.some((re) => re.test(s))));
-}
-
-/** Outside the platform, and of nothing in it. */
-function asksElsewhere(text: string): boolean {
-  const t = text.toLowerCase();
-  return ELSEWHERE.test(t) && !koPast(t) && !OWN_OR_PAST.test(t) && !SWAP.test(t) && !/eth|usdc|pool|money|funds|wallet|transaction|이더|풀|돈|지갑|거래|코인\s*(?:이|은|는|왔|들)/u.test(t);
+  return sentences.length > 0 && sentences.every((s) => !OWN_OR_PAST.test(s) && !THE_ONE.test(s) && !koPast(s) && (HOW_EN.test(s) || HOW_KO.some((re) => re.test(s))));
 }
 
 /** The tool the words ask for; "short" when they speak of a swap but do not plainly ask for one; null when they ask for no read. */
 export function askOf(text: string): Intent | "short" | null {
   const t = text.toLowerCase();
-  if (ELSEWHERE.test(t)) return SWAP.test(t) ? "short" : null;
-  const hash = HEX64.exec(text)?.[0];
+  // A transaction named is the one read, whatever else is said.
+  const named = namedTx(text);
+  const whyTx: Intent = { tool: "why_tx", input: named ? { hash: named } : {} };
+  if (named && named.length > 42) return whyTx;
   const amount = amountOf(text);
   const why = /왜|why|how come|이유/u.test(t);
   if (asksHow(text)) return null;
   const tx = /거래|\btrade|\bswap|스왑|\btx\b|transaction/u.test(t);
-  if (hash || (why && /취소|cancel|revert|되돌려졌|되돌아|fail|실패|거래|trade|swap|스왑/u.test(t))) return { tool: "why_tx", input: hash ? { hash } : {} };
+  if (why && /취소|cancel|revert|되돌려졌|되돌아|fail|실패|거래|trade|swap|스왑/u.test(t)) return whyTx;
   const said = swapAsked(text);
   if (said && !why) return { tool: "swap_card", input: { amountUsdc: said, buyToken: "ETH" } };
-  if ((tx && OUTCOME.test(t)) || /\bdid\s+i\s+(?:get|receive)|받았|받은\s*거/u.test(t)) return { tool: "why_tx", input: {} };
+  if ((tx && OUTCOME.test(t)) || /\bdid\s+i\s+(?:get|receive)|받았|받은\s*거/u.test(t)) return whyTx;
   if (/\d/u.test(t) && /usdc|달러/u.test(t) && (SWAP.test(t) || /eth|이더/u.test(t)) && !why) {
     return amount && !SWAP.test(t) && /^\W*(?:how\s+much\s+eth\b|.*(?:견적|\bquote\b))/u.test(t) ? { tool: "pools", input: { amountUsdc: amount } } : "short";
   }
@@ -127,7 +132,7 @@ export function askOf(text: string): Intent | "short" | null {
   if (/열려|열렸|\b(?:is|are)\b.*\bopen\b/u.test(t)) return mine ? want("where") : { tool: "pools", input: {} };
   if (mine || /풀\s*(?:을\s*)?(?:하나\s*)?열|open (?:a |my )?pool/u.test(t)) return want(/열|open/u.test(t) ? "open" : "where");
   if (/풀|pool|견적|quote/u.test(t)) return { tool: "pools", input: amount ? { amountUsdc: amount } : {} };
-  if (HOW_IT_WENT.some((re) => re.test(t))) return { tool: "why_tx", input: {} };
+  if (HOW_IT_WENT.some((re) => re.test(t))) return whyTx;
   return SWAP.test(t) ? "short" : null;
 }
 
@@ -139,11 +144,10 @@ export function intentOf(text: string): Intent | null {
 
 /**
   What the server does when the model answered and no tool ran. Its words are shown ("words") only for a question of how the
-  platform works, or one outside it; any other message is read from the chain, or gets what the chat can do ("help").
+  platform works; any other message is read from the chain, or gets what the chat can do ("help").
 */
 export function planFor(text: string, recentTx: boolean): Intent | "short" | "words" | "help" {
-  const ask = askOf(text);
-  if (ask) return ask;
-  if (asksHow(text) || asksElsewhere(text)) return "words";
-  return recentTx ? { tool: "why_tx", input: {} } : "help";
+  if (asksHow(text)) return "words";
+  const named = namedTx(text);
+  return askOf(text) ?? (named ? { tool: "why_tx", input: { hash: named } } : recentTx ? { tool: "why_tx", input: {} } : "help");
 }

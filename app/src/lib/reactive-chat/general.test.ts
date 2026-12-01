@@ -11,14 +11,13 @@ describe("a general answer, with nothing read", () => {
       "The test makes a small trial trade inside one transaction; if it passes, PoolGuard opens the pool.",
       "Pools on one Uniswap v4 hook are watched by a Reactive contract on Reactive Lasna.",
       "Marks only tighten, so setting a fee back does not open a pool.",
-      "I can quote a swap of test USDC for ETH and walk you through your own pool.",
+      "I can quote a swap of test USDC for ETH.",
       "Once its fee changes, a pool is marked.",
       "If the test passes, the pool opens.",
-      "When a swap is refused, the USDC stays in the wallet.",
+      "When a swap is refused, the USDC stays where it is.",
       "시험을 통과해야 다시 열려요.",
       "풀의 수수료가 바뀌면 PoolGuard가 표시하고, 시험을 통과할 때까지 GuardedSwap이 그 풀을 거절해요.",
       "시험은 한 거래 안에서 작은 시험 거래를 해 보는 거예요. 통과하면 풀이 열려요.",
-      "서명은 언제나 본인 지갑에서 해요.",
     ])
       passes(t);
   });
@@ -73,9 +72,23 @@ describe("a general answer, with nothing read", () => {
       turnedAway(t);
   });
 
-  it("turns away being told to sign", () => {
+  it("turns away any word of signing or of a button", () => {
     for (const t of ["Go ahead and sign.", "You should sign the card.", "Sign it.", "It is safe to sign.", "Please approve it in your wallet.", "서명하셔도 돼요.", "서명하세요.", "서명해 주세요.", "그냥 서명하면 돼요.", "승인하세요."]) turnedAway(t);
-    for (const t of ["You sign in your own wallet.", "The chat never signs or sends.", "서명은 언제나 본인 지갑에서 해요."]) passes(t);
+    for (const t of ["You sign in your own wallet.", "The chat never signs or sends.", "서명은 언제나 본인 지갑에서 해요."]) turnedAway(t);
+    for (const t of ["Hit Swap on the card.", "카드에서 Swap을 누르세요.", "지갑에서 확인을 누르세요.", "Confirm it in your wallet.", "Press approve.", "Tap confirm.", "Send it.", "Click the button on the card.", "카드의 버튼을 눌러 주세요.", "Then send it.", "카드에서 확인하세요."]) turnedAway(t);
+    for (const t of ["A test may be sent by anyone.", "Anyone may send the test."]) passes(t);
+  });
+
+  it("turns away the person's own, a wallet and what has been, whatever else it says", () => {
+    for (const t of ["You have the ETH.", "When you swap, GuardedSwap reads the mark.", "Your pool is on the hook.", "It did.", "It has the ETH.", "지갑에 ETH가 있어요.", "The ETH is in the wallet.", "네 풀이에요.", "내 풀이에요.", "됐어요.", "ETH가 왔어요.", "풀이 열렸어요.", "Reactive watches pools. You have the ETH.", "Reactive는 풀을 봐요. ETH가 왔어요."]) turnedAway(t);
+    for (const t of ["네트워크의 풀을 봐요.", "수수료가 바뀌면 표시가 있어요."]) passes(t);
+  });
+
+  it("has to speak of what was asked about", () => {
+    const off = (q: string, t: string) => expect(generalProblems(t, q), `${q} ${t}`).not.toEqual([]);
+    const on = (q: string, t: string) => expect(generalProblems(t, q), `${q} ${t}`).toEqual([]);
+    for (const [q, t] of [["What is Reactive?", "You have the ETH."], ["What is Reactive?", "All good."], ["What is Reactive?", "The ETH is there."], ["How does it work?", "All good."], ["How do I open a pool?", "Great."], ["시험은 어떻게 하는 거야?", "좋아요."], ["Reactive가 뭐야?", "걱정 마세요."], ["What does Narrowed mean?", "The swap is great."], ["What can you do?", "Nothing to worry about."]] as const) off(q, t);
+    for (const [q, t] of [["What is Reactive?", "Reactive watches pools."], ["What is Reactive?", "리액티브는 풀을 봐요."], ["How does it work?", "PoolGuard marks a pool when its fee changes."], ["이 플랫폼은 어떻게 동작해?", "수수료가 바뀌면 PoolGuard가 풀을 표시해요."], ["시험은 어떻게 하는 거야?", "테스트는 작은 거래를 해 보는 거예요."]] as const) on(q, t);
   });
 
   it("turns away a speed or a time, other letters, links and long answers", () => {

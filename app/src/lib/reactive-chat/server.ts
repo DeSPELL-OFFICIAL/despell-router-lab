@@ -2,7 +2,7 @@ import { createUIMessageStream, createUIMessageStreamResponse, generateText, isS
 import { z } from "zod";
 import type { ChatLimits } from "@/lib/hsk-chat/guard";
 import { generalProblems } from "./general";
-import { planFor, swapAsked, type Intent } from "./intent";
+import { namedTx, planFor, swapAsked, type Intent } from "./intent";
 import { compose, langOf, words, type Lang, type Words } from "./reply";
 import { SCRIPTED_HELP } from "./scripted";
 import { amountOf, ASK_SWAP, buysEth, isWant, no, NOT_READ, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool, type Card, type ToolContext, type ToolName, type ToolResult } from "./tools";
@@ -17,11 +17,11 @@ import { amountOf, ASK_SWAP, buysEth, isWant, no, NOT_READ, ownerTool, poolsTool
   word it, so no state, outcome, number or time in such an answer comes from
   the model. When the model picked no tool, the server reads what the
   person's words ask for itself (intent.ts). The model's words are the answer
-  only to a question of how the platform works, or one outside it: a general
-  answer, checked before it is shown (general.ts), and marked on the page as
-  not read from the chain. Each tool has its time and the model its own, so
-  an answer always comes, and it comes whole. With the answer go what the
-  tools read (data-reads), or the mark of a general answer
+  only to a question of how the platform works: a general answer, checked
+  against the question before it is shown (general.ts), and marked on the
+  page as not read from the chain. Each tool has its time and the model its
+  own, so an answer always comes, and it comes whole. With the answer go what
+  the tools read (data-reads), or the mark of a general answer
   (data-general), and the card the tools named (data-card); the page builds
   every transaction itself.
 */
@@ -37,7 +37,9 @@ export const SYSTEM = [
   "answers from what the tool read. Several tools may be called at once when the question needs them.",
   "Only when no tool fits, answer yourself: in Korean if the person writes Korean, otherwise in English, in at most three short sentences,",
   "about how the platform works or what you can do. Then never write a number, an address, a hash, a pool's name, a link, a time or a",
-  "speed, and never say what state a pool is in or how a swap went: you have read nothing. You never sign or send anything.",
+  "speed, and never say what state a pool is in or how a swap went: you have read nothing. Speak of the platform in the present tense and",
+  "name what was asked about; say nothing of the person (no \"you\", no \"your\"), of a wallet, of signing or of a button to press.",
+  "You never sign or send anything.",
   "If a request is outside this platform, say in one sentence what you can do here.",
 ].join(" ");
 
@@ -148,7 +150,8 @@ export function buildTools(ctx: ToolContext, ran: ToolResult[], said: string, to
     why_tx: tool({
       description: "Why a transaction was cancelled or whether it went through, replayed on the chain. Leave hash out for the newest one sent from a card in this chat.",
       inputSchema: z.object({ hash: z.string().max(70).optional() }),
-      execute: (input) => keep("why_tx", () => whyTxTool(ctx, input)),
+      // A transaction the person names is the one read, not one the model leaves out or puts in its place.
+      execute: (input) => keep("why_tx", () => whyTxTool(ctx, { hash: namedTx(said) ?? input.hash })),
       toModelOutput: seen,
     }),
   };
@@ -160,7 +163,7 @@ const textOf = (m: z.infer<typeof messageSchema>) => m.parts.map((p) => (p.type 
   The words sent. When a tool ran: the tools' answer, written on the server (reply.ts), whatever the model said. With no tool: the
   model's words if they pass as a general answer, or what the chat can do; with `line`, that line instead. On a fork they always start by saying it is simulated.
 */
-export function finalText(modelText: string, results: readonly ToolResult[], rehearsal: boolean, lang: Lang, line: Words | null = null): { text: string; general: General | null } {
+export function finalText(modelText: string, results: readonly ToolResult[], rehearsal: boolean, lang: Lang, line: Words | null = null, question?: string): { text: string; general: General | null } {
   let text: string;
   let general: General | null = null;
   if (results.length > 0) {
@@ -169,14 +172,14 @@ export function finalText(modelText: string, results: readonly ToolResult[], reh
     const clean = modelText.trim();
     if (line) {
       text = line[lang];
-      general = { replaced: true };
+      general = { replaced: clean !== line.en && clean !== line.ko };
     } else if (clean === "") text = SLOW_LINE[lang];
     else if (clean === HELP.en || clean === HELP.ko) {
       // What the chat can do, in the person's language.
       text = HELP[lang];
       general = { replaced: false };
     } else {
-      const fine = generalProblems(clean).length === 0;
+      const fine = generalProblems(clean, question).length === 0;
       text = fine ? clean : HELP[lang];
       general = { replaced: !fine };
     }
@@ -267,7 +270,7 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
 
   // What had come back by now: a tool that answers later is not in this answer.
   const done = [...ran];
-  const { text, general } = finalText(modelText, done, deps.tools.rehearsal !== null, langOf(textOf(last)), line);
+  const { text, general } = finalText(modelText, done, deps.tools.rehearsal !== null, langOf(textOf(last)), line, textOf(last));
   const card = done.findLast((r) => r.card)?.card;
   const stream = createUIMessageStream<ReactiveUIMessage>({
     execute: ({ writer }) => {

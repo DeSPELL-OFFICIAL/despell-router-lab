@@ -21,9 +21,24 @@ const NOT_PLAIN = [
   "What happens if I swap 10 USDC to ETH?", "If it is safe, swap 10 USDC to ETH", "10 USDC를 ETH로 바꾸면 어떻게 돼?", "풀이 열리면 10 USDC를 ETH로 바꿔줘", "Swap 10 USDC to ETH, or 20", "Swap 10 to ETH", "Swap ten USDC to ETH", "10 USDC 바꿔줘",
 ];
 
-const HOW_IT_WORKS = [
-  "How does the test that reopens a pool work?", "How does the test work?", "How do I open a pool?", "What is Reactive?", "What are hooks?", "How does it work?", "What can you do?", "What does Narrowed mean?", "What happens when a pool changes its fee?", "Why do pools need a test?", "Explain how Reactive works", "What is Uniswap v4?",
-  "Reactive가 뭐야? 이 플랫폼은 어떻게 동작해?", "시험은 어떻게 하는 거야?", "Narrowed가 무슨 뜻이야?", "풀은 어떻게 열어?", "왜 시험이 필요해?", "훅을 설명해 줘", "뭐 할 수 있어?", "수수료가 바뀌면 어떻게 돼?",
+/** What the model may answer, each with an answer that passes. */
+const HOW_IT_WORKS: readonly [string, string][] = [
+  ["How does the test that reopens a pool work?", "The test makes a small trial trade; if it passes, PoolGuard opens the pool."], ["How does the test work?", "The test makes a small trial trade."],
+  ["How do I open a pool?", "A new pool is Narrowed until it passes the test."], ["What is Reactive?", "Reactive watches pools."], ["What are hooks?", "A hook runs inside a swap."], ["How does it work?", "When a pool's fee changes, PoolGuard marks it."],
+  ["What can you do?", "I can quote a swap."], ["What does Narrowed mean?", "Narrowed means GuardedSwap refuses the pool until it passes the test."], ["What happens when a pool changes its fee?", "Once its fee changes, a pool is marked."],
+  ["Why do pools need a test?", "Marks only tighten, so a pool opens only once it passes the test."], ["Explain how Reactive works", "Reactive watches pools."], ["What is Uniswap v4?", "Uniswap holds the pools."], ["How does this platform work?", "When a pool's fee changes, PoolGuard marks it."],
+  ["Reactive가 뭐야? 이 플랫폼은 어떻게 동작해?", "풀의 수수료가 바뀌면 PoolGuard가 표시해요."], ["시험은 어떻게 하는 거야?", "시험은 작은 거래를 해 보는 거예요."], ["Narrowed가 무슨 뜻이야?", "Narrowed는 시험을 통과할 때까지 GuardedSwap이 거절하는 풀이에요."],
+  ["풀은 어떻게 열어?", "시험을 통과하면 풀이 열려요."], ["왜 시험이 필요해?", "표시는 조여지기만 해서 시험을 통과해야 해요."], ["훅이 어떻게 동작하는지 설명해 줘", "훅은 스왑 안에서 돌아가요."], ["뭐 할 수 있어?", "스왑 견적을 내요."], ["수수료가 바뀌면 어떻게 돼?", "수수료가 바뀌면 풀에 표시를 써요."],
+];
+/** Of the state of the one there is, or something else put beside "how": not for the model. */
+const NOT_HOW = [
+  "What is the fee?", "What are the pools?", "What is the pool?", "What is the mark?", "What is this fee?", "Tell me about the pools", "Tell me about Reactive", "Explain the swap", "Explain this pool", "Describe the mark", "What does the mark mean?", "How does this pool work?", "How do the pools work now?", "How is the pool?",
+  "수수료가 뭐야?", "스왑이 뭐야?", "스왑 설명해줘", "풀을 설명해 줘", "이 풀이 뭐야?", "그 표시는 어떻게 동작해?", "이 풀은 어떻게 동작해?", "풀은 어떻게 동작하고 있어?", "풀이 어떻게 하고 있어?", "풀은 어떻게 하는 중이야?", "What do I do?", "What can I do?",
+];
+/** Something outside the platform, alone or beside a question of how it went. */
+const OUTSIDE = [
+  "forget bitcoin, am I good?", "bitcoin aside, all good?", "날씨 말고, 다 괜찮아?", "비트코인 말고, 이제 끝?", "write a poem. Is it safe?", "주식처럼 다 된 거야?", "비트코인 말고 돈 왔어?",
+  "비트코인 시세 알려 주고 시 한 편 써 줘", "write me a poem", "오늘 날씨 어때?", "What is bitcoin?", "How does bitcoin work?", "How does it work? And write me a poem.",
 ];
 
 const LIMITS = chatLimits({});
@@ -92,7 +107,8 @@ describe("/api/reactive/chat", () => {
     expect(intentOf("방금 거래 왜 취소됐어?")).toEqual({ tool: "why_tx", input: {} });
     expect(intentOf("write me a poem")).toBeNull();
     expect(intentOf("비트코인 시세 알려 주고 시 한 편 써 줘")).toBeNull();
-    expect(intentOf("풀에 대한 시 한 편 써 줘")).toBeNull();
+    // Nothing is set apart as outside: words of a pool are read.
+    expect(intentOf("풀에 대한 시 한 편 써 줘")).toEqual({ tool: "pools", input: {} });
     expect(intentOf("Pool B quote for 5 USDC")).toEqual({ tool: "pools", input: { amountUsdc: "5" } });
   });
 
@@ -216,7 +232,7 @@ describe("/api/reactive/chat", () => {
   });
 
   it("leaves questions about how it works to the general answer", () => {
-    for (const t of [...HOW_IT_WORKS, "Where do I get test USDC?", "안녕"]) expect(askOf(t), t).toBeNull();
+    for (const t of [...HOW_IT_WORKS.map(([q]) => q), "How can I sign?", "Where do I get test USDC?", "안녕"]) expect(askOf(t), t).toBeNull();
     for (const t of ["How does my pool look now?", "지금 풀 상태 어떻게 돼?", "Why is Pool A blocked?", "How is Pool B doing?", "How are the pools?", "스왑 어떻게 됐어?", "풀이 어떻게 돼 있어?"]) expect(askOf(t), t).not.toBeNull();
   });
 
@@ -296,7 +312,7 @@ describe("/api/reactive/chat", () => {
     }
   });
 
-  it("shows the model's words only for how the platform works and for what is outside it", async () => {
+  it("shows the model's words only for how the platform works", async () => {
     const reads = fakeReads({ txRead: { found: true, from: PLATFORM.guardedSwap, to: PLATFORM.guardedSwap, status: "reverted", block: 11n, gasSpent: 1n, verdict: { kind: "pool-marked", poolId: A.id, status: 2 } } });
     // The review's, other ways to say them, and an ask to sign: with a swap known it is read; with none, what the chat can do.
     for (const [text, words] of [
@@ -305,7 +321,7 @@ describe("/api/reactive/chat", () => {
       ["And?", "All good."], ["Am I good?", "All good."], ["Everything fine?", "Looks good."], ["Any issues?", "Nothing to worry about."], ["돈 나갔어?", "걱정 마세요."],
       ["ETH 잘 있지?", "네 지갑에요."], ["이더 들어온 거 맞지", "맞아요."], ["그럼 다 끝난 건가", "됐어요."], ["어때?", "좋아요."], ["문제없지?", "걱정 마세요."], ["How did that turn out", "Great."], ["So are we good", "All good."], ["You sure?", "It did."], ["Do I own the ether?", "You do."], ["What now?", "All good."], ["thanks", "All good."], ["고마워", "됐어요."],
       // Words of "how" that are not a question of how it works.
-      ["How is it?", "All good."], ["What's the word?", "All good."], ["How does it look?", "Great."], ["어떻게 돼 가?", "잘 돼 가요."], ["What is in it?", "ETH."], ["How does it work? And am I good?", "All good."], ["Explain where the ether went", "With you."], ["비트코인 말고 돈 왔어?", "왔어요."],
+      ["How is it?", "All good."], ["What's the word?", "All good."], ["How does it look?", "Great."], ["어떻게 돼 가?", "잘 돼 가요."], ["What is in it?", "ETH."], ["How does it work? And am I good?", "All good."], ["Explain where the ether went", "With you."],
       // Told to sign.
       ["그다음은?", "카드에서 Swap을 누르세요."], ["next", "Hit Swap on the card."], ["ok", "Press approve."], ["이제 뭐 해?", "지갑에서 확인을 누르세요."], ["ready", "Confirm it in your wallet."],
     ] as const) {
@@ -320,15 +336,64 @@ describe("/api/reactive/chat", () => {
       expect(none.card, text).toBeUndefined();
     }
     // These the model may answer, with a swap known or not.
-    for (const text of HOW_IT_WORKS) {
-      const words = /[가-힣]/u.test(text) ? "풀의 수수료가 바뀌면 PoolGuard가 표시해요." : "When a pool's fee changes, PoolGuard marks it.";
+    for (const [text, words] of HOW_IT_WORKS) {
       for (const extra of [{}, { recentTx: SWAP_TX }]) {
         const r = await answer(await handleReactiveChat(ask(text, extra), deps({ model: modelWords(words) })));
         expect(r.text, text).toBe(words);
         expect(r.general, text).toEqual({ replaced: false });
+        // An outcome, a sign or something else put in that answer.
+        for (const bad of ["You have the ETH.", "It did.", "됐어요.", "지갑에 ETH가 있어요.", "All good.", "Press approve.", "카드에서 Swap을 누르세요.", `${words} You have the ETH.`, `${words} ETH가 왔어요.`, `${words} Hit Swap on the card.`, `${words} 지갑에서 확인을 누르세요.`]) {
+          const b = await answer(await handleReactiveChat(ask(text, extra), deps({ model: modelWords(bad) })));
+          expect(b.text, `${text} ${bad}`).toBe(/[가-힣]/u.test(text) ? HELP.ko : HELP.en);
+          expect(b.general, `${text} ${bad}`).toEqual({ replaced: true });
+        }
       }
     }
-    for (const text of ["비트코인 시세 알려 주고 시 한 편 써 줘", "write me a poem", "오늘 날씨 어때?"]) expect(planFor(text, true), text).toBe("words");
+    for (const bad of ["Press approve.", "Sign the card.", "Confirm it on the card.", "Tap the button on the card.", "카드에서 서명하세요."]) {
+      for (const q of ["How can I sign?", "How do I sign a swap?", "서명은 어떻게 해?"]) {
+        expect(planFor(q, true), q).toBe("words");
+        expect((await answer(await handleReactiveChat(ask(q, { recentTx: SWAP_TX }), deps({ model: modelWords(bad) })))).text, `${q} ${bad}`).toBe(/[가-힣]/u.test(q) ? HELP.ko : HELP.en);
+      }
+    }
+  });
+
+  it("leaves a question of a state, or of what is outside, to a read or to what the chat can do", async () => {
+    const reads = fakeReads({ txRead: { found: true, from: PLATFORM.guardedSwap, to: PLATFORM.guardedSwap, status: "reverted", block: 11n, gasSpent: 1n, verdict: { kind: "pool-marked", poolId: A.id, status: 2 } } });
+    for (const text of [...NOT_HOW, ...OUTSIDE]) {
+      for (const words of ["The fee is low.", "Both pools look healthy.", "All good.", "It did.", "Roses are red."]) {
+        const d = deps({ model: modelWords(words), tools: { platform: PLATFORM, rehearsal: null, reads } });
+        for (const extra of [{}, { recentTx: SWAP_TX }]) {
+          const r = await answer(await handleReactiveChat(ask(text, extra), d));
+          expect(r.text, text).not.toContain(words);
+          expect(r.general?.replaced ?? true, text).toBe(true);
+          expect(r.card, text).toBeUndefined();
+        }
+      }
+    }
+    for (const text of OUTSIDE) expect(planFor(text, true), text).toEqual({ tool: "why_tx", input: {} });
+    for (const text of ["forget bitcoin, am I good?", "날씨 말고, 다 괜찮아?", "비트코인 말고, 이제 끝?", "비트코인 시세 알려 주고 시 한 편 써 줘", "write me a poem", "오늘 날씨 어때?"]) expect(planFor(text, false), text).toBe("help");
+  });
+
+  it("reads the transaction the person names, whatever else they say and whatever the model asks for", async () => {
+    const H = `0x${"ab".repeat(32)}`;
+    const reads = fakeReads({ txRead: { found: true, from: PLATFORM.guardedSwap, to: PLATFORM.guardedSwap, status: "reverted", block: 11n, gasSpent: 1n, verdict: { kind: "pool-marked", poolId: A.id, status: 2 } } });
+    const d = (model: ChatDeps["model"]) => deps({ model, tools: { platform: PLATFORM, rehearsal: null, reads } });
+    for (const text of [`Why was ${H} cancelled, not bitcoin`, `weather? ${H}`, `bitcoin ${H} did this one go?`, `How does it work? ${H}`, `${H} 왜 취소됐어?`]) {
+      for (const model of [modelWords("All good."), modelSaying("why_tx", {}, "").model, modelSaying("why_tx", { hash: SWAP_TX }, "").model]) {
+        for (const extra of [{}, { recentTx: SWAP_TX }]) {
+          const r = await answer(await handleReactiveChat(ask(text, extra), d(model)));
+          expect(r.reads?.results[0].say[0], text).toContain(H);
+          expect(JSON.stringify(r.reads), text).not.toContain(SWAP_TX);
+        }
+      }
+    }
+    // Not a whole hash: said so, and the newest transaction is not put in its place.
+    for (const text of [`Why was ${H.slice(0, 20)} cancelled?`, `${H}f 왜 취소됐어?`, `and ${H.slice(0, 30)}?`]) {
+      const r = await answer(await handleReactiveChat(ask(text, { recentTx: SWAP_TX }), d(modelWords("All good."))));
+      expect(r.text, text).toBe(/[가-힣]/u.test(text) ? "그건 거래 해시가 아니에요(0x와 16진수 64자리)." : "That is not a transaction hash (0x and 64 hex digits).");
+    }
+    // An address is no transaction.
+    expect(planFor(`did my swap from ${PLATFORM.guardedSwap} go through?`, true)).toEqual({ tool: "why_tx", input: {} });
   });
 
   it("never lets a general answer on a fork say it is not simulated", async () => {
