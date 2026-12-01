@@ -61,6 +61,13 @@ export function tookText(took: Took | null): string {
   return took.precision === "ms" ? `${took.seconds.toFixed(1)} s · ${blocks}` : `${took.seconds} s · ${blocks} (whole-second block times)`;
 }
 
+/** What goes under a gap already shown in seconds: its blocks, and how precise the seconds are. */
+export function tookDetail(took: Took | null): string {
+  if (!took) return "not measured";
+  const blocks = `${took.blocks} block${took.blocks === 1 ? "" : "s"}`;
+  return took.precision === "ms" ? `${blocks} · block milliseconds` : `${blocks} · whole-second block times`;
+}
+
 /** Reason of a mark that nobody's callback wrote: PoolTester.flagUnreported. */
 export const UNREPORTED = "unreported_change";
 

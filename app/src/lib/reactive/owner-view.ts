@@ -5,7 +5,7 @@ import { BOARD_MAX_AGE_MS, isOpenPool, poolName, usdcPerEth, type Board, type Po
 import { checkFor, commonDetail, costOf, simulationState, statusPill, toYou, type CheckParts, type Prepared, type Shared } from "./card";
 import { buildFeePlan, buildLiquidityPlan, buildOpenPlan, buildTestPlan, buildWithdrawPlan, decodeOwnerPlan, LIQUIDITY_ETH } from "./owner-plan";
 import { FAIR_FEE, HIGH_FEE, type Now, type StepId } from "./owner";
-import type { FeeFacts, LiquidityFacts, OpenFacts, Plan, TestFacts, WithdrawFacts } from "./plan";
+import type { Facts, FeeFacts, LiquidityFacts, OpenFacts, Plan, TestFacts, WithdrawFacts } from "./plan";
 import { CHAIN_NAME, type Platform } from "./platform";
 import { notEnoughEth, type Problem } from "./problems";
 import type { Params } from "./reads";
@@ -22,6 +22,22 @@ export type OwnerAction = { do: "open" } | { do: "liquidity" } | { do: "fee"; fe
 export function actionFor(now: Now): OwnerAction | null {
   if (now.kind !== "step" || now.wait) return null;
   return actionOfStep(now.step);
+}
+
+/** The action a signed plan was for, so its result stays on screen after the path has moved on. */
+export function actionOfFacts(facts: Facts): OwnerAction | null {
+  switch (facts.action) {
+    case "open":
+    case "liquidity":
+    case "test":
+      return { do: facts.action };
+    case "fee":
+      return { do: "fee", fee: facts.fee };
+    case "withdraw":
+      return { do: "withdraw", tokenIds: facts.tokenIds };
+    case "swap":
+      return null;
+  }
 }
 
 export function actionOfStep(step: StepId): OwnerAction | null {

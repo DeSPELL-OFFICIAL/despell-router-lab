@@ -11,7 +11,7 @@ import type { Tx } from "@/lib/swap/plan";
 import { problemOf } from "@/lib/reactive/problems";
 import { readRevert } from "@/lib/reactive/revert-read";
 import type { RevertVerdict } from "@/lib/reactive/revert";
-import { afterCheck, afterRun, asSigningPlan, isBusy, phaseNow, type RunPhase, type RunUpdate } from "@/lib/reactive/run";
+import { afterCheck, afterError, afterRun, asSigningPlan, isBusy, phaseNow, type RunPhase, type RunUpdate } from "@/lib/reactive/run";
 import { simulatePlan } from "@/lib/reactive/simulate";
 import { firstLine } from "@/lib/swap/outcome";
 import { recheckUnconfirmed, runSigning, type Replacement, type WaitResult } from "@/lib/swap/sign-loop";
@@ -144,7 +144,7 @@ export function useRun(platform: Platform) {
       try {
         hash = await sendTx(prepared, plan.steps[step].tx, 300_000n);
       } catch (error) {
-        await settleRun(prepared, { phase: { kind: "blocked", problem: problemOf(error, "signing"), at: nowMs() }, frozen: "release", note: null });
+        await settleRun(prepared, afterError(problemOf(error, "signing"), nowMs()));
         return;
       }
       setPhase({ kind: "signing", step, total, waiting: "chain" });

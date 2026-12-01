@@ -89,9 +89,9 @@ export function costOf(prepared: Prepared | null, more: readonly CostItem[] = []
   const used = gas.reduce((a, b) => a + b, 0n);
   const cost = used * gasPrice;
   return {
-    total: `${fmtEth(cost)} ETH`,
+    total: feeText(cost),
     items: [
-      { label: `Network fee for ${gas.length === 1 ? "one transaction" : `${gas.length} transactions`} (the L1 data fee comes on top)`, value: `${fmtEth(cost)} ETH` },
+      { label: `Network fee for ${gas.length === 1 ? "one transaction" : `${gas.length} transactions`} (the L1 data fee comes on top)`, value: feeText(cost) },
       ...more,
     ],
   };
@@ -136,7 +136,7 @@ export const toYou = (account: string) => `to your wallet ${short(account as `0x
 
 /** The check box after a transaction reverted. "Cancelled: the pool just changed" only on the contract's own error. */
 export function revertedBox(ran: { verdict: RevertVerdict | null; gasSpent: bigint | null } | null, refusing = false): CardCheck {
-  const gas = ran?.gasSpent ? ` (${fmtEth(ran.gasSpent)} ETH)` : "";
+  const gas = ran?.gasSpent ? ` (${feeText(ran.gasSpent)})` : "";
   const kept = `· nothing moved but the network fee${gas}`;
   const v = ran?.verdict;
   if (!v) return { tone: "partial", title: "Reverted", items: "· reading why from the blocks around it…" };
@@ -145,3 +145,6 @@ export function revertedBox(ran: { verdict: RevertVerdict | null; gasSpent: bigi
   if (v.kind === "contract-error") return { tone: "stop", title: `Reverted: ${errorText({ name: v.name, args: v.args }).title}`, items: `· ${v.name} ${kept}` };
   return { tone: "stop", title: "Reverted", items: `· the reason is not confirmed: ${v.why} ${kept}` };
 }
+
+/** A network fee in ETH; one too small for eight decimals is said to be, not shown as 0. */
+export const feeText = (wei: bigint) => (wei > 0n && fmtEth(wei) === "0" ? "less than 0.00000001 ETH" : `${fmtEth(wei)} ETH`);

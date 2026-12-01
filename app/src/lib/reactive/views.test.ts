@@ -142,3 +142,31 @@ describe("whether a pool has passed the test", () => {
     expect(fresh(3).mark.status).toBe(2);
   });
 });
+
+describe("small amounts and gaps", () => {
+  it("says a fee too small for eight decimals is small, never 0", async () => {
+    const { feeText } = await import("./card");
+    expect(feeText(3n)).toBe("less than 0.00000001 ETH");
+    expect(feeText(0n)).toBe("0 ETH");
+    expect(feeText(12_000_000_000_000n)).toBe("0.000012 ETH");
+  });
+  it("does not repeat the seconds under a gap", async () => {
+    const { tookDetail } = await import("./trace");
+    expect(tookDetail({ blocks: 2, seconds: 2, precision: "s" })).toBe("2 blocks · whole-second block times");
+    expect(tookDetail({ blocks: 1, seconds: 0.4, precision: "ms" })).toBe("1 block · block milliseconds");
+    expect(tookDetail(null)).toBe("not measured");
+  });
+});
+
+
+describe("a signed owner plan keeps its card", () => {
+  it("knows the action from the plan's facts", async () => {
+    const { actionOfFacts } = await import("./owner-view");
+    const pool = `0x${"11".repeat(32)}` as const;
+    expect(actionOfFacts({ action: "liquidity", poolId: pool } as never)).toEqual({ do: "liquidity" });
+    expect(actionOfFacts({ action: "test", poolId: pool })).toEqual({ do: "test" });
+    expect(actionOfFacts({ action: "fee", poolId: pool, oldFee: 500, fee: 100_000, watchFee: 1n })).toEqual({ do: "fee", fee: 100_000 });
+    expect(actionOfFacts({ action: "withdraw", poolId: pool, tokenIds: [7n] })).toEqual({ do: "withdraw", tokenIds: [7n] });
+    expect(actionOfFacts({ action: "swap" } as never)).toBeNull();
+  });
+});

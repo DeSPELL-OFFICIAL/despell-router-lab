@@ -9,7 +9,7 @@ import { revertedBox } from "@/lib/reactive/card";
 import { logClient, readClient } from "@/lib/reactive/clients";
 import { lateReasons, MARK_LATE_SECONDS, markWaitLine, ownerNow, STEP_TITLE, STEP_WHAT, STEPS, stepStates, type Now, type OwnerFacts, type StepId } from "@/lib/reactive/owner";
 import { openedPoolOf } from "@/lib/reactive/owner-plan";
-import { actionFor, buildOwnerPlan, chainNow, ownerCard, ownerGate, ownerLacks, refusalSeen, type OwnerAction } from "@/lib/reactive/owner-view";
+import { actionFor, actionOfFacts, buildOwnerPlan, chainNow, ownerCard, ownerGate, ownerLacks, refusalSeen, type OwnerAction } from "@/lib/reactive/owner-view";
 import { txUrl } from "@/lib/reactive/platform";
 import { passedOnce } from "@/lib/reactive/pool-trace";
 import { readOwnPositions, readPositionIds } from "@/lib/reactive/reads";
@@ -109,9 +109,12 @@ export function OwnerPanel() {
   }
 
   const walletStep = live.walletStep(setNotice);
-  const showCard = action !== null || phase.kind !== "idle" || run.frozen !== null;
-  const model = action
-    ? ownerCard({ platform, board, params, action, pool, phase, gate, connected: account !== null, lacks, prepared: prepared as never, prepError: prep.error, stale: !run.frozen && prep.stale })
+  // A signed plan's card stays until [Next step], even when the path has already moved on to a step with nothing to sign.
+  const signed = run.frozen ? actionOfFacts(run.frozen.plan.facts) : null;
+  const shown = signed ?? action;
+  const showCard = shown !== null;
+  const model = shown
+    ? ownerCard({ platform, board, params, action: shown, pool, phase, gate, connected: account !== null, lacks: signed ? null : lacks, prepared: prepared as never, prepError: signed ? null : prep.error, stale: !run.frozen && prep.stale })
     : null;
   let outcome: Outcome | undefined;
   if (phase.kind === "done" || phase.kind === "reverted") {

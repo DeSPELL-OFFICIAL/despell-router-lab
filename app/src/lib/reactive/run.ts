@@ -70,11 +70,18 @@ export function afterRun(plan: Plan, result: SignResult, nowMs: number): RunUpda
         frozen: "release",
         note: stillApproved(plan, result.step),
       };
-    case "error": {
-      const problem = problemOf(result.error, "signing");
-      return { phase: { kind: "blocked", problem, at: nowMs }, frozen: "release", note: stillApproved(plan, result.step) };
-    }
+    case "error":
+      return afterError(problemOf(result.error, "signing"), nowMs, stillApproved(plan, result.step));
   }
+}
+
+/**
+ * After the wallet or the node refused to send. A declined signature needs nothing but another press, so the card is
+ * ready again at once and says so until the next one; any other problem holds the card until a fresh simulation.
+ */
+export function afterError(problem: Problem, nowMs: number, approved: string | null = null): RunUpdate {
+  if (problem.kind === "declined") return { phase: { kind: "idle" }, frozen: "release", note: join(`${problem.title}.`, problem.next, approved) };
+  return { phase: { kind: "blocked", problem, at: nowMs }, frozen: "release", note: approved };
 }
 
 /** After [Check again] on transaction `step`. */

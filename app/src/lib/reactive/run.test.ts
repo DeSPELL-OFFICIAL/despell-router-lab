@@ -50,8 +50,15 @@ describe("after signing", () => {
   });
   it("a declined signature says nothing was sent; a confirmed approval is named", () => {
     const declined = { code: 4001, message: "User rejected the request." };
-    expect(afterRun(swap, { kind: "error", step: 0, error: declined }, 1)).toMatchObject({ frozen: "release", note: null, phase: { kind: "blocked", problem: { kind: "declined" } } });
+    // Ready again at once, and the card says why until the next press: a fresh simulation must not wipe it.
+    expect(afterRun(swap, { kind: "error", step: 0, error: declined }, 1)).toEqual({
+      frozen: "release",
+      note: "Declined in your wallet. Nothing was sent. Press the button again when you are ready.",
+      phase: { kind: "idle" },
+    });
     expect(afterRun(swap, { kind: "error", step: 1, error: declined }, 1).note).toContain("may still take 10 USDC");
+    const noGas = { message: "insufficient funds for gas * price + value" };
+    expect(afterRun(swap, { kind: "error", step: 0, error: noGas }, 1)).toMatchObject({ frozen: "release", note: null, phase: { kind: "blocked", at: 1 } });
     expect(stillApproved(open, 1)).toBeNull();
   });
   it("not confirmed keeps the card locked until it is checked again", () => {

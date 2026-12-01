@@ -30,7 +30,7 @@ async function json(fetcher: Fetch, url: string, body?: unknown): Promise<unknow
     headers: body === undefined ? undefined : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(REQUEST_MS),
-    cache: "no-store",
+    // No `cache` option: an explicit no-store would render the proof page on every request instead of every 30 s.
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
