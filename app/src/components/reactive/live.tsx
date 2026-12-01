@@ -11,7 +11,7 @@ import type { Params } from "@/lib/reactive/reads";
 import type { WatchHealth } from "@/lib/reactive/owner";
 import type { Wallet } from "@/lib/reactive/swap-plan";
 import { firstLine } from "@/lib/swap/outcome";
-import { RIGHT_CHAIN, useBoard, useClock, useParams, useWalletRead, useWatch } from "./use-live";
+import { RIGHT_CHAIN, useBoard, useClock, useOwnPositions, useParams, useWalletRead, useWatch } from "./use-live";
 
 /* What every panel reads, read once for the page. */
 
@@ -50,7 +50,9 @@ export function LiveProvider({ platform, children }: { platform: Platform; child
   const account = connection.address ?? null;
   const picker = useWalletPicker();
   const switchChain = useSwitchChain();
-  const b = useBoard(platform, amountIn);
+  // Among many pools the board reads the first and newest ones; the visitor's own are read too, wherever they are.
+  const own = useOwnPositions(platform, account);
+  const b = useBoard(platform, amountIn, own);
   const params = useParams(platform);
   const watch = useWatch(platform);
   const wallet = useWalletRead(platform, account);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { stringToHex } from "viem";
-import { bestQuote, BOARD_MAX_AGE_MS, boardGate, isOpenPool, leftOutPools, newlyOut, pagesFor, poolName, quotable, readBoard, stateLine, usdcPerEth, type BoardClient, type Pool } from "./board";
-import { board, fresh, HOOK, narrowed, PLATFORM, pool, T } from "./fixture";
+import { bestQuote, BOARD_MAX_AGE_MS, boardGate, isOpenPool, leftOutPools, newlyOut, pagesFor, poolName, quotable, readBoard, readOwnPoolPositions, stateLine, usdcPerEth, type BoardClient, type Pool } from "./board";
+import { board, fresh, HOOK, narrowed, OWNER, PLATFORM, pool, T } from "./fixture";
 import { DYNAMIC_FEE, ETH, poolIdOf, USDC, type PoolKey } from "./platform";
 
 describe("pool ids", () => {
@@ -94,6 +94,14 @@ describe("what it says", () => {
       { start: 0, count: 10 },
       { start: 11, count: 40 },
     ]);
+    // A visitor's own pools between the two are read one by one, once each; those already read are not asked again.
+    expect(pagesFor(100, [33, 5, 20, 70, 20])).toEqual([
+      { start: 0, count: 10 },
+      { start: 20, count: 1 },
+      { start: 33, count: 1 },
+      { start: 60, count: 40 },
+    ]);
+    expect(pagesFor(40, [20])).toEqual([{ start: 0, count: 50 }]);
   });
 });
 
@@ -174,6 +182,20 @@ describe("reading the board", () => {
     const { client: again, calls } = chain(() => pools);
     await readBoard(again, PLATFORM, 10_000_000n, first);
     expect(calls).toHaveLength(1);
+  });
+
+  it("among many pools, finds the visitor's own wherever they are, and reads them with the rest", async () => {
+    const someone = "0x00000000000000000000000000000000000000b0" as const;
+    const pools = Array.from({ length: 80 }, (_, i) => pool(i, { owner: i === 20 || i === 70 ? OWNER : someone }));
+    const { client, calls } = chain(() => pools);
+    expect(await readOwnPoolPositions(client, PLATFORM, OWNER)).toEqual([20, 70]);
+    expect(calls.map((c) => c.length)).toEqual([1, 2]);
+    const read = await readBoard(client, PLATFORM, 10_000_000n, null, () => 5, [20, 70]);
+    expect(read.pools.filter((p) => p.owner === OWNER).map((p) => p.index)).toEqual([20, 70]);
+    expect(read.pools).toHaveLength(51);
+    const few = chain(() => pools.slice(0, 3));
+    expect(await readOwnPoolPositions(few.client, PLATFORM, OWNER)).toEqual([]);
+    expect(few.calls).toHaveLength(1);
   });
 
   it("a pool that cannot fill the amount pays 0; a mark that could not be read fails the read", async () => {
