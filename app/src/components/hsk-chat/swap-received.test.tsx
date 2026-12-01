@@ -75,12 +75,14 @@ const card = {
   mode: { hsp: "live" },
 } as unknown as SwapCardValues;
 const confirmed = vi.fn();
-const ctx = { account: ACCOUNT, reported: false, chatBusy: false, openWallet: () => {}, report: () => {}, confirmed } as never;
+let ctx = { account: ACCOUNT, reported: false, chatBusy: false, openWallet: () => {}, report: () => {}, confirmed } as never;
 
+const alone = ctx;
+let shown = card;
 type SignCardEl = ReactElement<{ sign: { onSign: () => void }; outcome?: unknown; prerequisite?: { onClick: () => void } }>;
 function draw() {
   hooks.at = 0;
-  const tree = SwapView({ card, ctx });
+  const tree = SwapView({ card: shown, ctx });
   const signCard = (function find(node: ReactNode): SignCardEl | null {
     if (Array.isArray(node)) return node.map(find).find(Boolean) ?? null;
     if (!isValidElement<{ sign?: unknown; children?: ReactNode }>(node)) return null;
@@ -99,6 +101,8 @@ async function pressSign() {
 const row = (html: string) => html.replace(/<[^>]+>/gu, " ").replace(/\s+/gu, " ").match(/(Received|Expected)[^]*?WETH( as simulated)?/u)?.[0] ?? null;
 
 beforeEach(() => {
+  ctx = alone;
+  shown = card;
   hooks.cells.length = 0;
   chain.sends = 0;
   chain.hashes = [APPROVE, SWAP];
@@ -129,6 +133,27 @@ describe("the finished swap card", () => {
       expect(html).toContain("as simulated");
       expect(html).not.toContain("Received");
     }
+  });
+
+  it("gives the expected amount the promised token's logo only for that token, on the swap's own chain", async () => {
+    const WETH = "0x4200000000000000000000000000000000000006";
+    const promised = (address: string) => ({ ...(alone as object), commitment: { buy: { token: "WETH", address, decimals: 18 } } }) as never;
+    const logo = async (c: never, over: Partial<SwapCardValues> = {}) => {
+      hooks.cells.length = 0;
+      chain.sends = 0;
+      chain.receipts = { [APPROVE]: mined(APPROVE), [SWAP]: mined(SWAP, { logs: [] }) };
+      ctx = c;
+      shown = { ...card, ...over };
+      const html = await pressSign();
+      const at = (name: string) => html.match(new RegExp(`<div class="ds-flow" data-row="${name}">.*?</div>`, "u"))?.[0] ?? "";
+      expect(at("expected")).toContain("as simulated");
+      return ["receives", "expected"].map((r) => /data-logo="([a-z]+)"/u.exec(at(r))?.[1] ?? null);
+    };
+    expect(await logo(promised(WETH))).toEqual(["weth", "weth"]);
+    expect(await logo(promised("0x00000000000000000000000000000000000000aa"))).toEqual([null, null]);
+    expect(await logo(promised(WETH), { chain: { id: 1, name: "Base" } })).toEqual([null, null]);
+    expect(await logo(promised(WETH), { receives: { ...card.receives!, token: "WETH2" } })).toEqual([null, null]);
+    expect(await logo(alone)).toEqual([null, null]);
   });
 
   it("does not take the amount from a transaction mined in the swap's place, or from the approval", async () => {

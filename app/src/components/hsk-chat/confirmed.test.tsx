@@ -30,6 +30,32 @@ describe("confirmed lines", () => {
     expect(record).toContain(`href="https://hsk.blockscout.com/tx/${HASH}"`);
   });
 
+  it("names the network by its chain id, after the transaction, and says when it is a test network", () => {
+    const draw = (kind: "swap" | "record" | "settle", chainId: number) => renderToStaticMarkup(<ConfirmedLine line={{ kind, chainId, hash: HASH }} />);
+    const words = (html: string) => html.replace(/<[^>]*>/gu, "");
+    const settled = draw("settle", 11155111);
+    expect(words(settled)).toBe(`✓ Fee settled · ${HASH.slice(0, 10)}…${HASH.slice(-6)} · Ethereum Sepoliatestnet`);
+    expect(settled).toMatch(/<\/a> · <span class="hsk-net"><span class="hsk-logo"><img[^>]*data-logo="ethereum"[^>]*><\/span>Ethereum Sepolia<span class="hsk-testnet">testnet<\/span><\/span><\/p>$/u);
+    for (const [kind, chainId, logo, name] of [["swap", 8453, "base", "Base"], ["record", 177, "hashkey", "HashKey Chain"]] as const) {
+      const html = draw(kind, chainId);
+      expect(html).toContain(`data-logo="${logo}"`);
+      expect(html).toContain(`${name}</span></p>`);
+      expect(html).not.toContain("testnet");
+    }
+    for (const html of [settled, draw("swap", 8453), draw("record", 177)]) {
+      // The transaction is the only link of the line, so it is its last one too.
+      expect(html.match(/<a /gu)).toHaveLength(1);
+      expect(html).toMatch(/data-confirmed="(?:swap|record|settle)"/u);
+    }
+  });
+
+  it("is as it was for a chain it does not know, or none", () => {
+    const line = (chainId: number) => renderToStaticMarkup(<ConfirmedLine line={{ kind: "swap", chainId, hash: HASH }} />);
+    for (const chainId of [1, 10, 84532, NaN, undefined as unknown as number]) {
+      expect(line(chainId), String(chainId)).toBe(`<p class="hsk-tool-line hsk-confirmed" role="status" data-confirmed="swap">✓ Swap confirmed on Base · <span class="ds-mono">${HASH.slice(0, 10)}…${HASH.slice(-6)}</span></p>`);
+    }
+  });
+
   it("makes no link for a chain it does not know, instead of guessing one", () => {
     expect(explorerTx(1, HASH)).toBeNull();
     const html = renderToStaticMarkup(<ConfirmedLine line={{ kind: "swap", chainId: 1, hash: HASH }} />);

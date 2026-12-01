@@ -86,7 +86,8 @@ describe("a token's logo", () => {
     expect(fakeBuy).toContain('<span class="ds-logo" aria-hidden="true">WET</span>');
     // A name that is not the promise's does not take its logo.
     expect(logos(row(draw({ receives: { ...w.swap.receives!, token: "WETH2" } }), "receives"))).toEqual([]);
-    expect(logos(row(draw({ chain: { id: 1, name: "Base" } }), "sends"))).toEqual([]);
+    const elsewhere = draw({ chain: { id: 1, name: "Base" } });
+    for (const r of ["sends", "receives"]) expect(logos(row(elsewhere, r)), r).toEqual([]);
   });
 
   it("is on the payment's amount and the verdict's for the settlement token, said to be test money on a test network", () => {
@@ -140,6 +141,12 @@ describe("a network's logo", () => {
     expect(words(row(html, "settle"))).toMatch(/Ethereum Sepolia\s*testnet/u);
     expect(logos(row(html, "record"))).toEqual(["hashkey"]);
     expect(words(row(html, "record"))).not.toContain("testnet");
+    // The settlement network is the card's own: another one has its own mark, and no word testnet.
+    for (const [id, name, mark] of [[177, "HashKey Chain", ["hashkey"]], [1, "Ethereum", []]] as const) {
+      const at = row(wrap(<SettleView card={{ ...card, settle: { ...card.settle, chain: { id, name } } }} ctx={ctx({ verdict: w.verdict })} />), "settle");
+      expect(logos(at), String(id)).toEqual(mark);
+      expect(words(at), String(id)).not.toContain("testnet");
+    }
     const other = wrap(<SettleView card={{ ...card, record: { ...card.record, chain: { id: 133, name: "HashKey Chain" } } }} ctx={ctx({ verdict: w.verdict })} />);
     expect(logos(row(other, "record"))).toEqual([]);
     expect(settleNote(card, w.verdict)).toContain(`${w.verdict.seller.formatted} test USDC to the seller`);

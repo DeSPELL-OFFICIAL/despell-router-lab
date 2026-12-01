@@ -3,9 +3,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SIMULATED_SETTLEMENT } from "@despell-lab/hsk";
-import { isTestnet as proofTestnet } from "@/lib/hsk-proof/proof";
+import { chainName as proofName, isTestnet as proofTestnet } from "@/lib/hsk-proof/proof";
 import { BASE_USDC, BASE_WETH, KNOWN_ROUTERS } from "@/lib/hsk-chat/checks";
-import { chainLogo, isTestnet, routeLogo, SEPOLIA_USDC, tokenLogo, vendorLogo } from "./logos";
+import { chainLabel, chainLogo, isTestnet, routeLogo, SEPOLIA_USDC, tokenLogo, vendorLogo } from "./logos";
 import { LOGO_DATA } from "./logo-data";
 
 /*
@@ -53,6 +53,11 @@ describe("which logo a network or a source gets", () => {
     }
     expect(routeLogo("OpenOcean", KNOWN_ROUTERS.OpenOcean[0])).toBeNull();
     expect(routeLogo("toString", other)).toBeNull();
+  });
+
+  it("names a network as the proof page does, and no other", () => {
+    for (const id of [8453, 11155111, 177]) expect(chainLabel(id), String(id)).toBe(proofName(id));
+    for (const id of [0, 1, 10, 133, 84532, NaN]) expect(chainLabel(id), String(id)).toBeNull();
   });
 
   it("says which networks are test networks, as the proof page does", () => {

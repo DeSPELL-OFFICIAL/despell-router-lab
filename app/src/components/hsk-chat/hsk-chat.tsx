@@ -13,9 +13,9 @@ import { dropStrayToolParts, eventsFromMessages, type HskUIMessage } from "@/lib
 import { refusalText } from "@/lib/hsk-chat/refusals";
 import { statesFromMessages, type HskState } from "@/lib/hsk-chat/state";
 import type { AnyCard, ComparisonCard, Hex, OffersCard, PaymentCard, ToolAnswer, VerdictCard } from "@/lib/hsk-chat/types";
-import { tokenLogo } from "@/lib/hsk-logos/logos";
+import { chainLabel, tokenLogo } from "@/lib/hsk-logos/logos";
 import { ComparisonView, explorerTx, OffersView, PaymentView, SettleView, SwapView, UncomparedView, VerdictView, type CardContext, type ConfirmedLineData } from "./cards";
-import { Logo } from "./logo";
+import { Logo, NetworkName } from "./logo";
 
 /*
   The /hsk chat. It opens as a plain chat: one line, the input, a few things to
@@ -31,6 +31,8 @@ export function ConfirmedLine({ line }: { line: ConfirmedLineData }) {
   const what = line.kind === "swap" ? "Swap confirmed on Base" : line.kind === "record" ? "Verdict recorded on HashKey Chain" : "Fee settled";
   const href = explorerTx(line.chainId, line.hash);
   const label = `${line.hash.slice(0, 10)}…${line.hash.slice(-6)}`;
+  // Where the transaction is, by its chain id. Not a link: the transaction's is the last one of the line.
+  const network = chainLabel(line.chainId);
   return (
     <p className="hsk-tool-line hsk-confirmed" role="status" data-confirmed={line.kind}>
       ✓ {what} ·{" "}
@@ -40,6 +42,12 @@ export function ConfirmedLine({ line }: { line: ConfirmedLineData }) {
         </a>
       ) : (
         <span className="ds-mono">{label}</span>
+      )}
+      {network && (
+        <>
+          {" · "}
+          <NetworkName chainId={line.chainId} name={network} />
+        </>
       )}
     </p>
   );

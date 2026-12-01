@@ -26,6 +26,11 @@ const CHAINS: ReadonlyMap<number, LogoName> = new Map([
   [SEPOLIA, "ethereum"],
   [HASHKEY, "hashkey"],
 ]);
+const CHAIN_NAMES: ReadonlyMap<number, string> = new Map([
+  [BASE, "Base"],
+  [SEPOLIA, "Ethereum Sepolia"],
+  [HASHKEY, "HashKey Chain"],
+]);
 const VENDORS: ReadonlyMap<string, LogoName> = new Map([
   ["LI.FI", "lifi"],
   ["KyberSwap", "kyberswap"],
@@ -35,6 +40,8 @@ const TESTNETS: ReadonlySet<number> = new Set([SEPOLIA]);
 
 export const tokenLogo = (chainId: number, address: string | undefined): LogoName | null => TOKENS.get(`${chainId}:${String(address).toLowerCase()}`) ?? null;
 export const chainLogo = (chainId: number): LogoName | null => CHAINS.get(chainId) ?? null;
+/** A network's name by its chain id alone, where no checked answer gives it. */
+export const chainLabel = (chainId: number): string | null => CHAIN_NAMES.get(chainId) ?? null;
 export const isTestnet = (chainId: number): boolean => TESTNETS.has(chainId);
 
 /** A measured route's source, by its exact id. */
