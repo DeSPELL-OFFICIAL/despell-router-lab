@@ -1,14 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { getAddress, type Address, type Hex } from "viem";
+import { getAddress, hashTypedData, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
+  checkPaymentTypedData,
   createRelayHspClient,
   createSimulatedHspClient,
   orderIdForFlow,
   paymentReady,
   relayUrlAllowed,
   SIMULATED_DOMAIN,
+  walletTypedData,
   type HspClient,
 } from "../src/hsp.ts";
 import { promiseFromJson, promiseHash, promiseToJson, promiseTypedData, type RouterPromise } from "../src/promise.ts";
@@ -76,11 +78,12 @@ test("simulated HSP: the payment signs a no-value message and confirms only for 
 type FakeRelay = { fetch: Fetch; requests: { path: string; auth: string | null; body: unknown }[] };
 
 /** A stand-in for the seller's relay VM, answering in the shapes of its HTTP API. */
-function fakeRelay(options: { routerKey: Hex; tamper?: "promise" | "signature" | "escrow" | "token" | "amount" | "recipient" | "decimals" }): FakeRelay {
+function fakeRelay(options: { routerKey: Hex; tamper?: "promise" | "signature" | "escrow" | "token" | "amount" | "recipient" | "decimals"; eip712?: (doc: Record<string, any>) => unknown }): FakeRelay {
   const router = privateKeyToAccount(options.routerKey);
   const other = privateKeyToAccount(generatePrivateKey());
   const requests: FakeRelay["requests"] = [];
   let flow: Record<string, unknown> | null = null;
+  const eip712 = options.eip712 ?? ((doc) => doc);
   const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const fetchImpl: Fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
@@ -126,7 +129,7 @@ function fakeRelay(options: { routerKey: Hex; tamper?: "promise" | "signature" |
         decimals: 6,
         quote_expires_at: new Date((NOW + 300) * 1000).toISOString(),
         balance_sufficient: true,
-        eip712: {
+        eip712: eip712({
           domain: { name: "USDC", version: "2", chainId: CHAIN, verifyingContract: TOKEN },
           types: {
             EIP712Domain: [
@@ -146,7 +149,7 @@ function fakeRelay(options: { routerKey: Hex; tamper?: "promise" | "signature" |
           },
           primaryType: "TransferWithAuthorization",
           message: { from: body.payer, to: options.tamper === "recipient" ? TOKEN : ESCROW, value, validAfter: "0", validBefore: String(NOW + 300), nonce: `0x${"ab".repeat(32)}` },
-        },
+        }),
         confirm: { pay_to: ESCROW, payer: body.payer, token_total_raw: value },
       });
     }
@@ -231,6 +234,114 @@ test("live relay: a payment authorization for another amount or recipient never 
     const prepared = await hsp.prepare(order.value.known, getAddress("0x00000000000000000000000000000000000000b1"));
     assert.equal(!prepared.ok && prepared.error, error, tamper);
   }
+});
+
+const PAYER = getAddress("0x00000000000000000000000000000000000000b1");
+async function prepareWith(eip712: (doc: Record<string, any>) => unknown) {
+  const hsp = relayClient(fakeRelay({ routerKey: generatePrivateKey(), eip712 }));
+  const router = await hsp.routerAddress();
+  assert.ok(router.ok);
+  const order = await hsp.createOrder({ promise: promiseFor(router.value), priceUsd: "0.10" });
+  assert.ok(order.ok);
+  return hsp.prepare(order.value.known, PAYER);
+}
+const withDomain = (change: Record<string, unknown>) => (doc: Record<string, any>) => ({ ...doc, domain: { ...doc.domain, ...change } });
+const withDomainTypes = (EIP712Domain: unknown) => (doc: Record<string, any>) => ({ ...doc, types: { ...doc.types, EIP712Domain } });
+/** Drops a key, as JSON from the relay would. */
+const without = (record: Record<string, any>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
+const noDomainTypes = (doc: Record<string, any>) => ({ ...doc, types: without(doc.types, "EIP712Domain") });
+
+/** The digest as the chat page signs: the domain's types are derived from the domain's values (typed-data.ts). */
+function pageDigest(doc: Record<string, any>): Hex {
+  const { EIP712Domain: _domain, ...types } = doc.types;
+  const m = doc.message;
+  return hashTypedData({ domain: doc.domain, types, primaryType: doc.primaryType, message: { ...m, value: BigInt(m.value), validAfter: BigInt(m.validAfter), validBefore: BigInt(m.validBefore) } } as never);
+}
+/** The digest by the document's own types, as a wallet's eth_signTypedData_v4 takes it. */
+function ownDigest(doc: Record<string, any>): Hex {
+  const m = doc.message;
+  return hashTypedData({ ...doc, domain: { ...doc.domain, chainId: BigInt(doc.domain.chainId) }, message: { ...m, value: BigInt(m.value), validAfter: BigInt(m.validAfter), validBefore: BigInt(m.validBefore) } } as never);
+}
+
+test("live relay: the signing data the wallet gets hashes as HSP's, however HSP wrote the chain id or the domain's types", async () => {
+  const plain = await prepareWith((doc) => doc);
+  assert.ok(plain.ok);
+  const expected = plain.value.prepared.typedData as Record<string, any>;
+  const digest = ownDigest(expected);
+  assert.equal(pageDigest(expected), digest);
+  for (const [what, change] of [
+    ["chain id as decimal text", withDomain({ chainId: String(CHAIN) })],
+    ["chain id as hex text", withDomain({ chainId: "0xaa36a7" })],
+    ["no EIP712Domain", noDomainTypes],
+    ["no EIP712Domain, chain id as text", (doc: Record<string, any>) => noDomainTypes(withDomain({ chainId: String(CHAIN) })(doc))],
+    ["a domain field its own types do not name", withDomain({ salt: `0x${"77".repeat(32)}` })],
+  ] as const) {
+    let sent: Record<string, any> = {};
+    const prepared = await prepareWith((doc) => (sent = change(doc)));
+    assert.ok(prepared.ok, `${what}: ${JSON.stringify(prepared)}`);
+    const typed = prepared.value.prepared.typedData as Record<string, any>;
+    assert.deepEqual(typed, expected, what);
+    assert.equal(typeof typed.domain.chainId, "number", what);
+    assert.equal(pageDigest(typed), digest, what);
+    assert.equal(ownDigest(typed), digest, what);
+    // The relay checks the signature against HSP's own document.
+    assert.equal(ownDigest(sent), digest, what);
+  }
+  // Without the one form, the page's digest would have been another one.
+  assert.notEqual(pageDigest(withDomain({ chainId: String(CHAIN) })(expected)), digest);
+  assert.notEqual(pageDigest(withDomain({ salt: `0x${"77".repeat(32)}` })(expected)), digest);
+});
+
+test("live relay: signing data in any other shape never reaches the wallet", async () => {
+  const four = [
+    { name: "name", type: "string" },
+    { name: "version", type: "string" },
+    { name: "chainId", type: "uint256" },
+    { name: "verifyingContract", type: "address" },
+  ];
+  const salt = `0x${"77".repeat(32)}`;
+  for (const [what, change, error] of [
+    ["no EIP712Domain and a salt", (d: Record<string, any>) => noDomainTypes(withDomain({ salt })(d)), "payment_typed_data_shape"],
+    ["no EIP712Domain and an empty extra field", (d: Record<string, any>) => noDomainTypes(withDomain({ salt: null })(d)), "payment_typed_data_shape"],
+    ["no EIP712Domain and no version", (d: Record<string, any>) => noDomainTypes({ ...d, domain: without(d.domain, "version") }), "payment_typed_data_shape"],
+    ["no EIP712Domain and an unknown type", (d: Record<string, any>) => ({ ...noDomainTypes(d), types: { ...without(d.types, "EIP712Domain"), Extra: [] } }), "payment_typed_data_shape"],
+    ["no EIP712Domain and a permit", (d: Record<string, any>) => ({ ...noDomainTypes(d), primaryType: "PermitTransferFrom" }), "payment_not_eip3009"],
+    ["no EIP712Domain and another token", (d: Record<string, any>) => noDomainTypes(withDomain({ verifyingContract: ESCROW })(d)), "payment_wrong_token"],
+    ["no EIP712Domain and another chain", (d: Record<string, any>) => noDomainTypes(withDomain({ chainId: 1 })(d)), "payment_wrong_chain"],
+    ["no EIP712Domain and another recipient", (d: Record<string, any>) => noDomainTypes({ ...d, message: { ...d.message, to: TOKEN } }), "payment_wrong_recipient"],
+    ["no EIP712Domain and another payer", (d: Record<string, any>) => noDomainTypes({ ...d, message: { ...d.message, from: TOKEN } }), "payment_wrong_payer"],
+    ["no EIP712Domain and another amount", (d: Record<string, any>) => noDomainTypes({ ...d, message: { ...d.message, value: "100001" } }), "payment_wrong_amount"],
+    ["no EIP712Domain and a long window", (d: Record<string, any>) => noDomainTypes({ ...d, message: { ...d.message, validBefore: String(NOW + 7200) } }), "payment_wrong_window"],
+    ["EIP712Domain empty", withDomainTypes([]), "payment_typed_data_shape"],
+    ["EIP712Domain null", withDomainTypes(null), "payment_typed_data_shape"],
+    ["EIP712Domain in another order", withDomainTypes([...four].reverse()), "payment_typed_data_shape"],
+    ["EIP712Domain without the version", withDomainTypes(four.filter((f) => f.name !== "version")), "payment_typed_data_shape"],
+    ["EIP712Domain with a salt", (d: Record<string, any>) => withDomainTypes([...four, { name: "salt", type: "bytes32" }])(withDomain({ salt })(d)), "payment_typed_data_shape"],
+    ["no version in the domain", (d: Record<string, any>) => ({ ...d, domain: without(d.domain, "version") }), "payment_typed_data_shape"],
+    ["an empty version", withDomain({ version: "" }), "payment_typed_data_shape"],
+    ["a version that is a number", withDomain({ version: 2 }), "payment_typed_data_shape"],
+    ["a name that is not text", withDomain({ name: null }), "payment_typed_data_shape"],
+    ["no chain id", (d: Record<string, any>) => ({ ...d, domain: without(d.domain, "chainId") }), "payment_typed_data_shape"],
+    ["another chain as text", withDomain({ chainId: "1" }), "payment_wrong_chain"],
+    ["a chain id that is no number", withDomain({ chainId: "sepolia" }), "payment_wrong_chain"],
+    ["a chain id with a fraction", withDomain({ chainId: CHAIN + 0.5 }), "payment_wrong_chain"],
+    ["a chain id in a list", withDomain({ chainId: [CHAIN] }), "payment_wrong_chain"],
+    ["no domain", (d: Record<string, any>) => without(d, "domain"), "payment_typed_data_invalid"],
+    ["no types", (d: Record<string, any>) => without(d, "types"), "payment_typed_data_invalid"],
+    ["nothing", () => null, "payment_typed_data_invalid"],
+  ] as const) {
+    const prepared = await prepareWith(change as (doc: Record<string, any>) => unknown);
+    assert.equal(!prepared.ok && prepared.error, error, what);
+  }
+  assert.equal(walletTypedData("text"), "text");
+  // The check itself takes only that one form: a document that did not go through walletTypedData is refused.
+  const plain = await prepareWith((doc) => doc);
+  assert.ok(plain.ok);
+  const doc = plain.value.prepared.typedData as Record<string, any>;
+  const expect = { chainId: CHAIN, token: TOKEN, payer: PAYER, escrow: ESCROW, value: "100000", nowSec: NOW };
+  assert.equal(checkPaymentTypedData(doc, expect), null);
+  assert.equal(checkPaymentTypedData(withDomain({ salt })(doc), expect), "payment_typed_data_shape");
+  assert.equal(checkPaymentTypedData(withDomain({ chainId: String(CHAIN) })(doc), expect), "payment_wrong_chain");
 });
 
 test("relay settings: https only (or localhost), and a long secret", () => {

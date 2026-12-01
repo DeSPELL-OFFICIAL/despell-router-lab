@@ -6,8 +6,9 @@
   its live input schema and not to invent arguments, so every call is first
   fitted to the tool's live `inputSchema` (`fitArgsToSchema`). A name we send
   that the schema lacks, or a field the schema requires that we cannot fill,
-  stops the call (fail closed). The one guessed name, the payer field of
-  `prepare_payment`, is only renamed to a candidate the schema lists.
+  stops the call (fail closed). The payer field of `prepare_payment`, which the
+  guide does not name, is renamed to the candidate the schema lists (`payer` on
+  HSP QA, read 2026-12-01).
 */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -132,46 +133,59 @@ function intOf(value: unknown): number | null {
   return null;
 }
 
+type NetworkRow = { name: string | null; chainId: number | null };
+
+/** One token of one network, or null when anything a payment needs is missing or unreadable. */
+function readTokenRow(network: NetworkRow, item: unknown): ChainConfigEntry | null {
+  const token = asRecord(item);
+  if (!token || !network.name || network.chainId === null) return null;
+  const address = token.address ?? token.contract_address;
+  const decimals = intOf(token.decimals);
+  const protocol = token.payment_protocol ?? token.protocol;
+  const coin = token.coin ?? token.symbol;
+  if (typeof address !== "string" || !isAddress(address, { strict: false })) return null;
+  if (decimals === null || decimals > 36) return null;
+  if (protocol !== "eip3009" && protocol !== "permit2") return null;
+  if (typeof coin !== "string") return null;
+  return { network: network.name, chainId: network.chainId, tokenAddress: getAddress(address), decimals, protocol, coin };
+}
+
 /**
-  Flattens `get_chain_config` into (network, token) rows. The guide (section 5) names a network name and `chain_id`,
-  `tokens[].address`, `tokens[].decimals` and `tokens[].payment_protocol` (eip3009 or permit2). A row missing any of
-  them is dropped and counted in `skipped`.
+  Flattens `get_chain_config` into (network, token) rows. Two shapes are read: HSP QA's (read 2026-12-01), where
+  `networks[]` and `tokens[]` lie side by side and each token names its `chain_id`, and the guide's (section 5), where
+  each network holds its own `tokens[]`. A row missing the network's name, the chain id, or the token's address,
+  decimals, protocol (eip3009 or permit2) or symbol is dropped and counted in `skipped`. So is a side-by-side token
+  whose `chain_id` no network lists, or more than one does: which network it means is not guessed.
 */
 export function readChainConfig(raw: unknown): { entries: ChainConfigEntry[]; skipped: number } {
   const root = asRecord(raw) ?? {};
   const data = asRecord(root.data) ?? root;
-  const networks = firstArray(data, ["networks", "chains", "supported_networks", "configs"]) ?? (Array.isArray(raw) ? raw : [data]);
+  const listed = firstArray(data, ["networks", "chains", "supported_networks", "configs"]);
+  const networks = listed ?? (Array.isArray(raw) ? raw : [data]);
   const entries: ChainConfigEntry[] = [];
   let skipped = 0;
+  const add = (network: NetworkRow | null | undefined, item: unknown) => {
+    const entry = network ? readTokenRow(network, item) : null;
+    if (entry) entries.push(entry);
+    else skipped += 1;
+  };
+  /** Null: more than one network lists this chain id. */
+  const byChainId = new Map<number, NetworkRow | null>();
   for (const item of networks) {
     const network = asRecord(item);
     if (!network) {
       skipped += 1;
       continue;
     }
-    const networkName = typeof network.network === "string" ? network.network : typeof network.name === "string" ? network.name : null;
-    const chainId = intOf(network.chain_id ?? network.chainId);
-    const tokens = firstArray(network, ["tokens", "coins", "assets"]) ?? [];
-    for (const tokenItem of tokens) {
-      const token = asRecord(tokenItem);
-      const address = token ? (token.address ?? token.contract_address) : null;
-      const decimals = token ? intOf(token.decimals) : null;
-      const protocol = token ? (token.payment_protocol ?? token.protocol) : null;
-      const coin = token ? (token.coin ?? token.symbol) : null;
-      if (
-        !networkName ||
-        chainId === null ||
-        typeof address !== "string" ||
-        !isAddress(address, { strict: false }) ||
-        decimals === null ||
-        decimals > 36 ||
-        (protocol !== "eip3009" && protocol !== "permit2") ||
-        typeof coin !== "string"
-      ) {
-        skipped += 1;
-        continue;
-      }
-      entries.push({ network: networkName, chainId, tokenAddress: getAddress(address), decimals, protocol, coin });
+    const name = typeof network.network === "string" ? network.network : typeof network.name === "string" ? network.name : null;
+    const row: NetworkRow = { name, chainId: intOf(network.chain_id ?? network.chainId) };
+    if (row.chainId !== null) byChainId.set(row.chainId, byChainId.has(row.chainId) ? null : row);
+    for (const token of firstArray(network, ["tokens", "coins", "assets"]) ?? []) add(row, token);
+  }
+  if (listed) {
+    for (const token of firstArray(data, ["tokens"]) ?? []) {
+      const chainId = intOf(asRecord(token)?.chain_id);
+      add(chainId === null ? null : byChainId.get(chainId), token);
     }
   }
   return { entries, skipped };

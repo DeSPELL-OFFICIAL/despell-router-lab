@@ -14,8 +14,9 @@ shared bearer secret and checks everything that comes back against the chain. Th
 guide (<https://dorahacks.io/hackathon/hskchainseoul/agentic-payment-guide>).
 
 > **Status:** tested end to end against a fake HSP (`fake-hsp.ts`) and an in-memory settlement chain, with the app's
-> own relay client on the other side (`test/relay/contract.test.ts`). Real HSP calls wait until HSP QA allows the
-> server's IP; until then the app runs HSP in simulated mode.
+> own relay client on the other side (`test/relay/contract.test.ts`). The connection to HSP QA was checked on
+> 2026-12-01 (`server.ts --probe`: the eight tools and `get_chain_config`). No order has been opened there yet, and the
+> app runs HSP in simulated mode.
 
 | File | What it is |
 | --- | --- |
@@ -148,22 +149,37 @@ curl -s -H "Authorization: Bearer $HSK_RELAY_SHARED_SECRET" localhost:3103/v1/to
 curl -s localhost:3190/__calls                                                            # what the fake HSP received
 ```
 
-## Guesses until HSP allows the IP
+## Checked against HSP QA, and still open
 
-The guide says to read each tool's live input schema; the real schemas are not visible before the allowlist. The relay
-fits every call to the live schema and refuses to send what does not fit (`hsp_tool_error` naming the field). Check
-with `server.ts --probe` right after the allowlist:
+The guide says to read each tool's live input schema. `server.ts --probe` read them on HSP QA on 2026-12-01 (03:43 UTC);
+what came back is `test/fixtures/hsp-qa-2026-12-01.json` (names, types, required fields, `additionalProperties`; the chain
+config without icon links). `test/relay/live-schema.test.ts` runs a whole payment against it. The relay still fits every
+call to the live schema at run time and refuses to send what does not fit (`hsp_tool_error` naming the field).
 
-1. The payer field of `prepare_payment` (`payer_address`; renamed to `payer`, `from_address`, `from` or `payer_wallet`
-   if the schema lists that instead).
-2. The outer shape of `get_chain_config` (`networks[].tokens[]` first; `chains`, `data` and others are read too).
-3. `query_payment`'s `{ attribution_verified, payment: {...} }`, and whether it takes `flow_id` or `payment_request_id`.
-4. Whether `finalize_payment` takes `payment_payload` and `payment_mandate_contents` as objects or text (sent in the
-   schema's type).
-5. Whether the gateway's payment transaction is one `Transfer` from the payer to the escrow (if not, the register is
+Checked:
+
+1. The payer field of `prepare_payment` is `payer` (required: `flow_id`, `payer`, `protocol`).
+2. `get_chain_config` is `{ networks[], tokens[] }` side by side, each token naming its `chain_id`. The relay joins them on
+   it; a token whose `chain_id` no network lists, or more than one does, is dropped (`skipped`). The guide's shape
+   (`networks[].tokens[]`) is read too.
+3. `query_payment` takes one of `flow_id` and `payment_request_id`, and requires `expected_merchant_name`. The relay sends
+   `flow_id`. (Input only: its answer is below.)
+4. `finalize_payment` takes `payment_payload` and `payment_mandate_contents` as objects.
+5. None of the eight takes an argument its schema does not name. The relay calls six of them; `get_order` and
+   `estimate_fee` are listed and not called.
+
+Open until the first real order:
+
+1. The answers of the calls other than `get_chain_config` (`create_order`, `prepare_payment`, `finalize_payment`,
+   `submit_payment`, `query_payment`'s `{ attribution_verified, payment: {...} }`). They are read in the guide's shapes.
+2. The cart's `network`. `create_order` says only that it comes from `get_chain_config`; the relay sends the network's
+   `name` (`sepolia`, `hashkey-testnet`), not its `display_name`.
+3. What is inside `payment_mandate_json`. The relay hands `finalize_payment`'s to `submit_payment` unchanged and reads
+   nothing in it.
+4. Whether the gateway's payment transaction is one `Transfer` from the payer to the escrow (if not, the register is
    refused with the reason).
-6. If HSP adds a fee to `token_total_raw` (when `gas_fee_advanced` is false), the 1% check refuses every prepare
-   (`prepare_amount_mismatch`); compare `token_total_raw` with the order price on the first real order.
+5. Whether HSP adds a fee to `token_total_raw`. If it does (when `gas_fee_advanced` is false), the 1% check refuses every
+   prepare (`prepare_amount_mismatch`); compare `token_total_raw` with the order price on the first real order.
 
 ## Deploying on a fixed-IP server
 

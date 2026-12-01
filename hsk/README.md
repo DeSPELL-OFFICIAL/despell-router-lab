@@ -9,9 +9,10 @@ HashKey Chain (177).
 
 **Today** (2026-12-01): the quotes, the simulation at block N and the buyer's signature over the verdict are real. The
 sellers are three demo sellers run by DeSpell. Each is bound by the hash of its promise, shown before paying; the promise
-itself is not signed (the router signs it only in relay mode). HSP is simulated, because its QA environment does not
-allow our relay yet, so no fee moves. The settlement escrow is not deployed, so nothing is settled. The contract is
-deployed on HashKey Chain, and no verdict is recorded on it. `/hsk/proof` lists every transaction of this entry.
+itself is not signed (the router signs it only in relay mode). HSP is simulated in the deployed app, so no fee moves: its
+QA environment has answered our relay, and no order has been opened there. The settlement escrow is not deployed, so
+nothing is settled. The contract is deployed on HashKey Chain, and no verdict is recorded on it. `/hsk/proof` lists every
+transaction of this entry.
 
 | Path | What it holds |
 | --- | --- |
@@ -27,9 +28,8 @@ Rules this folder keeps (same as the repository's):
   app never signs or sends a transaction; every money step is a card the person signs in their own wallet.
 - Cards fail closed: an unknown field, a mismatched hash, a signature that does not recover, or a simulation that did
   not pass turns the card off; it never guesses.
-- Before HSP QA allows our relay's IP, HSP is simulated and every HSP card says so (`simulated: true`,
-  `mode.hsp = "simulated"`, badge "HSP QA not allowed yet · simulated"). Nothing in that mode asks for a signature
-  over a real token.
+- A deployment without the relay runs HSP simulated, and every HSP card says so (`simulated: true`,
+  `mode.hsp = "simulated"`, badge "HSP simulated"). Nothing in that mode asks for a signature over a real token.
 - In live mode the payment authorization is checked against values read from the settlement chain (the escrow's
   `TOKEN()` and that token's `decimals()`), never against figures the relay sends.
 
@@ -50,7 +50,10 @@ of each result; the page draws a card from `card`.
 - Numbers that can exceed 2^53 are decimal strings. Token amounts come as `{ raw, formatted, token }`
   (`raw` in base units, `formatted` already divided by decimals).
 - Every tool card carries `kind`, `commitmentId`, `mode`: `{ hsp: "live" | "simulated", contracts: { settlement,
-  record177 } }` where each contract is `"deployed" | "not_deployed"`, and `badges: string[]` the card shows as-is.
+  record177 } }` where each contract is `"deployed" | "not_deployed" | "unknown"`, and `badges: string[]` the card shows
+  as-is. `unknown` is a chain that could not be read (kept 10 seconds, then read again; what was read is kept 5 minutes):
+  nothing is said about the contract then. A contract this server has seen deployed stays deployed while its chain cannot
+  be read.
   The payment card's actions answer with `kind`, `flowId`, `simulated`, `mode` and `badges` but no `commitmentId`:
   the card that called them already holds it.
   The examples below list the other fields; `test/tools.test.ts` and the recorded curl runs are the exact shapes.
@@ -210,7 +213,7 @@ Limits:
   "card": {
     "kind": "hsp_payment",
     "commitmentId": "c_…",
-    // plus the payment state, as in hsp_status: payer, amount, payment, registered, pendingLabel, pollingStopped
+    // plus the payment state, as in hsp_status: payer, amount, payment, registered, register, pendingLabel, pollingStopped
     "flowId": "…", "orderId": "0x…",       // orderId: the escrow order id (bytes32)
     "price": { "usd": "0.10" },
     "payTo": "0x…",                          // the settlement escrow (HSP pays into it)
@@ -236,7 +239,7 @@ route `POST /api/hsk/tools/<action>`:
 
 Each answer has the same envelope as the tools: `{ ok: true, card: { kind, ... } }`, or
 `{ ok: false, error, message }`. The fields below are inside `card`; every action card (and the `hsp_payment` card)
-also carries `simulated` (true until HSP QA allows the relay), `mode` and `badges`. When `simulated` is true,
+also carries `simulated` (true unless `HSK_HSP_MODE=relay`), `mode` and `badges`. When `simulated` is true,
 `payment-safe` and `registered` describe the simulation, not a real payment.
 
 | Action | Body | `card` |
@@ -244,7 +247,7 @@ also carries `simulated` (true until HSP QA allows the relay), `mode` and `badge
 | `hsp_prepare` | `{ commitmentId, flowId, state, payer }` | `{ kind: "hsp_prepare", flowId, payTo, payer, amount: {raw, formatted, token}, amountRaw, quoteExpiresAt, balanceSufficient, typedData, simulated }`. Show `payTo`, `payer`, `amount`; sign `typedData` unchanged, and only if `balanceSufficient` |
 | `hsp_finalize` | `{ commitmentId, flowId, state, signature, confirmed: { payTo, payer, amountRaw } }` | `{ kind: "hsp_finalize", flowId, confirm: { payTo, payer, amountRaw } }`: show again before submit |
 | `hsp_submit` | `{ commitmentId, flowId, state, confirmed: { payTo, payer, amountRaw } }` | `{ kind: "hsp_status", ...flow, steps, ready }` (same as `hsp_status`) |
-| `hsp_status` | `{ commitmentId, flowId, state, refresh? }` | `{ kind: "hsp_status", flowId, orderId, stage, payTo, settlement, payer, amount, payment: { status, attributionVerified, txHash, statusReason } \| null, registered, pendingLabel, pollingStopped, steps, ready }` |
+| `hsp_status` | `{ commitmentId, flowId, state, refresh? }` | `{ kind: "hsp_status", flowId, orderId, stage, payTo, settlement, payer, amount, payment: { status, attributionVerified, txHash, statusReason } \| null, registered, register: { state, txHash, reason } \| null, pendingLabel, pollingStopped, steps, ready }` |
 
 `ready` is true once the payment is `payment-safe` or later, attributed, and registered with the escrow: from then
 on `verdict` works.
@@ -492,11 +495,12 @@ Errors: the state errors (`state_missing` for `k` or `p`), `payment_not_confirme
     "verdict": "buy" | "partial" | "refund",
     "signer": { "address": "0x…", "verified": true, "kind": "account" | "contract" },
     "settle": { "chain": { "id": 11155111, "name": "…" }, "escrow": "0x…" | null,
-                "status": "ready" | "not_deployed" | "simulated",
+                "status": "ready" | "not_deployed" | "unknown" | "simulated",
                 "tx": { "to": "0x…", "data": "0x…", "value": "0" } | null },
     "record": { "chain": { "id": 177, "name": "HashKey Chain" }, "escrow": "0x…" | null,
-                "status": "ready" | "waiting_settlement" | "not_deployed",
-                "settlementNetwork": "…", "settlementTx": "0x…",
+                "status": "ready" | "waiting_settlement" | "not_deployed" | "unknown",
+                "settlementNetwork": "…", "settlementTx": "0x…" | null,
+                "reason": "…" | null,      // waiting_settlement with a settlementTx: why it does not count (yet)
                 "tx": { "to": "0x…", "data": "0x…", "value": "0" } | null },
     "mode": { … }, "badges": [ … ]
   }
@@ -507,10 +511,14 @@ The server checks that `verdictSig` is the verdict buyer's before building anyth
 an account's 65-byte signature by recovery, a contract wallet's through ERC-1271 `isValidSignature` on the settlement
 chain (HashKey Chain when no settlement RPC is set). Both transactions are for the person's wallet: `settle(verdict, sig)` on the settlement chain (anyone may
 send it; only the buyer's signature counts), then `record(verdict, sig, settlementNetwork, settlementTx)` on 177 from
-the buyer. `record` needs the settle transaction hash, so call again with `settlementTx` after settle is mined. In
-simulated HSP mode there is no settlement: `settle.status` is `simulated` and `record` uses settlement network
+the buyer. `record` needs the settle transaction hash, so call again with `settlementTx` after settle is mined. The
+server reads that transaction's receipt from the settlement network and offers `record` only when it succeeded, was sent
+to the verdict's escrow, and holds that escrow's `Settled` for the verdict's order, buyer, kind and share; until then
+`record.status` is `waiting_settlement`, with a `reason` of ours (the network could not be read, does not show the
+transaction yet, shows it failed, or shows another transaction). A contract wallet that reaches the escrow through another
+contract settles, but its transaction is not sent to the escrow and so opens no record here. In simulated HSP mode there is no settlement: `settle.status` is `simulated` and `record` uses settlement network
 `"HSP QA simulated"` and a zero hash, which the 177 event shows as-is. A contract whose address is not configured or
-has no code is `not_deployed` and its `tx` is null.
+has no code is `not_deployed`, one that could not be read is `unknown`, and the `tx` of both is null.
 
 ### 6. `swap_card`
 
@@ -600,7 +608,7 @@ at least 128 KB.
 | `HSK_RELAY_URL`, `HSK_RELAY_SHARED_SECRET` | The VM relay and its bearer secret (server only) |
 | `HSK_SETTLEMENT_CHAIN_ID`, `HSK_SETTLEMENT_RPC_URL`, `HSK_SETTLEMENT_ESCROW` | Settlement network escrow (deployed by a person) |
 | `HSK_177_RPC_URL`, `HSK_177_ESCROW` | HashKey Chain escrow used for `record` (deployed by a person) |
-| `HSK_COMMITMENT_TTL_SECONDS` | Promise lifetime, 300 to 3600, default 1200 (the relay signs a promise only while at least 60 seconds of it remain) |
+| `HSK_COMMITMENT_TTL_SECONDS` | Promise lifetime, 300 to 3600, default 1200 (the relay signs a promise only while at least 60 seconds of it remain). Paying and the wait for `payment-safe` count against it, and the check refuses after it: 3600 leaves the most room once HSP is live, if the Base RPC still holds block N then (the fee itself must be ordered within 900 blocks of it) |
 | `HSK_ROUTER_ADDRESS` | Public router address the simulated mode names as seller (the relay's router key address). Empty: the zero address |
 | `LIFI_API_KEY` | Optional LI.FI API key, sent as `x-lifi-api-key` to raise its keyless rate limit (server only; shared with `cmc/`). One `seller_offers` asks LI.FI twice: for Alder and for the buyer |
 | `HSK_STATE_SECRET` | Signs the state handed back (32+ random characters, e.g. `openssl rand -hex 32`; comma separated to rotate, the first signs). Server only, moves no money. Required on Vercel |
@@ -655,7 +663,7 @@ hsk/contracts/scripts/run-deploy-settlement.sh --registrar <relay registrar> --a
 ```
 
 Then set `HSK_177_ESCROW`, `HSK_SETTLEMENT_ESCROW` (and the relay's escrow setting) to the printed addresses. The
-settlement escrow waits for HSP QA to allow the relay: its network and token come from HSP's `get_chain_config`.
+settlement escrow's network and token come from HSP's `get_chain_config`.
 
 ## Proof page
 

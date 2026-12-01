@@ -376,6 +376,7 @@ test("a contract-wallet buyer's verdict signature is checked through ERC-1271", 
     amountRaw: "100000",
     payment: { status: "payment-safe", attributionVerified: true, txHash: null, statusReason: null },
     registered: true,
+    register: null,
     pendingLabel: null,
     pollingStopped: false,
   });
@@ -396,7 +397,7 @@ test("payment card actions say when the payment is simulated", async () => {
   for (const card of [payment, prepared, finalized, submitted, ok(await s.call("hsp_status", { flowId: payment.flowId }))]) {
     assert.equal(card.simulated, true, card.kind);
     assert.equal(card.mode.hsp, "simulated", card.kind);
-    assert.ok(card.badges.includes("HSP QA not allowed yet · simulated"), card.kind);
+    assert.ok(card.badges.includes("HSP simulated"), card.kind);
   }
 });
 

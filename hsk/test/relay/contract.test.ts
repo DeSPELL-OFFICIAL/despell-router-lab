@@ -7,14 +7,20 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { getAddress, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createRelayHspClient, orderIdForFlow, paymentReady, type HspClient } from "../../src/hsp.ts";
 import { promiseHash, verifyPromiseSignature, promiseFromJson } from "../../src/promise.ts";
 import { ROUTE_FEE_USD } from "../../src/constants.ts";
+import type { HspMcp } from "../../relay/mcp-client.ts";
 import { CHAIN_ID, ESCROW, SECRET, TOKEN, promiseFor, signPayment, startHarness, type Harness } from "./harness.ts";
 
-function appClient(h: Harness, secret = SECRET): HspClient {
-  return createRelayHspClient({ url: h.url, secret, escrow: ESCROW, chainId: CHAIN_ID, token: TOKEN, decimals: 6 });
+const SEPOLIA = { chainId: CHAIN_ID, token: TOKEN };
+/** HSP QA's other network with an eip3009 USDC (get_chain_config, 2026-12-01). */
+const HASHKEY_TESTNET = { chainId: 133, token: getAddress("0x8FE3cB719Ee4410E236Cd6b72ab1fCDC06eF53c6") };
+
+function appClient(h: Harness, secret = SECRET, settlement: { chainId: number; token: Address } = SEPOLIA): HspClient {
+  return createRelayHspClient({ url: h.url, secret, escrow: ESCROW, ...settlement, decimals: 6 });
 }
 
 /** Polls the relay as its timer would, 16 seconds apart, until `done` or `max` rounds. */
@@ -26,13 +32,13 @@ async function pollUntil(h: Harness, done: () => boolean, max = 12): Promise<voi
 }
 
 for (const variant of [
-  { name: "JSON answers", fake: {} },
-  { name: "SSE answers and a payer field named payer", fake: { sse: true, payerField: "payer" } },
+  { name: "Sepolia, JSON answers", settlement: SEPOLIA, network: "sepolia", sse: false },
+  { name: "HashKey Chain Testnet, SSE answers", settlement: HASHKEY_TESTNET, network: "hashkey-testnet", sse: true },
 ]) {
   test(`app relay mode to the relay to HSP and back (${variant.name}): order, prepare, sign, finalize, submit, register once`, async () => {
-    const h = await startHarness({ fake: variant.fake });
+    const h = await startHarness({ fake: { ...variant.settlement, sse: variant.sse }, chain: variant.settlement });
     try {
-      const app = appClient(h);
+      const app = appClient(h, SECRET, variant.settlement);
       const payer = privateKeyToAccount(generatePrivateKey());
       h.chain.balances.set(payer.address.toLowerCase(), 1_000_000n);
 
@@ -47,6 +53,7 @@ for (const variant of [
       const flow = order.value.flow;
       assert.equal(flow.promiseHash, promiseHash(promise));
       assert.equal(flow.orderId, orderIdForFlow(flow.flowId));
+      assert.deepEqual([flow.chainId, flow.network, flow.token], [variant.settlement.chainId, variant.network, variant.settlement.token]);
       assert.equal(await verifyPromiseSignature(promise, flow.promiseSignature, h.router.address), true);
       // The HSP cart line names the promise digest; the order pays the escrow in the escrow's token.
       const hspOrder = h.fake.orders.get(flow.flowId)!;
@@ -74,6 +81,7 @@ for (const variant of [
       assert.equal(status.value.flow.payment?.status, "payment-safe");
       assert.equal(status.value.flow.payment?.attributionVerified, true);
       assert.equal(status.value.flow.registered, true);
+      assert.deepEqual(status.value.flow.register, { state: "confirmed", txHash: h.store.get(flow.flowId)!.register!.txHash, reason: null });
       assert.equal(paymentReady(status.value.flow), true);
 
       // One register, with the payment's on-chain amount, the confirmed payer, the router as seller and the promise.
@@ -153,6 +161,53 @@ test("app relay mode: a submit HSP lost is prepared again by the app once its au
     await h.close();
   }
 });
+
+/** The last prepare answer's signing data, in HSP's other ways of writing it; `change` gets it as the fake HSP made it. */
+function rewriteEip712(change: (doc: Record<string, any>) => Record<string, any>) {
+  return (hsp: HspMcp): HspMcp => ({
+    ...hsp,
+    async callTool(name, args) {
+      const answer = (await hsp.callTool(name, args)) as Record<string, any>;
+      return name === "prepare_payment" ? { ...answer, eip712: change(structuredClone(answer.eip712)) } : answer;
+    },
+  });
+}
+
+for (const [what, change] of [
+  ["the chain id as text", (doc: Record<string, any>) => ({ ...doc, domain: { ...doc.domain, chainId: String(doc.domain.chainId) } })],
+  ["no EIP712Domain types", ({ types: { EIP712Domain: _domain, ...types }, ...doc }: Record<string, any>) => ({ ...doc, types })],
+  ["neither", ({ types: { EIP712Domain: _domain, ...types }, ...doc }: Record<string, any>) => ({ ...doc, types, domain: { ...doc.domain, chainId: String(doc.domain.chainId) } })],
+] as const) {
+  test(`HSP's signing data with ${what}: the page's signature is the payer's for the relay and for HSP`, async () => {
+    const h = await startHarness({ wrapHsp: rewriteEip712(change) });
+    try {
+      const app = appClient(h);
+      const payer = privateKeyToAccount(generatePrivateKey());
+      h.chain.balances.set(payer.address.toLowerCase(), 1_000_000n);
+      const order = await app.createOrder({ promise: promiseFor(h.router.address), priceUsd: ROUTE_FEE_USD });
+      assert.ok(order.ok, JSON.stringify(order));
+      const prepared = await app.prepare(order.value.known, payer.address);
+      assert.ok(prepared.ok, JSON.stringify(prepared));
+      // As the chat page does (typed-data.ts): the domain as it came, its types derived from its values.
+      const doc = prepared.value.prepared.typedData as Record<string, any>;
+      const { EIP712Domain: domainTypes, ...types } = doc.types;
+      assert.equal(domainTypes.length, 4);
+      const m = doc.message;
+      const signature = await payer.signTypedData({
+        domain: doc.domain,
+        types,
+        primaryType: doc.primaryType,
+        message: { ...m, value: BigInt(m.value), validAfter: BigInt(m.validAfter), validBefore: BigInt(m.validBefore) },
+      } as unknown as Parameters<typeof payer.signTypedData>[0]);
+      const confirmed = { payTo: ESCROW, payer: payer.address, amountRaw: "100000" };
+      const finalized = await app.finalize(prepared.value.known, signature, confirmed);
+      assert.ok(finalized.ok, JSON.stringify(finalized));
+      assert.equal(h.fake.stats().toolCalls.finalize_payment, 1, "HSP took the signature over its own document");
+    } finally {
+      await h.close();
+    }
+  });
+}
 
 test("a wrong shared secret is refused before HSP is called", async () => {
   const h = await startHarness();

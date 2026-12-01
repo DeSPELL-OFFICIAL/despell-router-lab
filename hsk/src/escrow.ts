@@ -6,7 +6,7 @@
     record(verdict, buyerSignature, settlementNetwork, settlementTx) HashKey Chain: writes the verdict and TCA, moves nothing
 */
 
-import { encodeFunctionData, getAddress, type Address, type Hex } from "viem";
+import { decodeEventLog, encodeFunctionData, getAddress, isAddress, isAddressEqual, type Address, type Hex } from "viem";
 import { rpcCall, type RpcOptions } from "./rpc.ts";
 import { verdictMessage, type VerdictMessageJson } from "./verdict.ts";
 
@@ -53,6 +53,19 @@ export const ESCROW_ABI = [
   { type: "function", name: "TOKEN", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "address" }] },
   { type: "function", name: "REGISTRAR", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "address" }] },
   { type: "function", name: "verdictDigest", stateMutability: "view", inputs: [VERDICT_INPUT], outputs: [{ name: "", type: "bytes32" }] },
+  {
+    type: "event",
+    name: "Settled",
+    inputs: [
+      { name: "orderId", type: "bytes32", indexed: true },
+      { name: "buyer", type: "address", indexed: true },
+      { name: "seller", type: "address", indexed: true },
+      { name: "kind", type: "uint8", indexed: false },
+      { name: "sellerShareBps", type: "uint16", indexed: false },
+      { name: "sellerAmount", type: "uint256", indexed: false },
+      { name: "buyerAmount", type: "uint256", indexed: false },
+    ],
+  },
 ] as const;
 
 export type TxRequest = { readonly to: Address; readonly data: Hex; readonly value: "0" };
@@ -69,20 +82,28 @@ export function recordTx(escrow: Address, verdict: VerdictMessageJson, signature
   };
 }
 
+/** `unknown`: the chain could not be read, so nothing is said about the contract. */
 export type Deployment =
   | { readonly status: "deployed"; readonly token: Address; readonly decimals: number }
-  | { readonly status: "not_deployed"; readonly reason: string };
+  | { readonly status: "not_deployed"; readonly reason: string }
+  | { readonly status: "unknown"; readonly reason: string };
 
 const DECIMALS_SELECTOR = "0x313ce567";
 
-/** Whether `escrow` has code on that chain and answers TOKEN(), and that token's decimals(). Never throws. */
-export async function readDeployment(rpc: RpcOptions, escrow: Address | null, expectChainId: number): Promise<Deployment> {
+/**
+  Whether `escrow` has code on that chain and answers TOKEN(), and that token's decimals(). Never throws. Not deployed
+  is said only of no address, of an address read to hold no code, or of code that answers those calls with something
+  else. A chain that cannot be read, or an RPC of another chain, is `unknown`.
+*/
+export async function readDeployment(rpc: RpcOptions | null, escrow: Address | null, expectChainId: number): Promise<Deployment> {
   if (!escrow) return { status: "not_deployed", reason: "no address configured" };
+  if (!rpc) return { status: "unknown", reason: "no RPC configured" };
   try {
     const chain = await rpcCall<string>(rpc, "eth_chainId", []);
-    if (typeof chain !== "string" || BigInt(chain) !== BigInt(expectChainId)) return { status: "not_deployed", reason: "RPC is on another chain" };
+    if (typeof chain !== "string" || BigInt(chain) !== BigInt(expectChainId)) return { status: "unknown", reason: "RPC is on another chain" };
     const code = await rpcCall<string>(rpc, "eth_getCode", [getAddress(escrow), "latest"]);
-    if (typeof code !== "string" || code === "0x" || code.length < 4) return { status: "not_deployed", reason: "no code at the address" };
+    if (typeof code !== "string" || !/^0x([0-9a-fA-F]{2})*$/u.test(code)) return { status: "unknown", reason: "the RPC gave no code answer" };
+    if (code === "0x") return { status: "not_deployed", reason: "no code at the address" };
     const token = await rpcCall<string>(rpc, "eth_call", [{ to: getAddress(escrow), data: encodeFunctionData({ abi: ESCROW_ABI, functionName: "TOKEN" }) }, "latest"]);
     if (typeof token !== "string" || !/^0x0{24}[0-9a-fA-F]{40}$/u.test(token)) return { status: "not_deployed", reason: "TOKEN() did not answer" };
     const tokenAddress = getAddress(`0x${token.slice(26)}`);
@@ -92,6 +113,61 @@ export async function readDeployment(rpc: RpcOptions, escrow: Address | null, ex
     }
     return { status: "deployed", token: tokenAddress, decimals: Number(BigInt(decimals)) };
   } catch {
-    return { status: "not_deployed", reason: "RPC did not answer" };
+    return { status: "unknown", reason: "RPC did not answer" };
+  }
+}
+
+/** Why a settlement transaction does not count (yet), in our words. */
+export const SETTLEMENT_REASONS = {
+  unread: "The settlement network could not be read, so this settlement is not confirmed yet.",
+  pending: "The settlement network does not show this transaction yet.",
+  failed: "That transaction failed on the settlement network.",
+  other: "That transaction is not this verdict's settlement.",
+} as const;
+
+export type SettlementCheck = { readonly ok: true } | { readonly ok: false; readonly reason: keyof typeof SETTLEMENT_REASONS };
+
+/**
+  Is `tx` the settlement of this verdict? Read from the settlement network, never taken from the caller: a successful
+  transaction sent to the verdict's escrow, in which that escrow emitted `Settled` for the verdict's order, buyer, kind
+  and share. Never throws.
+*/
+export async function checkSettlement(rpc: RpcOptions | null, tx: Hex, verdict: VerdictMessageJson): Promise<SettlementCheck> {
+  if (!rpc) return { ok: false, reason: "unread" };
+  let receipt: unknown;
+  try {
+    const chain = await rpcCall<string>(rpc, "eth_chainId", []);
+    if (BigInt(chain) !== BigInt(verdict.settlementChainId)) return { ok: false, reason: "unread" };
+    receipt = await rpcCall(rpc, "eth_getTransactionReceipt", [tx]);
+  } catch {
+    return { ok: false, reason: "unread" };
+  }
+  if (receipt === null) return { ok: false, reason: "pending" };
+  const r = receipt as { transactionHash?: unknown; status?: unknown; to?: unknown; logs?: unknown };
+  if (typeof r !== "object" || typeof r.transactionHash !== "string" || r.transactionHash.toLowerCase() !== tx.toLowerCase()) return { ok: false, reason: "unread" };
+  if (r.status !== "0x1" && r.status !== "0x0") return { ok: false, reason: "unread" };
+  if (!sameAddress(r.to, verdict.escrow)) return { ok: false, reason: "other" };
+  if (r.status === "0x0") return { ok: false, reason: "failed" };
+  return Array.isArray(r.logs) && r.logs.some((log) => isSettledLog(log, verdict)) ? { ok: true } : { ok: false, reason: "other" };
+}
+
+function sameAddress(a: unknown, b: Address): boolean {
+  return typeof a === "string" && isAddress(a, { strict: false }) && isAddressEqual(a, b);
+}
+
+function isSettledLog(raw: unknown, verdict: VerdictMessageJson): boolean {
+  const log = raw as { address?: unknown; topics?: unknown; data?: unknown } | null;
+  if (!log || typeof log !== "object" || !sameAddress(log.address, verdict.escrow)) return false;
+  try {
+    const { eventName, args } = decodeEventLog({ abi: ESCROW_ABI, topics: log.topics as [Hex, ...Hex[]], data: log.data as Hex });
+    return (
+      eventName === "Settled" &&
+      args.orderId.toLowerCase() === verdict.orderId.toLowerCase() &&
+      isAddressEqual(args.buyer, verdict.buyer) &&
+      args.kind === verdict.kind &&
+      args.sellerShareBps === verdict.sellerShareBps
+    );
+  } catch {
+    return false;
   }
 }
