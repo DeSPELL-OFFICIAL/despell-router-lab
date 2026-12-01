@@ -20,7 +20,7 @@ import { asksToContinue, flowState, stageNote, type FlowEvent, type FlowState } 
 import { mergeState, statesFromMessages, type HskState } from "./state";
 import { commitmentOf, dropStrayToolParts, eventsFromMessages, hskMetadataSchema, toolEvent, type HskUIMessage } from "./messages";
 import type { ChatLimits } from "./guard";
-import { CHAT_TOOLS, type ChatToolName, type Hex, type OffersCard, type RunTool, type ToolAnswer, type VerdictCard } from "./types";
+import { CHAT_TOOLS, type CardMode, type ChatToolName, type Hex, type OffersCard, type RunTool, type ToolAnswer, type VerdictCard } from "./types";
 
 /*
   POST /api/hsk/chat, without the Next.js wrapper so tests can run it.
@@ -61,14 +61,15 @@ export const SYSTEM = [
   "Never name tools or internal steps to the person; say what happens in plain words.",
   "This demo only buys WETH with 1 to 100 USDC on Base: if a request fits, go ahead without restating the limits; if not, say so in one sentence.",
   "WETH is not ETH: if they ask for ETH, say this demo gives WETH and ask whether to go ahead with WETH.",
-  "Cards may carry badges such as stub or simulated; mention them at most once.",
+  "The cards show their own badges: you need not speak of them. If you do say what is simulated or deployed, use modeWords word for word,",
+  "and nothing wider.",
   "Call the promise signed only if promiseSignature is verified. Say the sold route was the best or gave the most only if soldGaveTheMost",
   "is true; if soldRoute is best without it, say it passed within the allowed difference. Say the promise was kept or broken only as",
   "promiseKept says. Whether the promise was kept and how the route ranked are two questions: never give one as the reason for the other.",
   "If soldRoute is within_tolerance, it was short of the best but inside the promised tolerance. When you speak of a verdict, use its say",
   "word for word, its numbers included, and add no reason; a broken promise is a refund even when the route was the best. Until there is a verdict, never say or hint which",
   "way it will go or that a seller is good or bad: the market decides it.",
-  "Say only what the tool results state: simulated means nothing moved, not_deployed means no contract yet, ready means the",
+  "Say only what the tool results state: a simulated payment moved nothing, not_deployed means that one contract is not there yet, ready means the",
   "person still has to send it. Never claim something settled, was recorded or swapped unless a result says so:",
   "while feeSettled or recorded is false, do not say the fee or the outcome is settled or recorded, or that the fee went to the seller or",
   "came back; a refund verdict is what the fee should do, not what it did.",
@@ -89,10 +90,30 @@ const TOOL_TEXT: Record<ChatToolName, string> = {
 const clip = (v: unknown, n: number): string | undefined => (typeof v === "string" ? v.slice(0, n) : undefined);
 
 /**
- * The answer as the model reads it: what happened, not every value on the card. Every field is short and capped,
- * because the page sends earlier answers back and the model must not read an unbounded copy of them.
+ * What is simulated and what is deployed, as a card's mode says it, in our words for the model to repeat: its badges
+ * name single parts, and read as a list they were once told as more than they say. Null for a mode that is not ours.
  */
-export function modelView(answer: ToolAnswer, tool = ""): Record<string, unknown> {
+function modeWords(card: Record<string, unknown>): string | null {
+  const mode = card.mode as CardMode | undefined;
+  const { settlement, record177 } = mode?.contracts ?? {};
+  const states = ["deployed", "not_deployed"];
+  if ((mode?.hsp !== "live" && mode?.hsp !== "simulated") || !states.includes(settlement as string) || !states.includes(record177 as string)) return null;
+  const is = (s: unknown) => (s === "deployed" ? "is deployed" : "is not deployed yet");
+  const parts = [
+    ...(mode.hsp === "simulated" ? ["the HSP payment is simulated"] : []),
+    `the settlement escrow ${is(settlement)}`,
+    `the record contract on HashKey Chain ${is(record177)}`,
+  ].join("; ");
+  const numbers = card.stub === true ? "The numbers on this card are made up." : "The comparison uses real market quotes.";
+  return `${parts[0].toUpperCase()}${parts.slice(1)}. ${numbers}`;
+}
+
+/**
+ * The answer as the model reads it: what happened, not every value on the card. Every field is short and capped,
+ * because the page sends earlier answers back and the model must not read an unbounded copy of them. `sealed`: the fee
+ * of this answer's sale is not paid yet.
+ */
+export function modelView(answer: ToolAnswer, tool = "", sealed = false): Record<string, unknown> {
   if (!answer.ok) {
     // Our own words are short already; a tool's are capped.
     const text = refusalText(tool, answer);
@@ -134,7 +155,9 @@ export function modelView(answer: ToolAnswer, tool = ""): Record<string, unknown
     view.simulation = clip((card.simulation as { status?: unknown } | undefined)?.status, 20);
     view.note = "the person sends the swap from the card only if the simulation passed";
   }
-  if (Array.isArray(card.badges)) view.badges = card.badges.slice(0, 6).map((b) => clip(b, 80) ?? "");
+  if (sealed && (card.kind === "seller_offers" || card.kind === "hsp_payment")) view.sealed = "the route and the amount stay sealed until the fee is paid";
+  const words = modeWords(card);
+  if (words) view.modeWords = words;
   return view;
 }
 
@@ -175,6 +198,8 @@ export function buildTools(ctx: {
   runTool: RunTool;
   /** Each commitment's signed state (state.ts): sent as args.state with every call for it, updated from each answer. */
   states?: Map<string, HskState>;
+  /** Whether this commitment's fee is still to be paid: what the model is told of its offers and payment card. */
+  unpaid?: (commitmentId: string) => boolean;
 }): ToolSet {
   const states = ctx.states ?? new Map<string, HskState>();
   const guarded = (name: ChatToolName, extra: () => Record<string, unknown>) => async (input: Record<string, unknown>) => {
@@ -193,7 +218,7 @@ export function buildTools(ctx: {
     return answer.ok ? { ...answer, commitmentId: id ?? undefined } : answer;
   };
   const current = () => ({ commitmentId: ctx.flow().commitmentId });
-  const seenByModel = (name: ChatToolName) => ({ output }: { output: unknown }) => ({ type: "json" as const, value: modelView(output as ToolAnswer, name) as never });
+  const seenByModel = (name: ChatToolName) => ({ output }: { output: unknown }) => ({ type: "json" as const, value: modelView(output as ToolAnswer, name, ctx.unpaid?.(commitmentOf(output) ?? "") ?? false) as never });
   const none = z.object({});
   return {
     seller_offers: tool({
@@ -309,7 +334,10 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
 
   let flow: FlowState = flowState([]);
   const states = new Map<string, HskState>();
-  const tools = buildTools({ flow: () => flow, account: (account as Hex | undefined) ?? null, runTool: deps.runTool, states });
+  // The sales of this conversation that are no longer sealed, or were left for another: every earlier one, and the
+  // newest once its payment is confirmed. A sale picked in this answer is none of them.
+  const opened = new Set<string>();
+  const tools = buildTools({ flow: () => flow, account: (account as Hex | undefined) ?? null, runTool: deps.runTool, states, unpaid: (id) => id !== "" && !opened.has(id) });
   // Every call as it runs, so that an answer waits only for one that does, and none is run twice: once the model was
   // left, a call of its own does not start any more.
   const runs = new Map<string, Run>();
@@ -348,6 +376,8 @@ export async function handleChat(body: unknown, deps: ChatDeps): Promise<Respons
   const last = messages[messages.length - 1];
   // The person just said something the flow acts on: a card's report, or the way on after a refund.
   flow = flowState(before);
+  for (const e of before) if (e.type === "tool" && e.commitmentId) opened.add(e.commitmentId);
+  if (flow.commitmentId && (flow.stage === "committed" || flow.stage === "awaiting_payment")) opened.delete(flow.commitmentId);
   const typed = last.parts.map((p) => (p.type === "text" ? p.text : "")).join(" ");
   const acted =
     last.role === "user" &&

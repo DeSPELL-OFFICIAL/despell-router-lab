@@ -163,7 +163,7 @@ export function stageNote(s: FlowState): string {
   if (s.noVerdict) return "There is no verdict for the sale that was paid, and checking it again gives the same. Say what the refusal's message says and that buying takes a new request. Call seller_offers only when the person asks to buy again.";
   switch (s.stage) {
     case "start":
-      return "No offers yet. When the person asks to buy, call seller_offers.";
+      return 'No offers yet. When the person asks to buy, call seller_offers. If they also ask what is simulated or real, do the same: call seller_offers first, then answer from modeWords; do not ask back whether to go on. If they ask only that, call no tool and answer exactly "The cards say what is simulated once offers are open."';
     case "committed":
       return "The sellers' offers and the pick are on screen. Call hsp_pay to open the payment card. What the route is and whether it is good is not known before the check.";
     case "awaiting_payment":
