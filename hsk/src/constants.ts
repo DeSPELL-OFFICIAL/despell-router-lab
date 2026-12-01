@@ -34,6 +34,11 @@ export const SIM_TAKER: Address = "0x3304E22DDaa22bCdC5fCa2269b418046aE7b566A";
 export const ROUTE_FEE_RAW = 100_000n;
 export const ROUTE_FEE_USD = "0.10";
 export const ROUTE_FEE_DECIMALS = 6;
+/**
+  HSP turns the order's USD price into token units itself, so the amount it asks the payer for can differ from the fee:
+  by this many bps of it at most, either way (99000 to 101000 units for 0.10 in a 6-decimal token).
+*/
+export const FEE_SLACK_BPS = 100;
 
 /** The tolerance every demo seller promises (sellers.ts uses it). */
 export const HONEST_TOLERANCE_BPS = 10;

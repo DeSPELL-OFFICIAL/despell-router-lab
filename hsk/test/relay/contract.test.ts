@@ -12,8 +12,9 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createRelayHspClient, orderIdForFlow, paymentReady, type HspClient } from "../../src/hsp.ts";
 import { promiseHash, verifyPromiseSignature, promiseFromJson } from "../../src/promise.ts";
 import { ROUTE_FEE_USD } from "../../src/constants.ts";
+import { HSP_QA_PREPARE } from "../../relay/fake-hsp.ts";
 import type { HspMcp } from "../../relay/mcp-client.ts";
-import { CHAIN_ID, ESCROW, SECRET, TOKEN, promiseFor, signPayment, startHarness, type Harness } from "./harness.ts";
+import { CHAIN_ID, ESCROW, SECRET, TOKEN, call, promiseFor, signPayment, startHarness, type Harness } from "./harness.ts";
 
 const SEPOLIA = { chainId: CHAIN_ID, token: TOKEN };
 /** HSP QA's other network with an eip3009 USDC (get_chain_config, 2026-12-01). */
@@ -208,6 +209,63 @@ for (const [what, change] of [
     }
   });
 }
+
+test("app relay mode with HSP QA's own prepare: 100021 is shown, signed, confirmed, paid and registered", async () => {
+  const h = await startHarness({ fake: HSP_QA_PREPARE });
+  try {
+    const app = appClient(h);
+    const payer = privateKeyToAccount(generatePrivateKey());
+    h.chain.balances.set(payer.address.toLowerCase(), 100_021n);
+    const order = await app.createOrder({ promise: promiseFor(h.router.address), priceUsd: ROUTE_FEE_USD });
+    assert.ok(order.ok, JSON.stringify(order));
+    const { flowId } = order.value.flow;
+    const prepared = await app.prepare(order.value.known, payer.address);
+    assert.ok(prepared.ok, JSON.stringify(prepared));
+    const typed = prepared.value.prepared.typedData as Record<string, any>;
+    assert.deepEqual([prepared.value.prepared.amountRaw, typed.message.value, prepared.value.prepared.balanceSufficient], ["100021", "100021", true]);
+    assert.equal((h.store.get(flowId)!.prepared!.eip712 as Record<string, any>).domain.chainId, "0xaa36a7", "the relay holds HSP's own text");
+    assert.equal(typed.domain.chainId, CHAIN_ID);
+    const signature = await signPayment(payer, typed);
+
+    // The relay refuses the fee's own figure at both confirmations: the person confirmed 100021.
+    const post = (step: string, body: unknown) => call(h.url, "POST", `/v1/orders/${flowId}/${step}`, body);
+    const atFee = { pay_to: ESCROW, payer: payer.address, token_total_raw: "100000" };
+    assert.equal((await post("finalize", { signature, confirmed: atFee })).body.error, "confirmation_mismatch");
+    const confirmed = { payTo: ESCROW, payer: payer.address, amountRaw: "100021" };
+    const finalized = await app.finalize(prepared.value.known, signature, confirmed);
+    assert.ok(finalized.ok, JSON.stringify(finalized));
+    assert.equal((await post("submit", { confirmed: atFee })).body.error, "confirmation_mismatch");
+    const submitted = await app.submit(finalized.value.known, confirmed);
+    assert.ok(submitted.ok, JSON.stringify(submitted));
+    await pollUntil(h, () => h.store.get(flowId)?.register?.state === "confirmed");
+    const status = await app.status(submitted.value.known, false);
+    assert.ok(status.ok, JSON.stringify(status));
+    assert.deepEqual([status.value.flow.amountRaw, status.value.flow.registered, paymentReady(status.value.flow)], ["100021", true, true]);
+    assert.deepEqual(h.chain.sent.map((s) => s.amount), [100_021n]);
+    assert.deepEqual([...h.chain.payments.values()].map((p) => p.transfers.map((t) => t.value)), [[100_021n]]);
+    assert.equal(h.chain.balances.get(payer.address.toLowerCase()), 0n, "not a unit more");
+  } finally {
+    await h.close();
+  }
+});
+
+test("the relay and the app take the same amounts: 1% of the fee either way, to the unit", async () => {
+  for (const [tokenTotalRaw, taken] of [["98999", false], ["99000", true], ["100021", true], ["101000", true], ["101001", false]] as const) {
+    const h = await startHarness({ fake: { ...HSP_QA_PREPARE, tokenTotalRaw } });
+    try {
+      const payer = privateKeyToAccount(generatePrivateKey());
+      h.chain.balances.set(payer.address.toLowerCase(), 1_000_000n);
+      const order = await appClient(h).createOrder({ promise: promiseFor(h.router.address), priceUsd: ROUTE_FEE_USD });
+      assert.ok(order.ok);
+      const relay = await call(h.url, "POST", `/v1/orders/${order.value.flow.flowId}/prepare`, { payer: payer.address });
+      assert.deepEqual([relay.status, relay.body.error], taken ? [200, undefined] : [502, "prepare_amount_mismatch"], `relay ${tokenTotalRaw}`);
+      const app = await appClient(h).prepare(order.value.known, payer.address);
+      assert.equal(app.ok, taken, `app ${tokenTotalRaw}: ${JSON.stringify(app)}`);
+    } finally {
+      await h.close();
+    }
+  }
+});
 
 test("a wrong shared secret is refused before HSP is called", async () => {
   const h = await startHarness();

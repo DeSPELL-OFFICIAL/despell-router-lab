@@ -37,7 +37,7 @@
 */
 
 import { getAddress, isAddress, isAddressEqual, isHex, recoverTypedDataAddress, size, type Address, type Hex, type LocalAccount, type TypedDataDefinition } from "viem";
-import { orderIdForFlow, isFlowId } from "../src/hsp.ts";
+import { orderIdForFlow, isFlowId, totalMatchesPrice } from "../src/hsp.ts";
 import { PROMISE_DOMAIN, PROMISE_PRIMARY_TYPE, PROMISE_TYPES, promiseHash, promiseToJson, promiseTypedData } from "../src/promise.ts";
 import type { FlowRecord, FlowStage, FlowStore } from "./flow-store.ts";
 import { HspRpcError, HspToolError, HspTransportError, markNotSent, sentNothing, type HspMcp, type McpTool } from "./mcp-client.ts";
@@ -121,17 +121,6 @@ function httpsUrlOf(value: unknown): string | null {
   } catch {
     return null;
   }
-}
-
-/** Is `token_total_raw` within 1% of the order price (USD, two decimals) in the token's units? */
-export function totalMatchesPrice(totalRaw: string, priceUsd: string, decimals: number): boolean {
-  const [whole = "0", fraction = ""] = priceUsd.split(".");
-  const cents = BigInt(whole) * 100n + BigInt((fraction + "00").slice(0, 2));
-  const expected = (cents * 10n ** BigInt(decimals)) / 100n;
-  if (expected <= 0n) return false;
-  const total = BigInt(totalRaw);
-  const diff = total > expected ? total - expected : expected - total;
-  return diff * 100n <= expected;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

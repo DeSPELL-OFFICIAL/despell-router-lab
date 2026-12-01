@@ -13,7 +13,9 @@
               order id follows the relay's rule.
     prepare   the EIP-3009 authorization the wallet will sign is exactly: this
               chain, the escrow's token, from the payer, to the escrow, this
-              amount (at most the fee plus 1%), a window of at most 30 minutes.
+              amount (HSP's own, within 1% of the fee), a window of at most an
+              hour. That amount is then the only one that is confirmed, counted
+              as registered and split by the verdict.
 
   Simulated mode, used in a deployment whose relay is not set, runs the same steps
   with no outside calls. Its signature request is a `SimulatedHspPayment`
@@ -32,7 +34,7 @@ import { randomBytes } from "node:crypto";
 import { promiseFromJson, promiseHash, verifyPromiseSignature, type RouterPromise } from "./promise.ts";
 import type { Fetch } from "./rpc.ts";
 import { untrusted, type Untrusted } from "./units.ts";
-import { ROUTE_FEE_USD } from "./constants.ts";
+import { FEE_SLACK_BPS, ROUTE_FEE_USD } from "./constants.ts";
 
 export type HspMode = "live" | "simulated";
 
@@ -207,10 +209,8 @@ function same(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
-/** The most an HSP total may exceed the order price, in bps (gas or rounding). */
-const PRICE_SLACK_BPS = 100n;
-/** The longest payment authorization window accepted. */
-export const PAYMENT_WINDOW_MAX_SEC = 30 * 60;
+/** The longest payment authorization window accepted. HSP QA's lasts 3599 seconds (read 2026-12-01). */
+export const PAYMENT_WINDOW_MAX_SEC = 60 * 60;
 /** Clock difference tolerated between HSP and this server when checking the authorization window. */
 export const CLOCK_SKEW_SEC = 60;
 
@@ -219,6 +219,22 @@ export function priceToRaw(priceUsd: string, decimals: number): bigint | null {
   const match = /^(\d{1,6})\.(\d{2})$/u.exec(priceUsd);
   if (!match || decimals < 2) return null;
   return (BigInt(match[1]!) * 100n + BigInt(match[2]!)) * 10n ** BigInt(decimals - 2);
+}
+
+/** Is `totalRaw` within FEE_SLACK_BPS of the order price (USD, two decimals) in the token's units? The relay and the app ask this one. */
+export function totalMatchesPrice(totalRaw: string, priceUsd: string, decimals: number): boolean {
+  const [whole = "0", fraction = ""] = priceUsd.split(".");
+  const cents = BigInt(whole) * 100n + BigInt((fraction + "00").slice(0, 2));
+  const expected = (cents * 10n ** BigInt(decimals)) / 100n;
+  if (expected <= 0n) return false;
+  const total = BigInt(totalRaw);
+  const diff = total > expected ? total - expected : expected - total;
+  return diff * 10_000n <= expected * BigInt(FEE_SLACK_BPS);
+}
+
+/** May HSP ask the payer for `amountRaw` as the route fee, in a token of `decimals`? */
+export function feeInRange(amountRaw: bigint, decimals: number): boolean {
+  return totalMatchesPrice(amountRaw.toString(), ROUTE_FEE_USD, decimals);
 }
 
 // ---------------------------------------------------------------- live (relay)
@@ -449,6 +465,7 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
     const prepared = record(f.prepared);
     const payer = addr(prepared?.payer) ?? known.payer;
     const amountRaw = digits(prepared?.token_total_raw) ?? known.amountRaw;
+    if (amountRaw !== null && !feeInRange(BigInt(amountRaw), config.decimals)) return null;
     // Registered means: the relay confirmed register() for this order, this payer, this amount, this promise.
     const registered =
       !!reg &&
@@ -566,13 +583,12 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       if (!payTo || !total || !confirmPayer || !isAddressEqual(payTo, config.escrow) || !isAddressEqual(confirmPayer, payer)) {
         return fail("relay_bad_response", "The relay's payment request does not match this order.");
       }
-      // The cap is the route fee in the token's decimals (read from the chain), computed here: never taken from the
+      // The range is the route fee's in the token's decimals (read from the chain), computed here: never taken from the
       // carried payment state alone, even though that state is signed.
       const fee = priceToRaw(ROUTE_FEE_USD, config.decimals);
-      if (fee === null || known.priceRaw !== fee.toString()) return fail("payment_wrong_amount", "The payment amount is not the route fee.");
-      const cap = fee;
-      if (BigInt(total) > cap + (cap * PRICE_SLACK_BPS) / 10_000n || BigInt(total) === 0n) {
-        return fail("payment_wrong_amount", "The payment amount is not the route fee.");
+      if (fee === null || known.priceRaw !== fee.toString()) return fail("payment_wrong_amount", "The payment is not for the route fee.");
+      if (!feeInRange(BigInt(total), config.decimals)) {
+        return fail("payment_wrong_amount", "HSP asks for an amount more than 1% away from the route fee; nothing to sign.");
       }
       const typed = walletTypedData(b.eip712);
       const problem = checkPaymentTypedData(typed, { chainId: config.chainId, token: config.token, payer, escrow: config.escrow, value: total, nowSec: nowSec() });
