@@ -20,7 +20,7 @@ import { asksToContinue, flowState, stageNote, type FlowEvent, type FlowState } 
 import { mergeState, statesFromMessages, type HskState } from "./state";
 import { commitmentOf, dropStrayToolParts, eventsFromMessages, hskMetadataSchema, toolEvent, type HskUIMessage } from "./messages";
 import type { ChatLimits } from "./guard";
-import { CHAT_TOOLS, type ChatToolName, type Hex, type OffersCard, type RunTool, type ToolAnswer, type VerdictCard } from "./types";
+import { CHAT_TOOLS, type CardMode, type ChatToolName, type Hex, type OffersCard, type RunTool, type ToolAnswer, type VerdictCard } from "./types";
 
 /*
   POST /api/hsk/chat, without the Next.js wrapper so tests can run it.
@@ -61,14 +61,15 @@ export const SYSTEM = [
   "Never name tools or internal steps to the person; say what happens in plain words.",
   "This demo only buys WETH with 1 to 100 USDC on Base: if a request fits, go ahead without restating the limits; if not, say so in one sentence.",
   "WETH is not ETH: if they ask for ETH, say this demo gives WETH and ask whether to go ahead with WETH.",
-  "Cards may carry badges such as stub or simulated; mention them at most once.",
+  "The cards show their own badges: you need not speak of them. If you do say what is simulated or deployed, use modeWords word for word,",
+  "and nothing wider.",
   "Call the promise signed only if promiseSignature is verified. Say the sold route was the best or gave the most only if soldGaveTheMost",
   "is true; if soldRoute is best without it, say it passed within the allowed difference. Say the promise was kept or broken only as",
   "promiseKept says. Whether the promise was kept and how the route ranked are two questions: never give one as the reason for the other.",
   "If soldRoute is within_tolerance, it was short of the best but inside the promised tolerance. When you speak of a verdict, use its say",
   "word for word, its numbers included, and add no reason; a broken promise is a refund even when the route was the best. Until there is a verdict, never say or hint which",
   "way it will go or that a seller is good or bad: the market decides it.",
-  "Say only what the tool results state: simulated means nothing moved, not_deployed means no contract yet, ready means the",
+  "Say only what the tool results state: a simulated payment moved nothing, not_deployed means that one contract is not there yet, ready means the",
   "person still has to send it. Never claim something settled, was recorded or swapped unless a result says so:",
   "while feeSettled or recorded is false, do not say the fee or the outcome is settled or recorded, or that the fee went to the seller or",
   "came back; a refund verdict is what the fee should do, not what it did.",
@@ -87,6 +88,25 @@ const TOOL_TEXT: Record<ChatToolName, string> = {
 };
 
 const clip = (v: unknown, n: number): string | undefined => (typeof v === "string" ? v.slice(0, n) : undefined);
+
+/**
+ * What is simulated and what is deployed, as a card's mode says it, in our words for the model to repeat: its badges
+ * name single parts, and read as a list they were once told as more than they say. Null for a mode that is not ours.
+ */
+function modeWords(card: Record<string, unknown>): string | null {
+  const mode = card.mode as CardMode | undefined;
+  const { settlement, record177 } = mode?.contracts ?? {};
+  const states = ["deployed", "not_deployed"];
+  if ((mode?.hsp !== "live" && mode?.hsp !== "simulated") || !states.includes(settlement as string) || !states.includes(record177 as string)) return null;
+  const is = (s: unknown) => (s === "deployed" ? "is deployed" : "is not deployed yet");
+  const parts = [
+    ...(mode.hsp === "simulated" ? ["the HSP payment is simulated"] : []),
+    `the settlement escrow ${is(settlement)}`,
+    `the record contract on HashKey Chain ${is(record177)}`,
+  ].join("; ");
+  const numbers = card.stub === true ? "The numbers on this card are made up." : "The comparison uses real market quotes.";
+  return `${parts[0].toUpperCase()}${parts.slice(1)}. ${numbers}`;
+}
 
 /**
  * The answer as the model reads it: what happened, not every value on the card. Every field is short and capped,
@@ -134,7 +154,8 @@ export function modelView(answer: ToolAnswer, tool = ""): Record<string, unknown
     view.simulation = clip((card.simulation as { status?: unknown } | undefined)?.status, 20);
     view.note = "the person sends the swap from the card only if the simulation passed";
   }
-  if (Array.isArray(card.badges)) view.badges = card.badges.slice(0, 6).map((b) => clip(b, 80) ?? "");
+  const words = modeWords(card);
+  if (words) view.modeWords = words;
   return view;
 }
 
