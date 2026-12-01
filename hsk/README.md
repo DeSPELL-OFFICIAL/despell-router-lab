@@ -429,7 +429,7 @@ What the two allowances add up to, for a seller that is best among its own route
 buyer found: up to 12 bps better (10 freshness + 2 noise) the sale is still a buy; from 13 bps the seller keeps less
 (partial); a refund needs the hidden route to be more than the promised tolerance plus 10 bps better (more than 20 bps
 when the tolerance is 10). This is the buyer's rule, chosen so an honest sale is not penalized for quotes a few seconds
-apart from block N; it is [for the team to confirm](#for-the-team-to-confirm).
+apart from block N; it is [one of the open points](#open-points).
 
 When the promise was kept, the comparison needs at least three routes that gave something, one of them the buyer's own
 (`not_enough_candidates` otherwise): the seller's routes alone only show the seller agreeing with itself. Both are checked
@@ -702,7 +702,7 @@ not exist yet says "none yet". A line is added by appending a kind, a chain and 
 `app/src/lib/hsk-proof/proof.json`; amounts, verdicts and differences come from the receipt, and a receipt that does
 not show what its line claims reads "does not match".
 
-## For the team to confirm
+## Open points
 
 - **The 10 bps freshness allowance** (`FRESH_QUOTE_BAND_BPS`) stays although the buyer's quotes are taken at the same
   moment as the sellers'. With the noise band, a sale measured 12 bps short of the best is still a buy when what beat it is
