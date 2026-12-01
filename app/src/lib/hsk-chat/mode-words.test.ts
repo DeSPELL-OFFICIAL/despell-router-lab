@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { modelView, SYSTEM } from "./chat-server";
+import { flowState, stageNote } from "./flow";
 import type { CardMode, ToolAnswer } from "./types";
 
 /*
@@ -48,5 +49,23 @@ describe("what the model is told about simulated and not deployed", () => {
     expect(SYSTEM).toMatch(/modeWords.*word for word/);
     // Nothing that calls the whole demo simulated, or every contract missing.
     expect(SYSTEM).not.toMatch(/demo is simulated|no escrow|means no contract yet/i);
+  });
+
+  it("says what is sealed only where it is told so, and only on the offers and the payment card", () => {
+    const m = mode("simulated", "not_deployed", "deployed");
+    const sealed = (kind: string, on: boolean) => modelView({ ok: true, card: { kind, mode: m } } as unknown as ToolAnswer, kind, on).sealed;
+    for (const kind of KINDS) expect(sealed(kind, false)).toBeUndefined();
+    for (const kind of KINDS) expect(sealed(kind, true)).toBe(["seller_offers", "hsp_payment"].includes(kind) ? "the route and the amount stay sealed until the fee is paid" : undefined);
+    expect(modelView({ ok: true, card: { kind: "seller_offers", mode: m } } as unknown as ToolAnswer, "seller_offers")).not.toHaveProperty("sealed");
+  });
+
+  it("answers what is simulated before any card without asking back", () => {
+    const note = stageNote(flowState([]));
+    expect(note).toContain('"The cards say what is simulated once offers are open."');
+    expect(note).toMatch(/also asks?.*seller_offers first.*modeWords/);
+    expect(note).toMatch(/not ask back/);
+    // The exact sentence is for before the first offers only.
+    const picked = flowState([{ type: "tool", name: "seller_offers", ok: true, commitmentId: "c1" }]);
+    expect(stageNote(picked)).not.toContain("once offers are open");
   });
 });

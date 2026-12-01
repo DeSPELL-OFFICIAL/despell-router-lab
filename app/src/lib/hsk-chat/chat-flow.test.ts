@@ -198,6 +198,46 @@ describe("chat flow with the scripted model", { timeout: 30_000 }, () => {
     expect(calls.find((c) => c.name === "swap_card")!.args).toMatchObject({ commitmentId: ids[2], account });
   });
 
+  it("tells the model that a sale is sealed until its fee is paid, and not after", async () => {
+    const { run } = recordingRunner("bad");
+    const prompts: string[][] = [];
+    const model = makeChatModel({ kind: "stub" }) as unknown as { doStream: (o: { prompt: Array<{ role: string; content: unknown }> }) => Promise<unknown> };
+    const doStream = model.doStream.bind(model);
+    // What the model is given of each sale's offers and payment card: sealed or not, in order.
+    model.doStream = async (o) => {
+      const results = o.prompt.filter((m) => m.role === "tool").flatMap((m) => m.content as Array<{ toolName: string; output: { value: { sealed?: string } } }>);
+      prompts.push(results.filter((r) => ["seller_offers", "next_seller", "hsp_pay"].includes(r.toolName)).map((r) => `${r.toolName}:${r.output.value.sealed ? "sealed" : "-"}`));
+      return doStream(o);
+    };
+    const key = generatePrivateKey();
+    const account = privateKeyToAccount(key).address;
+    const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
+    const ask = async () => {
+      prompts.length = 0;
+      const reply = await readAssistant(await handleChat({ messages, account }, { model: model as never, runTool: run, limits }));
+      messages.push(reply);
+      return { reply, last: prompts.at(-1) ?? [] };
+    };
+    const first = await ask();
+    expect(first.last).toEqual(["seller_offers:sealed", "hsp_pay:sealed"]);
+    // Asked again before paying, and said to be paid with nothing paid: still sealed.
+    messages.push(user("What is the route?"));
+    expect((await ask()).last).toEqual(["seller_offers:sealed", "hsp_pay:sealed"]);
+    const id = offersOf(first.reply).output.commitmentId!;
+    const card = (toolParts(first.reply)[1].output as { card: { flowId: string } }).card;
+    messages.push(user("I paid.", { hsk: { step: "payment", commitmentId: id, flowId: card.flowId, state: { p: stateOf(messages, id).p! } } }));
+    expect((await ask()).last).toEqual(["seller_offers:sealed", "hsp_pay:sealed"]);
+    messages.splice(-2);
+
+    const sold = await paySale(messages, run, first.reply, id, key);
+    expect(sold.verdict).toBe("refund");
+    messages.push(user("What did you find?"));
+    expect((await ask()).last).toEqual(["seller_offers:-", "hsp_pay:-"]);
+    // Another seller: the new sale is sealed, the one that was opened is not.
+    messages.push(user("Try another seller"));
+    expect((await ask()).last).toEqual(["seller_offers:-", "hsp_pay:-", "next_seller:sealed", "hsp_pay:sealed"]);
+  });
+
   it("swaps on the best route found right after a refund when the person says so", async () => {
     const { calls, run } = recordingRunner("bad");
     const messages: HskUIMessage[] = [user("Buy WETH with 5 USDC on Base.")];
