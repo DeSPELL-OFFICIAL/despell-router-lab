@@ -1,0 +1,407 @@
+# Reactive platform: contract interface
+
+The platform version of the router's on-chain reflex. Anyone opens an ETH/USDC pool on one Uniswap v4 hook and
+changes its fee. Reactive Network sees every change and, about a second later, marks the pool on PoolGuard. GuardedSwap
+refuses a marked pool in the same transaction as the swap. A pool reopens when it passes a test on chain that anyone
+can run.
+
+This file is the contract the app builds on. Every change to it is announced with the commit that makes it.
+**TBD** marks what is not settled yet. The ABIs are in [`platform/abi/`](platform/abi) (exported from the build by
+[`platform/export-abi.mjs`](platform/export-abi.mjs)) and are exported by the package as
+`@despell-lab/reactive/platform/abi/<Contract>.json`.
+
+The first version (one owner, one test pool: `src/DynamicFeeHook.sol`, `reflex/src/PoolReflex.sol`,
+`reflex/src/PoolGuard.sol`) stays deployed and recorded as it is. This version is new contracts at new addresses.
+
+## Contracts
+
+| Contract | Chain | Source | What it does |
+| --- | --- | --- | --- |
+| `OpenFeeHook` | Base Sepolia | [`src/platform/OpenFeeHook.sol`](src/platform/OpenFeeHook.sol) | Opens pools, owns the pool list, changes fees, emits one numbered `FeeUpdated` per fee |
+| `PoolGuardV2` | Base Sepolia | [`reflex/src/platform/PoolGuardV2.sol`](reflex/src/platform/PoolGuardV2.sol), rules in [`src/platform/PoolMarks.sol`](src/platform/PoolMarks.sol) | The public marks; written by Reactive's callbacks, cleared by the tester |
+| `PoolTester` | Base Sepolia | [`src/platform/PoolTester.sol`](src/platform/PoolTester.sol) | The reopen test; anyone runs it |
+| `GuardedSwap` | Base Sepolia | [`src/platform/GuardedSwap.sol`](src/platform/GuardedSwap.sol) | Exact-input ETH/USDC swaps that revert on a marked pool |
+| `WatchTank` | Base Sepolia | [`src/platform/WatchTank.sol`](src/platform/WatchTank.sol) | Turns the watch fees into callback reserves and lREACT |
+| `PoolReflexV2` | Reactive Lasna | [`reflex/src/platform/PoolReflexV2.sol`](reflex/src/platform/PoolReflexV2.sol) | Subscribes to the hook's `FeeUpdated` and requests the mark |
+
+Addresses: **TBD** until deployment. They will be in `deployments/platform-base-sepolia.json` (**TBD** name), with
+the deployment transactions.
+
+Uniswap's own contracts the app calls directly (Base Sepolia, [deployments](https://docs.uniswap.org/contracts/v4/deployments)):
+PoolManager `0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408`, PositionManager `0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80`,
+StateView `0x571291b572ed32ce6751a2Cb2486EbEe8DEfB9B4`, V4Quoter `0x5e6B8B8AFA7e5CEF6C09dd2A67aBA9FB12C75623`.
+USDC is Circle's test USDC `0x036CbD53842c5426634e7929541eC2318f3dCF7e` (6 decimals, has `permit`, but GuardedSwap uses
+a plain `approve`).
+
+## Units and shapes
+
+| Value | Type | Unit |
+| --- | --- | --- |
+| fee | `uint24` | Hundredths of a bip: `500` = 0.05%, `10_000` = 1%, at most `1_000_000` = 100%. Above 0 when a pool opens. |
+| ETH amount | `uint128`/`uint256` | wei |
+| USDC amount | `uint128`/`uint256` | 6 decimals: `1e6` = 1 USDC |
+| `sqrtPriceX96` | `uint160` | Uniswap's Q64.96 square root of USDC units per wei. For `P` USDC per ETH: `sqrt(P * 1e6 / 1e18) * 2^96`. Tick `-202230` is about 1650.83 USDC per ETH. |
+| `poolId` | `bytes32` | Uniswap's `PoolId`: `keccak256(abi.encode(poolKey))` |
+| status | `uint8` | `0` open, `1` small cap, `2` narrowed, `3` blocked. The router's 2-bit pool judgment. |
+| `change` | `uint64` | The pool's change number: `1` for its opening, then one more for each `setFee` |
+| times | `uint40`/`uint64` | Block timestamps, seconds |
+| `bps` | `uint256` | Basis points: `250` = 2.5% |
+
+Every platform pool has the same key but its tick spacing:
+
+```text
+PoolKey {
+  currency0:   0x0000000000000000000000000000000000000000   (native ETH)
+  currency1:   USDC
+  fee:         0x800000                                      (dynamic fee flag)
+  tickSpacing: chosen by the hook: 60 for the first pool, 61 for the second, ...
+  hooks:       OpenFeeHook
+}
+```
+
+The hook chooses the tick spacing so nobody can pick a key and open another person's pool first. The key never comes
+from the caller: read it with `keyOf(poolId)` or from `pools(...)`.
+
+## OpenFeeHook
+
+```solidity
+function openPool(uint160 sqrtPriceX96, uint24 fee) payable returns (bytes32 poolId, int24 tickSpacing)
+function setFee(bytes32 poolId, uint24 newFee) payable
+
+function poolCount() view returns (uint256)
+function pools(uint256 start, uint256 count) view returns (PoolView[] page)   // at most MAX_PAGE = 50
+function keyOf(bytes32 poolId) view returns (PoolKey)                         // reverts UnknownPool
+function ownerOf(bytes32 poolId) view returns (address)                       // 0 if unknown
+function changeOf(bytes32 poolId) view returns (uint64)                       // 0 if unknown
+function lastChangeAt(bytes32 poolId) view returns (uint64)
+function feeOf(bytes32 poolId) view returns (uint24)
+function watchFee() view returns (uint256)
+function usdc() view returns (address)
+function tank() view returns (address)
+function FIRST_TICK_SPACING() view returns (int24)                            // 60
+function MAX_PAGE() view returns (uint256)                                    // 50
+
+struct PoolView {
+  bytes32 poolId; PoolKey key; address owner; uint64 change; uint64 lastChangeAt; uint64 openedAtBlock; uint24 fee;
+}
+
+event PoolOpened(bytes32 indexed poolId, address indexed owner, int24 tickSpacing, uint160 sqrtPriceX96, uint24 fee)
+event FeeUpdated(bytes32 indexed poolId, uint64 indexed change, uint24 oldFee, uint24 newFee)
+// topic0 0x719d34036e3cda423e88e21063081d5e8cb30c72869afe9334f8872755a3e289
+
+error OpenThroughHook()                         // PoolManager.initialize called directly with this hook
+error NotPoolOwner(bytes32 poolId, address caller)
+error UnknownPool(bytes32 poolId)
+error WrongWatchFee(uint256 sent, uint256 required)
+error ZeroFee()
+error FeeUnchanged(uint24 fee)
+error NoPoolsLeft()                             // tick spacing would pass 32767 (about 32,700 pools)
+```
+
+- `openPool` and `setFee` take exactly `watchFee()` as value (see [Watch fee](#watch-fee-and-what-the-watch-costs)).
+- The owner is `msg.sender` of `openPool` and never changes. Only the owner calls `setFee`.
+- `openPool` emits `PoolOpened` and then `FeeUpdated(poolId, 1, 0, fee)` in the same transaction. Reactive watches
+  `FeeUpdated` only, so the opening is marked like any change.
+- `pools(start, count)` returns pools in the order they were opened. Page with `start += page.length` until the page is
+  shorter than asked.
+
+## PoolGuardV2
+
+```solidity
+function statusOf(bytes32 poolId) view returns (uint8)       // a pool nobody reported reads 2 (narrowed)
+function markOf(bytes32 poolId) view returns (Mark)
+function stableSeconds() view returns (uint40)
+function tester() view returns (address)
+function owner() view returns (address)
+function OPEN() / SMALL_CAP() / NARROWED() / BLOCKED() view returns (uint8)   // 0 / 1 / 2 / 3
+function UNREPORTED_CHANGE() view returns (bytes32)                           // "unreported_change"
+
+struct Mark {
+  uint8 status;        // as statusOf
+  uint40 markedAt;     // block time of the mark in force; 0 if never reported, and 0 after a reopen
+  uint40 lastChangeAt; // block time the newest callback about the pool arrived (MarkKept included); 0 if none
+  uint64 change;       // newest change number Reactive reported
+  uint64 originBlock;  // Base Sepolia block of the change behind the mark in force
+  bytes32 reason;      // "fee_changed" or "unreported_change", as bytes32 (right-padded ASCII)
+  bytes32 originTx;    // transaction of that change; 0 for "unreported_change"
+}
+
+// Only Reactive's callback proxy (0x476F44b11F5C942c58f4c8E3d0300E5710743585), for PoolReflexV2:
+function mark(address reflex, bytes32 poolId, uint8 status, bytes32 reason, uint64 change, uint256 originBlock, bytes32 originTx)
+// Only the tester:
+function reopenTested(bytes32 poolId, uint64 change)
+function markUnreported(bytes32 poolId)
+// Only the owner (the operator):
+function reopen(bytes32 poolId)              // emergency, no test
+function setTester(address tester)           // once
+function transferOwnership(address) / acceptOwnership()
+// Anyone:
+function coverDebt()                          // pays the callback proxy's debt from this contract's balance
+
+event Marked(bytes32 indexed poolId, uint8 oldStatus, uint8 newStatus, bytes32 reason, uint64 change, uint256 originBlock, bytes32 indexed originTx)
+event MarkKept(bytes32 indexed poolId, uint8 status, uint8 requested, bytes32 reason, uint64 change, uint256 originBlock, bytes32 indexed originTx)
+event Reopened(bytes32 indexed poolId, uint8 oldStatus, uint64 change, bool tested, address indexed by, bytes32 indexed originTx)
+event TesterSet(address indexed tester)
+
+error NotTester()
+error NotMarked(bytes32 poolId)                                  // reopening an open pool
+error OperatorOnly(bytes32 poolId)                               // the tester cannot reopen a blocked pool
+error ChangeNotReported(bytes32 poolId, uint64 tested, uint64 reported)
+error NotStable(bytes32 poolId, uint256 retryAt)
+```
+
+Rules:
+
+- Marks only tighten. A callback that asks for the same or a looser status emits `MarkKept` and only moves
+  `lastChangeAt`. A report that arrives late (lower `change`) still tightens and never moves `change` back.
+- The first report about a pool always emits `Marked` with `oldStatus` 2, since an unreported pool reads 2.
+- `Reopened.originTx` is the change behind the cleared mark (0 if there was none, for example an emergency reopen of a
+  pool never reported). `tested` is true when the tester reopened it.
+- The clock for "still" is the arrival of Reactive's callbacks on this chain, not anything the pool says.
+
+## PoolTester
+
+```solidity
+function preview(bytes32 poolId) returns (Report)   // NOT view: call it with eth_call. Never reverts on a failed test.
+function reopen(bytes32 poolId) returns (Report)    // anyone; reverts TestFailed unless the test passes
+function flagUnreported(bytes32 poolId)             // anyone; narrows an open pool whose change Reactive missed
+
+function maxFee() view returns (uint24)             // 10_000 (1%)                TBD value
+function trialUsdc() view returns (uint128)         // 1e6 (1 USDC)                TBD value
+function maxLossBps() view returns (uint256)        // 250 (2.5%)                  TBD value
+function unreportedAfter() view returns (uint64)    // 120 seconds                 TBD value
+
+enum Outcome {
+  Passed,        // 0
+  UnknownPool,   // 1  the hook did not open it
+  AlreadyOpen,   // 2  nothing to reopen
+  OperatorOnly,  // 3  blocked: only the operator reopens
+  NotReported,   // 4  Reactive has not reported the newest change yet: wait for the mark
+  NotStable,     // 5  the newest change is too fresh: retry at retryAt
+  FeeTooHigh,    // 6  fee above maxFee: the owner lowers it (a new change, so the clock restarts)
+  NoLiquidity,   // 7  the trial did not fill both ways
+  LossTooHigh,   // 8  the round trip lost more than maxLossBps
+  TrialFailed    // 9  anything else
+}
+
+struct Report {
+  Outcome outcome; uint64 retryAt; uint8 status; uint24 fee; uint64 change; uint64 reported;
+  uint256 ethOut; uint256 usdcBack; uint256 lossBps;
+}
+
+event PoolTested(bytes32 indexed poolId, address indexed caller, uint64 change, uint24 fee, uint256 ethOut, uint256 usdcBack, uint256 lossBps)
+
+error TestFailed(bytes32 poolId, Outcome outcome, uint64 retryAt)   // Outcome is a uint8 in the ABI
+error NothingToFlag(bytes32 poolId)
+```
+
+The test, in this order: the hook opened the pool; PoolGuard has it narrowed or small-cap (not open, not blocked); the
+hook's `changeOf` equals the `change` PoolGuard has (no callback still on its way, none lost); `stableSeconds` passed
+since `markOf(poolId).lastChangeAt`; fee ≤ `maxFee`; and a trial round trip of `trialUsdc` USDC → ETH → USDC in the
+same transaction fills completely both ways and loses at most `maxLossBps`. The trial runs inside `PoolManager.unlock`
+and is reverted, as V4Quoter does: it needs no funds and changes nothing.
+
+`preview` and `reopen` run the same code. A pool with ETH-only liquidity passes: the trial buys ETH from the
+liquidity and sells it back into the same range (unit test `test_ethOnlyPool_passes`, loss 10 bps at a 0.05% fee).
+
+`flagUnreported` narrows a pool that is open on PoolGuard while the hook's `changeOf` is ahead of the reported `change`
+and `unreportedAfter` seconds passed since the change. It only tightens; the pool reopens through the test after
+Reactive reports again.
+
+## GuardedSwap
+
+```solidity
+function swapExactIn(PoolKey key, bool zeroForOne, uint128 amountIn, uint128 minOut, uint256 deadline)
+  payable returns (uint256 amountOut)
+function isOpen(bytes32 poolId) view returns (bool open, uint8 status, uint64 change, uint64 reported)
+function usdc() view returns (address)
+function hook() view returns (address)
+function guard() view returns (address)
+
+event Swapped(bytes32 indexed poolId, address indexed trader, bool zeroForOne, uint256 amountIn, uint256 amountOut)
+
+error PoolNotOpen(bytes32 poolId, uint8 status)                         // status 2 or 3
+error PoolChangeNotReported(bytes32 poolId, uint64 change, uint64 reported)
+error UnknownPool(bytes32 poolId)                                       // not a pool of this platform's hook
+error Expired(uint256 deadline)
+error InvalidAmount(uint256 amountIn)                                   // 0 or above 2^127 - 1
+error ZeroMinOut()
+error WrongValue(uint256 sent, uint256 required)
+error TooLittleReceived(uint256 minOut, uint256 amountOut)
+error PartialFill(uint256 filled, uint256 amountIn)
+error ContractLocked()                                                  // re-entry
+```
+
+- `zeroForOne = true`: ETH → USDC. Send `amountIn` wei as value.
+- `zeroForOne = false`: USDC → ETH. First `USDC.approve(GuardedSwap, amountIn)` (the exact amount), then call with no
+  value.
+- The output always goes to `msg.sender`. USDC is taken only from `msg.sender`. GuardedSwap calls nothing but the
+  PoolManager and USDC, has no owner and no `receive`, and keeps no balance after a swap.
+- The check runs in the swap's transaction: status must be below 2 **and** the hook's `changeOf` must equal the
+  `change` PoolGuard has. The second check closes the second between a change and its mark, and stays closed if the
+  mark never comes.
+- "Cancelled: the pool just changed" in the app = `PoolNotOpen` or `PoolChangeNotReported`.
+- `isOpen` is the same check as a view, for the app and other contracts.
+
+## WatchTank
+
+```solidity
+function deposit() payable                     // the hook forwards watch fees here; anyone may add
+receive() payable
+function topUp() returns (uint256 toGuard, uint256 toReflex)   // anyone
+function health() view returns (uint256 inTank, uint256 guardBalance, uint256 guardReserves, uint256 guardDebt)
+function guard() / reflex() / callbackProxy() / faucet() / owner() view returns (address)
+function refillAt() view returns (uint256)    // 0.001 ETH   TBD value
+function GUARD_BPS() view returns (uint256)   // 500: 5% to PoolGuard's callback reserves, 95% to lREACT for PoolReflexV2
+
+event Deposited(address indexed from, uint256 amount)
+event ToppedUp(uint256 toGuard, uint256 toReflex)
+event TopUpRefused(address indexed target, uint256 amount)
+
+error TargetsNotSet()
+error NothingToSend()
+error NeedMoreGas()        // a deposit that is due to top up got too little gas
+```
+
+## PoolReflexV2 (Reactive Lasna)
+
+```solidity
+function react(LogRecord log)                    // only Reactive's system contract
+function reflexFor(bytes32 kind) pure returns (uint8)
+function setGuard(address guard)                 // owner, once
+function coverDebt()                             // anyone
+function originChainId() / destinationChainId() view returns (uint256)
+function hook() / guard() / owner() view returns (address)
+function FEE_UPDATED_TOPIC0() view returns (uint256)
+function CALLBACK_GAS_LIMIT() view returns (uint64)   // 400_000
+
+event Reflex(bytes32 indexed poolId, bytes32 reason, uint8 status, uint64 change, uint24 oldFee, uint24 newFee, uint256 originBlock, bytes32 indexed originTx)
+```
+
+One subscription: chain 84532, the hook's address, topic0 = `FeeUpdated`. Every `FeeUpdated` of every pool becomes one
+`Reflex` on Lasna and one `mark` callback to PoolGuardV2 with status 2 (`fee_changed`).
+
+## Visitor flows, in call order
+
+All on Base Sepolia unless noted. "tx" is a transaction the visitor signs; "call" is `eth_call`.
+
+**List pools**
+
+1. call `hook.poolCount()`, then `hook.pools(start, 50)` until a short page.
+2. for each pool: call `guard.markOf(poolId)` and `swapper.isOpen(poolId)` (or batch them with Multicall3).
+3. live: logs `PoolOpened`, `FeeUpdated` (hook), `Marked`, `MarkKept`, `Reopened` (guard), `Swapped`; on Lasna `Reflex`.
+
+**Open a pool and add ETH-only liquidity (two tx)**
+
+1. call `hook.watchFee()`.
+2. tx `hook.openPool{value: watchFee}(sqrtPriceX96, fee)`. Read `poolId` and `tickSpacing` from `PoolOpened`. The pool
+   reads narrowed (2) from this moment.
+3. call `hook.keyOf(poolId)` and `StateView.getSlot0(poolId)` for the tick.
+4. tx `PositionManager.modifyLiquidities{value: amount + 1}(abi.encode(actions, params), deadline)` with
+   `actions = [MINT_POSITION, SETTLE_PAIR, SWEEP]`,
+   `params[0] = abi.encode(key, tickLower, tickUpper, liquidity, amount + 1, 0, visitor, "")`,
+   `params[1] = abi.encode(ETH, USDC)`, `params[2] = abi.encode(ETH, visitor)`.
+   `tickLower` is the first multiple of `tickSpacing` strictly above the current tick, `tickUpper` a few spacings above;
+   `liquidity = LiquidityAmounts.getLiquidityForAmount0(sqrt(tickLower), sqrt(tickUpper), amount)`. The position NFT
+   is the visitor's; no approval is needed. This is the same sequence as `script/TestPoolScript.sol` `_seed`.
+   Liquidity of about 0.001 ETH or more passes the trial (**TBD**: the fork test fixes the least amount).
+5. Reactive marks the opening about a second after step 2 (`Marked`, change 1). Then the pool needs its test to open.
+
+**Remove my liquidity (one tx)**
+
+tx `PositionManager.modifyLiquidities(abi.encode([DECREASE_LIQUIDITY, TAKE_PAIR], [abi.encode(tokenId, liquidity, 0,
+0, ""), abi.encode(ETH, USDC, visitor)]), deadline)`. To close the position, use `BURN_POSITION` with
+`abi.encode(tokenId, 0, 0, "")` in place of `DECREASE_LIQUIDITY`.
+Only the NFT's owner (or an approved address) can do this. Removing liquidity is not a change PoolGuard marks;
+`minOut` on every swap covers it.
+
+**Change my pool's fee (one tx)**
+
+1. tx `hook.setFee{value: watchFee}(poolId, newFee)` → `FeeUpdated(poolId, change, oldFee, newFee)`.
+2. at once: `swapper.isOpen` is false (`change` ahead of `reported`), so a swap reverts `PoolChangeNotReported`.
+3. about a second later: Lasna `Reflex`, then Base `Marked` (or `MarkKept` if already narrowed). Swaps revert
+   `PoolNotOpen(poolId, 2)`.
+
+**Swap (one or two tx)**
+
+1. call V4Quoter `quoteExactInputSingle({poolKey: key, zeroForOne, exactAmount: amountIn, hookData: ""})`.
+2. `minOut = quote × (1 − slippage)`, `deadline = now + a few minutes`.
+3. USDC in only: tx `USDC.approve(GuardedSwap, amountIn)`.
+4. tx `swapper.swapExactIn{value: zeroForOne ? amountIn : 0}(key, zeroForOne, amountIn, minOut, deadline)`.
+   A reverted swap costs gas only; the error says which pool and why.
+
+**Reopen a pool (one call, one tx)**
+
+1. call `tester.preview(poolId)` with `eth_call` (it is not `view`).
+2. `NotStable`: wait until `retryAt`. `NotReported`: wait for the mark. Others: show the reason.
+3. `Passed`: tx `tester.reopen(poolId)` → `PoolTested` and `Reopened(..., tested = true, by = tester, ...)`.
+   The tx reverts `TestFailed(poolId, outcome, retryAt)` if the pool changed in between.
+
+**Watch health**
+
+1. call `tank.health()`: `guardDebt > 0` means marks have stopped arriving until the debt is paid.
+2. on Lasna: PoolReflexV2's balance (`eth_getBalance`) and its debt to the system contract
+   (`0x8888888888888888888888888888888888888888`, `debt(address)`). Debt above 0 means Reactive stopped reacting.
+3. anyone may call `tank.topUp()`, `guard.coverDebt()` (Base) and `reflex.coverDebt()` (Lasna).
+
+## Watch fee and what the watch costs
+
+Every `FeeUpdated` costs two things: a `react` on Lasna, paid in lREACT by PoolReflexV2, and a `mark` callback on Base
+Sepolia, paid in ETH by PoolGuardV2 from its reserves at the callback proxy. Reactive charges
+`gas price × coefficient × (gas used + extra gas)` for each, also for a reverted `react` and a failed callback, and stops
+both while the contract owes anything ([economy](https://dev.reactive.network/economy)).
+
+- **Who pays.** Each `openPool` and `setFee` must carry exactly `watchFee` (**TBD** value: 0.0002 ETH, about 1.5× the
+  measured cost of one change: 0.013–0.0165 lREACT on Lasna ≈ 0.00013–0.000165 ETH at the faucet's 100 lREACT per
+  ETH, plus about 0.000001 ETH for the callback). The hook passes it to WatchTank in the same call. When the tank holds
+  `refillAt` or more, the deposit sends 5% to the callback proxy for PoolGuardV2 (`depositTo`) and 95% to the lREACT
+  faucet for PoolReflexV2 (`request`). If either refuses, the change still goes through and the money waits in the
+  tank for `topUp()`.
+- **Why a fee and no cooldown.** A change without its fee is refused, so no change exists that the watch was not paid
+  for. A cooldown would not limit spending (opening more pools gets around it) and could only make a real change wait,
+  so there is none.
+- **What stops when the money runs out.** If PoolReflexV2 owes lREACT, Reactive stops calling `react`: changes get no
+  `Reflex` and no mark. If PoolGuardV2 owes ETH at the proxy, callbacks stop: no mark lands. In both cases:
+  - GuardedSwap stays safe: it compares the hook's change number with the reported one, so every pool that changed
+    since the watch stopped refuses swaps (`PoolChangeNotReported`).
+  - The tester stays safe: it cannot reopen a pool whose newest change was not reported.
+  - `statusOf` can be stale: a pool that was open before the change still reads 0 until someone calls
+    `tester.flagUnreported(poolId)` (after `unreportedAfter`). Readers that need the newest state compare
+    `hook.changeOf(poolId)` with `markOf(poolId).change`, as `isOpen` does.
+  - It resumes when the debt is paid: lREACT that arrives at PoolReflexV2 does not clear a debt by itself; someone
+    calls `coverDebt()` on Lasna. A `depositTo` at the proxy pays PoolGuardV2's debt first.
+- **Remaining risks** (not fixed by this design):
+  - Another reactive contract can request callbacks with PoolGuardV2 as the recipient. The call fails
+    (`onlyCallbackSender`) but the proxy still charges PoolGuardV2. The attacker pays its own lREACT for each; the tank
+    refills from watch fees only. An operator top-up is the answer.
+  - Lasna gas price can rise above what `watchFee` covers; the tank then drains faster than it fills.
+  - The faucet is a testnet service; if it stops, lREACT must be bridged or sent by hand.
+  - The operator's `reopen` skips the test (emergency only). GuardedSwap still refuses the pool until its newest change
+    is reported.
+  - A bad starting price, liquidity removal, and thin liquidity are not marked. `minOut` and `PartialFill` protect the
+    trader.
+  - Each pool takes the next tick spacing; after about 32,700 pools the hook is full (`NoPoolsLeft`). Opening pools to
+    fill it costs the attacker `watchFee` each.
+
+## Values settled by default (to confirm later)
+
+| Value | Default | Where |
+| --- | --- | --- |
+| `watchFee` | 0.0002 ETH (**TBD**: set from the fork and testnet measurement before deployment) | OpenFeeHook constructor |
+| `stableSeconds` | 60 | PoolGuardV2 constructor |
+| `maxFee` | 10_000 (1%) | PoolTester constructor |
+| `trialUsdc` | 1 USDC | PoolTester constructor |
+| `maxLossBps` | 250 (2.5%) | PoolTester constructor |
+| `unreportedAfter` | 120 seconds | PoolTester constructor |
+| `refillAt` | 0.001 ETH | WatchTank constructor |
+| `GUARD_BPS` | 5% | WatchTank constant |
+| first tick spacing | 60, then +1 per pool | OpenFeeHook constant |
+| callback gas limit | 400,000 | PoolReflexV2 constant |
+
+## Deployment order (**TBD** script names)
+
+1. Base Sepolia: `WatchTank` → `OpenFeeHook` (CREATE2 with a mined salt for the `beforeInitialize` flag).
+2. Lasna: `PoolReflexV2{value}` with the hook's address.
+3. Base Sepolia: `PoolGuardV2{value}` with PoolReflexV2's address → `PoolTester` → `GuardedSwap` →
+   `guard.setTester(tester)` → `tank.setTargets(guard, reflex)`.
+4. Lasna: `reflex.setGuard(guard)`.
