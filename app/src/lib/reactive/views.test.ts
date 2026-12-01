@@ -128,9 +128,12 @@ describe("the owner's cards", () => {
       for (const used of [21_000n, 150_000n, 600_000n]) {
         const [limit] = gasLimits({ plan, sim: { ok: true, planId: plan.id, block: 1n, ethDelta: 0n, usdcDelta: 0n, gas: [used], gasPrice: 1n } });
         expect(((limit! - used) * 63n) / 64n).toBeGreaterThanOrEqual(TANK_GAS_LEFT);
-        expect(limit).toBeGreaterThanOrEqual(600_000n);
+        expect(limit).toBeGreaterThanOrEqual(plan === open ? 700_000n : 600_000n);
       }
     }
+    // A small simulation gets the interface's floors: 700k to open a pool, 600k to set a fee.
+    const small = (plan: typeof fee) => gasLimits({ plan, sim: { ok: true, planId: plan.id, block: 1n, ethDelta: 0n, usdcDelta: 0n, gas: [21_000n], gasPrice: 1n } });
+    expect([small(open), small(fee)]).toEqual([[700_000n], [600_000n]]);
   });
 });
 
