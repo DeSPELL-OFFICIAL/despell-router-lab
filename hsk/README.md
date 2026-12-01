@@ -9,9 +9,10 @@ HashKey Chain (177).
 
 **Today** (2026-12-01): the quotes, the simulation at block N and the buyer's signature over the verdict are real. The
 sellers are three demo sellers run by DeSpell. Each is bound by the hash of its promise, shown before paying; the promise
-itself is not signed (the router signs it only in relay mode). HSP is simulated, because its QA environment does not
-allow our relay yet, so no fee moves. The settlement escrow is not deployed, so nothing is settled. The contract is
-deployed on HashKey Chain, and no verdict is recorded on it. `/hsk/proof` lists every transaction of this entry.
+itself is not signed (the router signs it only in relay mode). HSP is simulated in the deployed app, so no fee moves: its
+QA environment has answered our relay, and no order has been opened there. The settlement escrow is not deployed, so
+nothing is settled. The contract is deployed on HashKey Chain, and no verdict is recorded on it. `/hsk/proof` lists every
+transaction of this entry.
 
 | Path | What it holds |
 | --- | --- |
@@ -27,9 +28,8 @@ Rules this folder keeps (same as the repository's):
   app never signs or sends a transaction; every money step is a card the person signs in their own wallet.
 - Cards fail closed: an unknown field, a mismatched hash, a signature that does not recover, or a simulation that did
   not pass turns the card off; it never guesses.
-- Before HSP QA allows our relay's IP, HSP is simulated and every HSP card says so (`simulated: true`,
-  `mode.hsp = "simulated"`, badge "HSP QA not allowed yet · simulated"). Nothing in that mode asks for a signature
-  over a real token.
+- A deployment without the relay runs HSP simulated, and every HSP card says so (`simulated: true`,
+  `mode.hsp = "simulated"`, badge "HSP simulated"). Nothing in that mode asks for a signature over a real token.
 - In live mode the payment authorization is checked against values read from the settlement chain (the escrow's
   `TOKEN()` and that token's `decimals()`), never against figures the relay sends.
 
@@ -239,7 +239,7 @@ route `POST /api/hsk/tools/<action>`:
 
 Each answer has the same envelope as the tools: `{ ok: true, card: { kind, ... } }`, or
 `{ ok: false, error, message }`. The fields below are inside `card`; every action card (and the `hsp_payment` card)
-also carries `simulated` (true until HSP QA allows the relay), `mode` and `badges`. When `simulated` is true,
+also carries `simulated` (true unless `HSK_HSP_MODE=relay`), `mode` and `badges`. When `simulated` is true,
 `payment-safe` and `registered` describe the simulation, not a real payment.
 
 | Action | Body | `card` |
@@ -663,7 +663,7 @@ hsk/contracts/scripts/run-deploy-settlement.sh --registrar <relay registrar> --a
 ```
 
 Then set `HSK_177_ESCROW`, `HSK_SETTLEMENT_ESCROW` (and the relay's escrow setting) to the printed addresses. The
-settlement escrow waits for HSP QA to allow the relay: its network and token come from HSP's `get_chain_config`.
+settlement escrow's network and token come from HSP's `get_chain_config`.
 
 ## Proof page
 

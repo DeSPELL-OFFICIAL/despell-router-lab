@@ -12,6 +12,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createRelayHspClient, orderIdForFlow, paymentReady, type HspClient } from "../../src/hsp.ts";
 import { promiseHash, verifyPromiseSignature, promiseFromJson } from "../../src/promise.ts";
 import { ROUTE_FEE_USD } from "../../src/constants.ts";
+import type { HspMcp } from "../../relay/mcp-client.ts";
 import { CHAIN_ID, ESCROW, SECRET, TOKEN, promiseFor, signPayment, startHarness, type Harness } from "./harness.ts";
 
 const SEPOLIA = { chainId: CHAIN_ID, token: TOKEN };
@@ -160,6 +161,53 @@ test("app relay mode: a submit HSP lost is prepared again by the app once its au
     await h.close();
   }
 });
+
+/** The last prepare answer's signing data, in HSP's other ways of writing it; `change` gets it as the fake HSP made it. */
+function rewriteEip712(change: (doc: Record<string, any>) => Record<string, any>) {
+  return (hsp: HspMcp): HspMcp => ({
+    ...hsp,
+    async callTool(name, args) {
+      const answer = (await hsp.callTool(name, args)) as Record<string, any>;
+      return name === "prepare_payment" ? { ...answer, eip712: change(structuredClone(answer.eip712)) } : answer;
+    },
+  });
+}
+
+for (const [what, change] of [
+  ["the chain id as text", (doc: Record<string, any>) => ({ ...doc, domain: { ...doc.domain, chainId: String(doc.domain.chainId) } })],
+  ["no EIP712Domain types", ({ types: { EIP712Domain: _domain, ...types }, ...doc }: Record<string, any>) => ({ ...doc, types })],
+  ["neither", ({ types: { EIP712Domain: _domain, ...types }, ...doc }: Record<string, any>) => ({ ...doc, types, domain: { ...doc.domain, chainId: String(doc.domain.chainId) } })],
+] as const) {
+  test(`HSP's signing data with ${what}: the page's signature is the payer's for the relay and for HSP`, async () => {
+    const h = await startHarness({ wrapHsp: rewriteEip712(change) });
+    try {
+      const app = appClient(h);
+      const payer = privateKeyToAccount(generatePrivateKey());
+      h.chain.balances.set(payer.address.toLowerCase(), 1_000_000n);
+      const order = await app.createOrder({ promise: promiseFor(h.router.address), priceUsd: ROUTE_FEE_USD });
+      assert.ok(order.ok, JSON.stringify(order));
+      const prepared = await app.prepare(order.value.known, payer.address);
+      assert.ok(prepared.ok, JSON.stringify(prepared));
+      // As the chat page does (typed-data.ts): the domain as it came, its types derived from its values.
+      const doc = prepared.value.prepared.typedData as Record<string, any>;
+      const { EIP712Domain: domainTypes, ...types } = doc.types;
+      assert.equal(domainTypes.length, 4);
+      const m = doc.message;
+      const signature = await payer.signTypedData({
+        domain: doc.domain,
+        types,
+        primaryType: doc.primaryType,
+        message: { ...m, value: BigInt(m.value), validAfter: BigInt(m.validAfter), validBefore: BigInt(m.validBefore) },
+      } as unknown as Parameters<typeof payer.signTypedData>[0]);
+      const confirmed = { payTo: ESCROW, payer: payer.address, amountRaw: "100000" };
+      const finalized = await app.finalize(prepared.value.known, signature, confirmed);
+      assert.ok(finalized.ok, JSON.stringify(finalized));
+      assert.equal(h.fake.stats().toolCalls.finalize_payment, 1, "HSP took the signature over its own document");
+    } finally {
+      await h.close();
+    }
+  });
+}
 
 test("a wrong shared secret is refused before HSP is called", async () => {
   const h = await startHarness();

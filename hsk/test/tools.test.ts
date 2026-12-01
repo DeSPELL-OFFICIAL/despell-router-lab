@@ -397,7 +397,7 @@ test("payment card actions say when the payment is simulated", async () => {
   for (const card of [payment, prepared, finalized, submitted, ok(await s.call("hsp_status", { flowId: payment.flowId }))]) {
     assert.equal(card.simulated, true, card.kind);
     assert.equal(card.mode.hsp, "simulated", card.kind);
-    assert.ok(card.badges.includes("HSP QA not allowed yet · simulated"), card.kind);
+    assert.ok(card.badges.includes("HSP simulated"), card.kind);
   }
 });
 

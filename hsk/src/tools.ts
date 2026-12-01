@@ -381,7 +381,7 @@ export function createHskTools(config: HskToolsConfig) {
   async function modeAndBadges() {
     const d = await deploymentStatus();
     const badges: string[] = [];
-    if (config.hsp.mode === "simulated") badges.push("HSP QA not allowed yet · simulated");
+    if (config.hsp.mode === "simulated") badges.push("HSP simulated");
     if (d.settlement.status !== "deployed") badges.push(`Settlement escrow ${d.settlement.status === "unknown" ? "could not be read" : "not deployed"}`);
     if (d.record177.status !== "deployed") badges.push(`HashKey Chain record contract ${d.record177.status === "unknown" ? "could not be read" : "not deployed"}`);
     return { mode: { hsp: config.hsp.mode, contracts: { settlement: d.settlement.status, record177: d.record177.status } }, badges };

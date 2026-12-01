@@ -15,7 +15,7 @@
               chain, the escrow's token, from the payer, to the escrow, this
               amount (at most the fee plus 1%), a window of at most 30 minutes.
 
-  Simulated mode, used until HSP QA allows the relay's IP, runs the same steps
+  Simulated mode, used in a deployment whose relay is not set, runs the same steps
   with no outside calls. Its signature request is a `SimulatedHspPayment`
   message under a domain with no chain and no contract, so it authorizes
   nothing anywhere.
@@ -281,8 +281,38 @@ function uintOf(value: unknown): bigint | null {
   return typeof value === "string" && /^\d{1,78}$/u.test(value) ? BigInt(value) : null;
 }
 
+function chainIdOf(value: unknown): number | null {
+  if (typeof value === "string" && /^(\d{1,15}|0x[0-9a-fA-F]{1,12})$/u.test(value)) return Number(value);
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 /**
-  Checks the payment authorization before it reaches the wallet. Returns an error
+  HSP's signing data in the one form that the wallet, this app and the relay all hash alike. Signing libraries derive
+  the domain's types from its values: a chain id sent as text, or a domain field beside the four, would change the
+  digest without a word, and the relay would then see another signer. So the domain is its four EIP-3009 fields with
+  the chain id as a number. Where the types leave `EIP712Domain` out and the domain is exactly those four fields, their
+  standard types are put in (`eth_signTypedData_v4` needs them). Anything else comes back as it is, for
+  `checkPaymentTypedData` to refuse.
+*/
+export function walletTypedData(raw: unknown): unknown {
+  const data = record(raw);
+  const domain = record(data?.domain);
+  const types = record(data?.types);
+  const chainId = chainIdOf(domain?.chainId);
+  if (!data || !domain || !types || chainId === null) return raw;
+  if (!DOMAIN_FIELDS.every(([name]) => name in domain)) return raw;
+  const named = "EIP712Domain" in types;
+  if (!named && Object.keys(domain).length !== DOMAIN_FIELDS.length) return raw;
+  return {
+    domain: { name: domain.name, version: domain.version, chainId, verifyingContract: domain.verifyingContract },
+    types: named ? types : { EIP712Domain: DOMAIN_FIELDS.map(([name, type]) => ({ name, type })), ...types },
+    primaryType: data.primaryType,
+    message: data.message,
+  };
+}
+
+/**
+  Checks the payment authorization (in `walletTypedData`'s form) before it reaches the wallet. Returns an error
   code, or null when it is exactly the expected EIP-3009 transfer.
 */
 export function checkPaymentTypedData(
@@ -300,7 +330,9 @@ export function checkPaymentTypedData(
     fieldsAre(types.EIP712Domain, DOMAIN_FIELDS) &&
     Object.keys(types).every((key) => key === "EIP712Domain" || key === "TransferWithAuthorization");
   if (!shape) return "payment_typed_data_shape";
-  if (uintOf(domain.chainId) !== BigInt(expect.chainId)) return "payment_wrong_chain";
+  // Anything but these types in the domain would be left out of the digest by the wallet's library.
+  if (Object.keys(domain).length !== DOMAIN_FIELDS.length || typeof domain.name !== "string" || typeof domain.version !== "string" || domain.version === "") return "payment_typed_data_shape";
+  if (domain.chainId !== expect.chainId) return "payment_wrong_chain";
   const verifying = addr(domain.verifyingContract);
   if (!verifying || !isAddressEqual(verifying, expect.token)) return "payment_wrong_token";
   const from = addr(message.from);
@@ -542,9 +574,10 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
       if (BigInt(total) > cap + (cap * PRICE_SLACK_BPS) / 10_000n || BigInt(total) === 0n) {
         return fail("payment_wrong_amount", "The payment amount is not the route fee.");
       }
-      const problem = checkPaymentTypedData(b.eip712, { chainId: config.chainId, token: config.token, payer, escrow: config.escrow, value: total, nowSec: nowSec() });
+      const typed = walletTypedData(b.eip712);
+      const problem = checkPaymentTypedData(typed, { chainId: config.chainId, token: config.token, payer, escrow: config.escrow, value: total, nowSec: nowSec() });
       if (problem) return fail(problem, "The payment authorization is not exactly this order's transfer; nothing to sign.");
-      const typed = record(b.eip712)!;
+      const { domain, types, primaryType, message } = record(typed)!;
       return {
         ok: true,
         value: {
@@ -555,7 +588,7 @@ export function createRelayHspClient(config: RelayConfig): HspClient {
             decimals: known.decimals,
             quoteExpiresAt: short(b.quote_expires_at, 40),
             balanceSufficient: typeof b.balance_sufficient === "boolean" ? b.balance_sufficient : null,
-            typedData: { domain: typed.domain, types: typed.types, primaryType: typed.primaryType, message: typed.message },
+            typedData: { domain, types, primaryType, message },
           },
           known: { ...known, payer, amountRaw: total },
         },
@@ -623,7 +656,7 @@ export const SIMULATED_TYPES = {
     { name: "note", type: "string" },
   ],
 } as const;
-export const SIMULATED_NOTE = "Simulated HSP payment. HSP QA has not allowed the relay yet. This signature moves nothing.";
+export const SIMULATED_NOTE = "Simulated HSP payment. This signature moves nothing.";
 
 /** The default HSP QA settlement network (the HSP guide's default): Ethereum Sepolia, Circle test USDC. Shown only. */
 export const SIMULATED_SETTLEMENT = { chainId: 11155111, network: "sepolia", token: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238" as Address, decimals: 6 } as const;
