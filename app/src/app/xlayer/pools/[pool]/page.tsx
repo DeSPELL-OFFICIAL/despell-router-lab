@@ -8,6 +8,7 @@ import { CIRCUIT, DEPLOYMENT, evaluateLocally, X_LAYER } from "@/lib/circuit/cir
 import { sameJudgment } from "@/lib/circuit/check";
 import { inputRows, outputRows } from "@/lib/circuit/pins";
 import { serverJudgmentForPool } from "@/lib/circuit/server-judgment";
+import { isOpen } from "@/lib/open-tracks";
 import { short } from "@/lib/swap/format";
 import { swapChain } from "@/lib/swap/chains";
 
@@ -16,6 +17,7 @@ export const metadata: Metadata = { title: "Pool judgment circuit · X Layer Tap
 const hex32 = (n: number) => `0x${(n >>> 0).toString(16).padStart(7, "0")}`;
 
 export default async function Page(props: PageProps<"/xlayer/pools/[pool]">) {
+  if (!isOpen("xlayer")) notFound();
   const { pool } = await props.params;
   const demoMismatch = (await props.searchParams).demo === "mismatch";
   const server = serverJudgmentForPool(pool, { demoMismatch });

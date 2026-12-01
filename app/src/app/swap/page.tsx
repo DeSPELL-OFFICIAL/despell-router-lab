@@ -1,9 +1,12 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { SwapDemo } from "@/components/swap/swap-demo";
+import { isOpen } from "@/lib/open-tracks";
 
 export const metadata: Metadata = { title: "Test-network swap" };
 
 export default function SwapPage() {
+  if (!isOpen("swap")) notFound();
   return (
     <main className="lab-main">
       <div style={{ display: "grid", gap: 12 }}>

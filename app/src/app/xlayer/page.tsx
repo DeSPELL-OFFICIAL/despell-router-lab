@@ -1,13 +1,16 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { XLayerCardDemo } from "@/components/circuit/xlayer-card-demo";
 import { getContest } from "@/lib/contests";
 import { circuitPageHref } from "@/lib/circuit/links";
+import { isOpen } from "@/lib/open-tracks";
 import { GIWA_SEPOLIA } from "@/lib/swap/chains";
 
 export const metadata: Metadata = { title: "X Layer TapeOut" };
 
 export default async function Page(props: PageProps<"/xlayer">) {
+  if (!isOpen("xlayer")) notFound();
   const c = getContest("xlayer");
   const demoMismatch = (await props.searchParams).demo === "mismatch";
   return (

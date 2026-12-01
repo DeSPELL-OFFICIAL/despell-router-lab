@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { MarkNowCell } from "@/components/reactive/mark-now-cell";
 import { MarkedPoolSwap } from "@/components/reactive/marked-pool-swap";
+import { isOpen } from "@/lib/open-tracks";
 import {
   hookPools,
   journalNewestFirst,
@@ -139,6 +141,7 @@ function JournalItem({ j, open }: { j: JournalEntry; open: boolean }) {
 }
 
 export default async function Page() {
+  if (!isOpen("reactive")) notFound();
   const page = reflexPage;
   const s = summarize(page);
   const pools = hookPools(page);

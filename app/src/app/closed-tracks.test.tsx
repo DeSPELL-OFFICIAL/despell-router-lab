@@ -80,7 +80,7 @@ describe("open pages", () => {
     expect(JSON.stringify(page.metadata)).not.toMatch(NAMES);
   });
 
-  it("the site's own metadata is about the HashKey Chain demo", async () => {
+  it("the site's own metadata is about the swap demo", async () => {
     const { metadata } = await import("./layout");
     expect(JSON.stringify(metadata)).not.toMatch(NAMES);
     expect(JSON.stringify(metadata)).not.toMatch(/hackathon demos/iu);

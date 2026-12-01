@@ -12,8 +12,8 @@ const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"]
 
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL?.trim() || "https://lab.despell.io"),
-  title: { default: "DeSpell Router Lab", template: "%s · DeSpell Router Lab" },
-  description: "Hackathon demos for the DeSpell AI router. One card shows what leaves your wallet, what comes in and the route, and nothing moves until you sign it.",
+  title: { default: "DeSpell", template: "%s · DeSpell" },
+  description: "Ask for a swap. DeSpell buys a route under a best-execution promise, checks it at the same block, and you sign the verdict that decides the fee.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

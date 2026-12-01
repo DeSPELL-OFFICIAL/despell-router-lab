@@ -1,14 +1,17 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { connection } from "next/server";
 import { getContest } from "@/lib/contests";
 import { CMC_SPEND_USD } from "@/lib/cmc-env";
 import { getWrapperScreen } from "@/lib/cmc-screen";
+import { isOpen } from "@/lib/open-tracks";
 import { WrapperList } from "./wrapper-list";
 import "./cmc.css";
 
 export const metadata: Metadata = { title: "CoinMarketCap API" };
 
 export default async function Page() {
+  if (!isOpen("cmc")) notFound();
   await connection(); // prices are measured per request (through a shared cache), never at build time
   const c = getContest("cmc");
   const measured = await getWrapperScreen();
