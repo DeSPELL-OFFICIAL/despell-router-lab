@@ -214,6 +214,20 @@ export function ownPool(mine: readonly Pool[], chosen: string | null): Pool | nu
   return kept ?? mine.reduce<Pool | null>((a, b) => (a === null || b.index > a.index ? b : a), null);
 }
 
+/** A pool the visitor has just opened: who opened it, its id when the receipt gave one, and how many of theirs the board listed then. */
+export type JustOpened = { account: Address; id: Hex | null; had: number };
+
+/**
+ * The visitor's own pool to show. Just after they open one, the board may not list it yet: until it does there is none
+ * to show (`waiting`), never an older one of theirs, whose finished path would offer to open, and pay the watch fee for,
+ * yet another. Without an id from the receipt, it waits for one more of theirs on the board.
+ */
+export function shownOwnPool(mine: readonly Pool[], chosen: string | null, opened: JustOpened | null, account: Address | null): { pool: Pool | null; waiting: boolean } {
+  const pending = opened !== null && account !== null && isAddressEqual(opened.account, account);
+  const listed = !pending || (opened.id !== null ? mine.some((p) => sameId(p.id, opened.id as Hex)) : mine.length > opened.had);
+  return listed ? { pool: ownPool(mine, chosen), waiting: false } : { pool: null, waiting: true };
+}
+
 /** "Pool A" to "Pool Z" for the first 26, then "Pool #27". */
 export function poolName(index: number): string {
   return index < 26 ? `Pool ${String.fromCharCode(65 + index)}` : `Pool #${index + 1}`;

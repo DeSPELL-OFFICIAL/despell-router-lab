@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { stringToHex } from "viem";
-import { bestQuote, BOARD_MAX_AGE_MS, boardGate, holdsOwnPools, isOpenPool, leftOutPools, newlyOut, ownPool, pagesFor, poolName, quotable, readBoard, readOwnPoolPositions, stateLine, usdcPerEth, type BoardClient, type Pool } from "./board";
+import { bestQuote, BOARD_MAX_AGE_MS, boardGate, holdsOwnPools, isOpenPool, leftOutPools, newlyOut, ownPool, pagesFor, poolName, quotable, readBoard, readOwnPoolPositions, shownOwnPool, stateLine, usdcPerEth, type BoardClient, type Pool } from "./board";
 import { board, fresh, HOOK, narrowed, OWNER, PLATFORM, pool, T } from "./fixture";
 import { DYNAMIC_FEE, ETH, poolIdOf, USDC, type PoolKey } from "./platform";
 
@@ -220,6 +220,24 @@ describe("reading the board", () => {
     expect(ownPool(mine, pool(1).id)?.index).toBe(1);
     // A stored id of someone else's pool (pool 9, not in `mine`) does not become theirs.
     expect(ownPool(mine, pool(9).id)?.index).toBe(4);
+  });
+
+  it("just after opening a pool, shows none of theirs until the board lists it, never an older one", () => {
+    const me = "0x00000000000000000000000000000000000000a1" as const;
+    const other = "0x00000000000000000000000000000000000000b2" as const;
+    const before = [pool(1), pool(4)];
+    const after = [...before, pool(7)];
+    const opened = { account: me, id: pool(7).id, had: 2 };
+    expect(shownOwnPool(before, null, null, me)).toEqual({ pool: before[1], waiting: false });
+    // The receipt is in, the board is not: pool 4 (finished, offering to open another) is not shown in its place.
+    expect(shownOwnPool(before, pool(7).id, opened, me)).toEqual({ pool: null, waiting: true });
+    expect(shownOwnPool(after, pool(7).id, opened, me)).toEqual({ pool: after[2], waiting: false });
+    // No id from the receipt: it waits for one more of theirs on the board.
+    expect(shownOwnPool(before, null, { ...opened, id: null }, me).waiting).toBe(true);
+    expect(shownOwnPool(after, null, { ...opened, id: null }, me).pool?.index).toBe(7);
+    // Another account connected since: what this one opened does not hold it.
+    expect(shownOwnPool(before, null, opened, other)).toEqual({ pool: before[1], waiting: false });
+    expect(shownOwnPool([], null, opened, null)).toEqual({ pool: null, waiting: false });
   });
 
   it("a pool that cannot fill the amount pays 0; a mark that could not be read fails the read", async () => {

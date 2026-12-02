@@ -3,7 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { SignCard, type Outcome } from "@/components/sign-card/sign-card";
-import { holdsOwnPools, ownPool, poolName, poolsOf, type Pool, type Quote } from "@/lib/reactive/board";
+import { holdsOwnPools, poolName, poolsOf, shownOwnPool, type JustOpened, type Pool, type Quote } from "@/lib/reactive/board";
 import { revertedBox } from "@/lib/reactive/card";
 import { logClient, readClient } from "@/lib/reactive/clients";
 import { lateReasons, MARK_LATE_SECONDS, markWaitLine, ownerNow, readingProblem, STEP_TITLE, STEP_WHAT, STEPS, stepStates, type Now, type OwnerFacts, type StepId } from "@/lib/reactive/owner";
@@ -47,10 +47,13 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
   const [chosen, setChosen] = useStored(account ? `pool:${account.toLowerCase()}` : null);
   const [another, setAnother] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
+  const [opened, setOpened] = useState<JustOpened | null>(null);
 
   const mine = poolsOf(board, account);
-  // Only one of the visitor's own pools, whatever this browser stored.
-  const pool = another ? null : ownPool(mine, chosen);
+  // Only one of the visitor's own pools, whatever this browser stored; none while the pool they just opened is not on
+  // the board yet (the path waits on "Reading" instead of going back to an older pool of theirs).
+  const own = shownOwnPool(mine, chosen, opened, account);
+  const pool = another ? null : own.pool;
   // With more pools than the board reads at once, "no pool here" is only true once the visitor's own are on it: before
   // that the path does not offer to open (and pay the watch fee for) another.
   const ownPools = board !== null && holdsOwnPools(board, live.ownPositions);
@@ -69,7 +72,7 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
   const facts: OwnerFacts = {
     account,
     rightNetwork,
-    ready: board !== null && params !== null && wallet !== null && ownPools,
+    ready: board !== null && params !== null && wallet !== null && ownPools && !own.waiting,
     pool,
     fillsTrial: pool ? (owner.data?.fillsTrial ?? null) : null,
     feeCap: params?.maxFee ?? 0,
@@ -103,10 +106,9 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
         if (ph.kind !== "done" || !account) return;
         if (p.plan.facts.action === "open") {
           const id = openedPoolOf(platform, ph.receipt, account);
-          if (id) {
-            setChosen(id);
-            setAnother(false);
-          }
+          if (id) setChosen(id);
+          setOpened({ account, id, had: mine.length });
+          setAnother(false);
         }
         if (p.plan.facts.action === "withdraw") setWithdrawing(false);
       },
