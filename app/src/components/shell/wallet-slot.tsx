@@ -3,7 +3,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useConnect, useConnection, useConnectors, useDisconnect } from "wagmi";
 import { useWalletPicker } from "@/components/wallet/providers";
-import { LAB_CHAINS } from "@/components/wallet/config";
+import { WALLET_CHAINS } from "@/components/wallet/config";
 
 /*
   The header's wallet button: lists the browser wallets on this page
@@ -54,7 +54,7 @@ export function WalletSlot() {
   const list = announced.length > 0 ? announced : hasWindowProvider ? connectors.filter((c) => c.id === "injected") : [];
 
   const address = connection.address;
-  const chain = LAB_CHAINS.find((c) => c.id === connection.chainId);
+  const chain = WALLET_CHAINS.find((c) => c.id === connection.chainId);
 
   return (
     <div className="lab-wallet" ref={box}>

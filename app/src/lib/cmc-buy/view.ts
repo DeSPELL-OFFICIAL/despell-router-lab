@@ -98,11 +98,12 @@ function check(state: BuyCardState, sim: SignGate["simulation"]): CardCheck {
   if (state.quoteExpired && phase.kind !== "signing" && phase.kind !== "done") {
     return { tone: "partial", title: "This quote expired", items: "· get a new quote before signing" };
   }
-  if (state.prepError && !plan) return { tone: "stop", title: "Could not prepare the transactions", items: `· ${state.prepError}` };
+  // Before the plan's own error: a short balance is the reason a plan cannot be built, said plainly.
   const amountIn = BigInt(quote.quote.pay.amount);
   if (wallet && wallet.usdcBalance < amountIn && phase.kind !== "done") {
     return { tone: "stop", title: "Not enough USDC", items: `· you have ${fmtUsdc(wallet.usdcBalance, chain.usdc.decimals)}, this buy needs ${fmtUsdc(amountIn, chain.usdc.decimals)}` };
   }
+  if (state.prepError && !plan) return { tone: "stop", title: "Could not prepare the transactions", items: `· ${state.prepError}` };
   if (!plan) return { tone: "plain", title: "Reading your wallet…" };
 
   const simResult = state.simulation;
@@ -158,12 +159,8 @@ export function buyCardView(state: BuyCardState): BuyCardView {
     const expected = plan ? plan.expectedOut : BigInt(q.receive.amount);
     const min = plan ? plan.minOut : BigInt(q.receive.minAmount);
     const expectedUsd = Number(formatUnits(expected, decimals)) * quote.referencePriceUsd;
-    receives = {
-      amount: `+${fmtToken(expected, decimals)}`,
-      token: symbol,
-      chain: chain.name,
-      note: `≈ ${usd(expectedUsd)} at CMC price · min ${fmtToken(min, decimals)}`,
-    };
+    // No chain name here (the head says it): the note is long enough.
+    receives = { amount: `+${fmtToken(expected, decimals)}`, token: symbol, note: `min ${fmtToken(min, decimals)} · ≈ ${usd(expectedUsd)} CMC` };
   } else if (state.quoteError) {
     receives = { amount: "—", token: "" };
   }

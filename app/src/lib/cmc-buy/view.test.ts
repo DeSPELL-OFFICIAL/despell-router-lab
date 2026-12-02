@@ -60,6 +60,9 @@ describe("buyCardView", () => {
 
   it("stops on too little USDC or too little native coin for the simulated gas", () => {
     expect(buyCardView({ ...base, wallet: { ...wallet, usdcBalance: BigInt(999_999) } }).check).toMatchObject({ tone: "stop", title: "Not enough USDC" });
+    // The plan cannot be built then either; the card names the balance, not the plan error.
+    const short = buyCardView({ ...base, plan: null, simulation: null, prepError: "not enough USDC in this wallet for this amount", wallet: { ...wallet, usdcBalance: BigInt(3_782_249) }, quote: { ...ready, quote: { ...QUOTE, pay: { ...QUOTE.pay, amount: "100000000" } } } });
+    expect(short.check).toMatchObject({ tone: "stop", title: "Not enough USDC", items: "· you have 3.782249, this buy needs 100" });
     expect(buyCardView({ ...base, wallet: { ...wallet, nativeBalance: BigInt(0) } }).check).toMatchObject({ tone: "stop", title: "Not enough ETH for gas" });
     expect(signable({ ...base, wallet: { ...wallet, nativeBalance: BigInt(0) } })).toBe(false);
   });

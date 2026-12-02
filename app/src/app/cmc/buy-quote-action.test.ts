@@ -94,7 +94,8 @@ describe("quoteWrapperBuy", () => {
     referencePriceUsd = 144; // 0.00656177 x 144 = $0.945, 5.5% short of $1
     vi.stubGlobal("fetch", lifi(() => ({ body: fixture() })));
     const r = await (await load())(INPUT);
-    expect(r).toMatchObject({ status: "error", message: expect.stringContaining("5% less") });
+    expect(r).toMatchObject({ status: "error", message: expect.stringContaining("guarantees $0.94 of the stock for 1 USDC") });
+    expect(r.status === "error" && r.message).toContain("5.5% less; the card stops above 5%");
   });
 
   it("refuses an answer LI.FI built for another wallet", async () => {

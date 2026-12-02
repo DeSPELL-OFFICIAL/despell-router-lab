@@ -165,7 +165,11 @@ export async function quoteWrapperBuy(input: BuyQuoteInput): Promise<BuyQuoteSta
     const minTokens = Number(formatUnits(BigInt(quote.receive.minAmount), quote.receive.decimals));
     const short = minShortFraction(minTokens, screen.referencePriceUsd, amountUsd);
     if (!(short * 100 <= MAX_MIN_SHORT_PCT)) {
-      return { status: "error", message: `LI.FI's route could deliver more than ${MAX_MIN_SHORT_PCT}% less than CoinMarketCap's price for the stock. Try another wrapper.` };
+      const worth = (minTokens * screen.referencePriceUsd).toFixed(2);
+      return {
+        status: "error",
+        message: `LI.FI's route only guarantees $${worth} of the stock for ${amountUsd} USDC at CoinMarketCap's price (${(short * 100).toFixed(1)}% less; the card stops above ${MAX_MIN_SHORT_PCT}%). Fixed fees weigh more on small amounts: try a larger amount or another wrapper.`,
+      };
     }
     return { status: "ready", quote, referencePriceUsd: screen.referencePriceUsd, minValueUsd: minTokens * screen.referencePriceUsd, spendUsd: amountUsd };
   } catch (err) {
