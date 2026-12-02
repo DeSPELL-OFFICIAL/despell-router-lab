@@ -1,15 +1,27 @@
 "use client";
 
 import { useActionState, useEffect, useState } from "react";
+import { buyChain } from "@/lib/cmc-buy/chains";
 import { prepareBuyLink, type BuyLinkState } from "./actions";
+import { BuyCard } from "./buy-card";
+
+/*
+  A row's buy controls. [Buy X] opens the buy card on this page: the
+  visitor's own wallet pays USDC and receives the wrapper on its chain
+  (buy-card.tsx). Under it, the older way stays as a second choice: a
+  DeSpell link that opens the same trade in DeSpell, when DeSpell can buy
+  the token (`disabledReason` is about that link only).
+*/
 
 type Props = {
   chainId: number;
   tokenAddress: string;
   symbol: string;
   primary: boolean;
-  /** Why [Buy] is off, shown under the button; undefined when it can be used. */
+  /** Why the DeSpell link is off, shown in its place; undefined when it can be used. */
   disabledReason?: string;
+  /** The stock the list was measured for (its CMC symbol). The buy quote is refused if the list has moved on. */
+  stock?: string;
 };
 
 const timeUtc = (iso: string) => {
@@ -31,20 +43,16 @@ function useExpired(expiresAt: string | null): boolean {
   return !Number.isNaN(at) && now >= at;
 }
 
-export function BuyButton({ chainId, tokenAddress, symbol, primary, disabledReason }: Props) {
+/** The second choice: a DeSpell handoff link for the amount the list was ranked for. */
+function DespellLink({ chainId, tokenAddress, disabledReason }: Pick<Props, "chainId" | "tokenAddress" | "disabledReason">) {
   const [state, action, pending] = useActionState<BuyLinkState, FormData>(prepareBuyLink, { status: "idle" });
   const expired = useExpired(state.status === "ready" ? state.expiresAt : null);
 
   if (disabledReason) {
     return (
-      <div className="cmc-buy">
-        <button type="button" className="ds-btn is-secondary" disabled aria-describedby={`why-${chainId}-${tokenAddress}`}>
-          Buy {symbol}
-        </button>
-        <p className="cmc-buy-note" id={`why-${chainId}-${tokenAddress}`}>
-          {disabledReason}
-        </p>
-      </div>
+      <p className="cmc-buy-note" data-handoff="off">
+        DeSpell link: {disabledReason}
+      </p>
     );
   }
 
@@ -54,29 +62,59 @@ export function BuyButton({ chainId, tokenAddress, symbol, primary, disabledReas
         <p className="cmc-buy-line">
           Ready in DeSpell: pay {state.payAmount} {state.paySymbol}, receive {state.receiveSymbol}. Link valid until {timeUtc(state.expiresAt)} UTC.
         </p>
-        <a className="ds-btn is-primary" href={state.url} target="_blank" rel="noopener noreferrer" data-handoff-link>
+        <a className="ds-btn is-secondary" href={state.url} target="_blank" rel="noopener noreferrer" data-handoff-link>
           Open DeSpell to review and sign
         </a>
-        <p className="cmc-buy-note">
-          Opens {state.host}. Nothing moves until you sign there with your own wallet.
-        </p>
+        <p className="cmc-buy-note">Opens {state.host}. Nothing moves until you sign there with your own wallet.</p>
       </div>
     );
   }
 
   return (
-    <form action={action} className="cmc-buy">
+    <form action={action} className="cmc-buy-alt" data-handoff="idle">
       <input type="hidden" name="chainId" value={chainId} />
       <input type="hidden" name="tokenAddress" value={tokenAddress} />
-      <button type="submit" className={primary ? "ds-btn is-primary" : "ds-btn is-secondary"} disabled={pending}>
-        {pending ? "Preparing link…" : `Buy ${symbol}`}
+      <button type="submit" className="ds-btn is-secondary" disabled={pending}>
+        {pending ? "Preparing link…" : "Open in DeSpell"}
       </button>
-      {expired && <p className="cmc-buy-note">The last link expired. Press Buy for a new one.</p>}
+      {expired && <p className="cmc-buy-note">The last link expired. Ask for a new one.</p>}
       {state.status === "error" && (
         <p className="cmc-buy-note is-error" role="alert">
           {state.message}
         </p>
       )}
     </form>
+  );
+}
+
+export function BuyButton({ chainId, tokenAddress, symbol, primary, disabledReason, stock }: Props) {
+  const chain = buyChain(chainId);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  if (!chain) {
+    return (
+      <div className="cmc-buy">
+        <button type="button" className="ds-btn is-secondary" disabled aria-describedby={`why-${chainId}-${tokenAddress}`}>
+          Buy {symbol}
+        </button>
+        <p className="cmc-buy-note" id={`why-${chainId}-${tokenAddress}`}>
+          Buying on this chain is not wired here yet.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="cmc-buy" data-buy={open ? "open" : "closed"}>
+      {open ? (
+        <BuyCard chain={chain} tokenAddress={tokenAddress} symbol={symbol} stock={stock} onClose={() => setOpen(false)} onBusyChange={setBusy} />
+      ) : (
+        <button type="button" className={primary ? "ds-btn is-primary" : "ds-btn is-secondary"} onClick={() => setOpen(true)}>
+          Buy {symbol}
+        </button>
+      )}
+      {!busy && <DespellLink chainId={chainId} tokenAddress={tokenAddress} disabledReason={disabledReason} />}
+    </div>
   );
 }

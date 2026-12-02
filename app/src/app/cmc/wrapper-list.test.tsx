@@ -47,7 +47,7 @@ const render = (s: WrapperScreen, production = true, backingOffUntil: string | n
   );
 
 describe("WrapperList", () => {
-  it("keeps 'receives the most' on the true best and disables its buy when DeSpell cannot buy it", () => {
+  it("keeps 'receives the most' on the true best and turns off only its DeSpell link when DeSpell cannot buy it", () => {
     const html = render(
       screen([
         row("rNVDA", 42161, { badges: ["best"], buy: { kind: "disabled", reason: "not_on_despell" } }),
@@ -57,8 +57,10 @@ describe("WrapperList", () => {
     expect(html).toMatch(/data-badge="best".*Receives the most/);
     expect(html).toMatch(/data-badge="best-buyable".*Most you can buy on DeSpell/);
     expect(html).toContain("Not on DeSpell&#x27;s verified token list");
-    expect(html).toMatch(/<button type="button" class="ds-btn is-secondary" disabled=""[^>]*>Buy rNVDA<\/button>/);
-    expect(html).toMatch(/<button type="submit" class="ds-btn is-primary">Buy NVDAc<\/button>/);
+    // [Buy] opens the buy card on this page for both; only the DeSpell link depends on DeSpell.
+    expect(html).toMatch(/<button type="button" class="ds-btn is-secondary">Buy rNVDA<\/button>/);
+    expect(html).toMatch(/<button type="button" class="ds-btn is-primary">Buy NVDAc<\/button>/);
+    expect(html.match(/>Open in DeSpell</g)).toHaveLength(1);
   });
 
   it("shows the no-winner state without badges", () => {

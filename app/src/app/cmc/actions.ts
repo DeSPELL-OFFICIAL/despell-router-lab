@@ -1,8 +1,20 @@
 "use server";
 
 import { notFound } from "next/navigation";
-import { createDespellConnector, DespellConnectorError, prepareWrapperBuy, USDC } from "@despell-lab/cmc";
-import { BUY_LINKS_PER_MINUTE, CMC_SPEND_USD } from "@/lib/cmc-env";
+import {
+  BuyQuoteMismatchError,
+  createDespellConnector,
+  createLifiBuyQuoter,
+  DespellConnectorError,
+  NoRouteError,
+  prepareWrapperBuy,
+  USDC,
+  type BuyQuote,
+} from "@despell-lab/cmc";
+import { formatUnits, getAddress, parseUnits } from "viem";
+import { buyChain } from "@/lib/cmc-buy/chains";
+import { BUY_QUOTES_PER_MINUTE, isBuyAmount, MAX_MIN_SHORT_PCT, minShortFraction } from "@/lib/cmc-buy/limits";
+import { BUY_LINKS_PER_MINUTE, CMC_SPEND_USD, lifiApiKey } from "@/lib/cmc-env";
 import { getWrapperScreen } from "@/lib/cmc-screen";
 import { isOpen } from "@/lib/open-tracks";
 import { createRateLimit } from "@/lib/rate-limit";
@@ -82,5 +94,84 @@ export async function prepareBuyLink(_prev: BuyLinkState, form: FormData): Promi
       status: "error",
       message: known && /refused/.test(err.message) ? "DeSpell refused this trade. Try another wrapper." : "DeSpell did not answer. Try again in a moment.",
     };
+  }
+}
+
+/*
+  [Buy] -> a LI.FI quote for the buyer's own wallet, signed on this page.
+
+  The buy card on /cmc asks for this quote when it opens and when the buyer
+  picks another amount. Like the link action above, nothing from the call is
+  trusted beyond picking a row and an amount:
+    - the row must be one the current measured screen ranks (it has a route);
+    - the amount must be one of BUY_AMOUNTS_USD, and is converted here;
+    - LI.FI's answer must be the trade asked for (cmc/src/buy-quote.ts:
+      same chain, USDC in, this token out, this sender and receiver, LI.FI's
+      Diamond as the only contract, no native value, one route-wide minimum);
+    - the least it promises, valued at CoinMarketCap's reference price for
+      the stock, may be at most MAX_MIN_SHORT_PCT below the spend;
+    - at most BUY_QUOTES_PER_MINUTE quotes per minute leave this process.
+  The LI.FI key, when set, stays on the server.
+*/
+
+const takeQuoteSlot = createRateLimit(BUY_QUOTES_PER_MINUTE, 60_000);
+
+export type BuyQuoteState =
+  | {
+      status: "ready";
+      quote: BuyQuote;
+      /** CoinMarketCap's reference price for the stock, as the ranking used it. */
+      referencePriceUsd: number;
+      /** The quote's minimum, valued at the reference price. */
+      minValueUsd: number;
+      spendUsd: number;
+    }
+  | { status: "error"; message: string };
+
+export type BuyQuoteInput = {
+  /** The stock the list was measured for (its CMC symbol). */
+  stock?: string;
+  chainId: number;
+  tokenAddress: string;
+  amountUsd: number;
+  account: string;
+};
+
+export async function quoteWrapperBuy(input: BuyQuoteInput): Promise<BuyQuoteState> {
+  if (!isOpen("cmc")) notFound();
+  const { chainId, tokenAddress, amountUsd, account, stock } = input ?? ({} as BuyQuoteInput);
+  const chain = typeof chainId === "number" ? buyChain(chainId) : null;
+  if (!chain || typeof tokenAddress !== "string" || !ADDRESS_RE.test(tokenAddress)) return { status: "error", message: "This wrapper cannot be bought here." };
+  if (typeof account !== "string" || !ADDRESS_RE.test(account)) return { status: "error", message: "Connect a wallet first." };
+  if (!isBuyAmount(amountUsd)) return { status: "error", message: "Pick one of the amounts on the card." };
+
+  const measured = await getWrapperScreen();
+  if (measured.kind !== "screen") return { status: "error", message: "Buying is not available right now." };
+  const screen = measured.screen;
+  if (stock !== undefined && stock !== screen.asset.symbol) return { status: "error", message: "The list changed. Reload the page." };
+  const row = screen.rows.find((r) => r.chainId === chainId && r.address.toLowerCase() === tokenAddress.toLowerCase());
+  if (!row) return { status: "error", message: "This wrapper cannot be bought here." };
+
+  if (!takeQuoteSlot()) return { status: "error", message: "Many quotes were asked for just now. Try again in a minute." };
+
+  try {
+    const lifiKey = lifiApiKey();
+    const quote = await createLifiBuyQuoter(lifiKey ? { apiKey: lifiKey } : {})({
+      chainId: chain.id,
+      tokenAddress: getAddress(row.address),
+      amount: parseUnits(String(amountUsd), chain.usdc.decimals).toString(),
+      account: getAddress(account),
+    });
+    const minTokens = Number(formatUnits(BigInt(quote.receive.minAmount), quote.receive.decimals));
+    const short = minShortFraction(minTokens, screen.referencePriceUsd, amountUsd);
+    if (!(short * 100 <= MAX_MIN_SHORT_PCT)) {
+      return { status: "error", message: `LI.FI's route could deliver more than ${MAX_MIN_SHORT_PCT}% less than CoinMarketCap's price for the stock. Try another wrapper.` };
+    }
+    return { status: "ready", quote, referencePriceUsd: screen.referencePriceUsd, minValueUsd: minTokens * screen.referencePriceUsd, spendUsd: amountUsd };
+  } catch (err) {
+    console.error("cmc buy quote failed", err instanceof Error ? err.message : err);
+    if (err instanceof NoRouteError) return { status: "error", message: "LI.FI has no route for this amount right now. Try another amount or wrapper." };
+    if (err instanceof BuyQuoteMismatchError) return { status: "error", message: "LI.FI's answer did not match this buy, so it was not shown. Try again." };
+    return { status: "error", message: "LI.FI did not answer. Try again in a moment." };
   }
 }

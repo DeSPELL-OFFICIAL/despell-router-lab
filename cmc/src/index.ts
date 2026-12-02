@@ -6,6 +6,8 @@ export { groupWrappers } from "./wrappers.ts";
 export type { Wrapper, Listing } from "./wrappers.ts";
 export { createLifiQuoter, parseLifiQuote, NoRouteError, UnsupportedChainError, QuoteFailedError, QuoteIncompleteError } from "./lifi.ts";
 export type { RouteQuote, RouteQuoter, QuoteRequest } from "./lifi.ts";
+export { createLifiBuyQuoter, parseBuyQuote, BuyQuoteMismatchError, LIFI_DIAMOND, BUY_SLIPPAGE } from "./buy-quote.ts";
+export type { BuyQuote, BuyQuoter, BuyQuoteRequest, BuyToken } from "./buy-quote.ts";
 export { rankWrappers, DEFAULT_MAX_PREMIUM_PCT, DEFAULT_TIE_USD, BEST_MAX_DISCOUNT_PCT } from "./rank.ts";
 export type { RankedWrapper, RankOutput, QuoteOutcome, Unavailable, BestBlocked } from "./rank.ts";
 export { compareWrappers, MAX_SPEND_USD } from "./compare.ts";

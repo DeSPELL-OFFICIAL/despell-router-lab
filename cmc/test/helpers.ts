@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { CmcEnvelope, CryptoInfoData, RwaQuotesLatestData } from "../src/cmc.ts";
+import type { LifiBuyQuoteResponse } from "../src/buy-quote.ts";
 import type { LifiQuoteResponse } from "../src/lifi.ts";
 
 const dir = new URL("./fixtures/", import.meta.url);
@@ -10,6 +11,8 @@ export const rwaQuotesNvda = () => load<CmcEnvelope<RwaQuotesLatestData>>("cmc-r
 export const cryptoInfoNvda = () => load<CmcEnvelope<CryptoInfoData>>("cmc-crypto-info-nvda.json");
 /** Recorded LI.FI quote: 100 USDC -> NVDAx on Ethereum (2026-11-25T17:06Z). */
 export const lifiQuoteNvdax = () => load<LifiQuoteResponse>("lifi-quote-usdc-nvdax-ethereum.json");
+/** Recorded LI.FI buy quote: 1 USDC -> NVDAc on Base for LI.FI's docs example address, route-wide slippage (2026-12-02T16:44Z). */
+export const lifiBuyQuoteNvdac = () => load<LifiBuyQuoteResponse>("lifi-quote-buy-usdc-nvdac-base.json");
 
 export interface SeenRequest {
   url: URL;

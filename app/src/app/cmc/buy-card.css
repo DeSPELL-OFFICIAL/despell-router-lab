@@ -1,0 +1,5 @@
+/* The /cmc buy card (buy-card.tsx): amount chips, the signing card, one note. */
+.cmc-buy-panel { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; width: 100%; max-width: 480px; }
+.cmc-buy-panel .lab-intent:disabled { opacity: 0.5; cursor: not-allowed; }
+.cmc-buy-card { width: 100%; }
+.cmc-buy-alt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
