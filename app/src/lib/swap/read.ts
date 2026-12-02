@@ -12,6 +12,7 @@ import {
 import { simulateCalls } from "viem/actions";
 import { erc20Abi, mockMintAbi, permit2Abi, quoterV2Abi, stateViewAbi, swapRouter02Abi, v4PoolManagerSwapEvent, v4QuoterAbi, wethWithdrawalEvent } from "./abi";
 import { nativeCoin, tokenIn, wrappedNative, X_LAYER_ID, type BaseSepoliaSwap, type SwapChain, type V4Pool } from "./chains";
+import { fmtUnits } from "./format";
 import { ROUTER_KEEPS_OUTPUT, type Quote, type Step, type SwapPlan, type WalletState } from "./plan";
 
 /*
@@ -74,7 +75,8 @@ export async function readQuote(client: PublicClient, chain: SwapChain, amountIn
     return { chainId: chain.id, amountIn, expectedOut: best.expectedOut, block, at: Date.now(), lpFee: best.lpFee, pool: best.pool.id };
   }
   if (chain.id === X_LAYER_ID) {
-    if (amountIn > chain.maxAmountIn) throw new Error(`${amountIn} ${chain.tokenIn.symbol} units is above the ${chain.name} limit of ${chain.maxAmountIn}`);
+    const t = chain.tokenIn;
+    if (amountIn > chain.maxAmountIn) throw new Error(`${fmtUnits(amountIn, t.decimals, 6)} ${t.symbol} is above the ${chain.name} limit of ${fmtUnits(chain.maxAmountIn, t.decimals, 6)} ${t.symbol}`);
     // QuoterV2 runs the swap through Factory.getPool(tokenIn, wrapped, fee), the listed pool, and reports what it pays.
     const { result } = await client.simulateContract({
       address: chain.quoterV2,

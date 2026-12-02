@@ -10,6 +10,7 @@ import {
   v4Take,
 } from "./abi";
 import { maxAmountIn, targets, tokenIn, v4Pool, wrappedNative, type BaseSepoliaSwap, type SwapChain, type V3Chain, type V4Pool } from "./chains";
+import { fmtUnits } from "./format";
 
 /*
   The quote object. One plan holds the quote the card shows and the exact
@@ -183,7 +184,10 @@ export function buildPlan({ chain, quote, wallet: given, nowSec, slippageBps = S
   if (quote.chainId !== chain.id) throw new Error("Quote is for another chain");
   if (quote.amountIn <= 0n || quote.expectedOut <= 0n) throw new Error("Empty quote");
   const cap = maxAmountIn(chain);
-  if (cap !== null && quote.amountIn > cap) throw new Error(`Amount above the ${chain.name} limit of ${cap} ${tokenIn(chain).symbol} units`);
+  if (cap !== null && quote.amountIn > cap) {
+    const t = tokenIn(chain);
+    throw new Error(`${fmtUnits(quote.amountIn, t.decimals, 6)} ${t.symbol} is above the ${chain.name} limit of ${fmtUnits(cap, t.decimals, 6)} ${t.symbol}`);
+  }
   const minOut = minOutFor(quote.expectedOut, slippageBps);
   if (minOut <= 0n) throw new Error("Minimum received rounds to zero");
   const deadline = nowSec + DEADLINE_SECONDS;

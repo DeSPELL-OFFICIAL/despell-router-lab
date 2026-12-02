@@ -126,7 +126,7 @@ describe("X Layer plan", () => {
   });
 
   it("refuses to build a plan above 20 USD₮0, and builds one at 20", () => {
-    expect(() => buildPlan({ chain: X, quote: quote(20_000_001n), wallet, nowSec: NOW })).toThrow("above the X Layer limit");
+    expect(() => buildPlan({ chain: X, quote: quote(20_000_001n), wallet, nowSec: NOW })).toThrow("20.000001 USD₮0 is above the X Layer limit of 20 USD₮0");
     expect(buildPlan({ chain: X, quote: quote(20_000_000n, OUT * 20n), wallet, nowSec: NOW }).amountIn).toBe(20_000_000n);
   });
 
@@ -148,7 +148,7 @@ describe("X Layer plan", () => {
         { kind: "swap", tx: { to: X.swapRouter02, data: encodeFunctionData({ abi: SR02, functionName: "multicall", args: [BigInt(plan.deadline), [swap, unwrap]] }), value: 0n } },
       ],
     };
-    expect(() => decodePlan(X, forged.steps)).toThrow("above the X Layer limit");
+    expect(() => decodePlan(X, forged.steps)).toThrow("swap of 21 USD₮0, above the X Layer limit of 20 USD₮0");
     const v = cardView(stateFor(forged));
     expect(v.check).toMatchObject({ tone: "stop", title: "These transactions do not match the card" });
     expect(canSign({ ...v, sign: { simulation: v.simulation, onSign: () => {} } })).toBe(false);
@@ -219,7 +219,7 @@ describe("readQuote on X Layer", () => {
 
   it("does not quote above the cap", async () => {
     const calls: unknown[] = [];
-    await expect(readQuote(client(calls), X, 20_000_001n)).rejects.toThrow("above the X Layer limit");
+    await expect(readQuote(client(calls), X, 20_000_001n)).rejects.toThrow("20.000001 USD₮0 is above the X Layer limit of 20 USD₮0");
     expect(calls).toHaveLength(0);
   });
 });

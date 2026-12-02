@@ -1,6 +1,7 @@
 import { decodeAbiParameters, decodeFunctionData, getAddress, isAddressEqual, numberToHex, type Address, type Hex } from "viem";
 import { erc20Abi, permit2Abi, swapRouter02Abi, universalRouterAbi, v4ExactInSingle, v4SettleAll, v4SwapInput, v4Take } from "./abi";
 import { maxAmountIn, tokenIn, wrappedNative, type SwapChain, type V3Chain } from "./chains";
+import { fmtUnits } from "./format";
 import { ACTION, PERMIT2_EXPIRY_SECONDS, ROUTER_KEEPS_OUTPUT, V4_SWAP, type Step } from "./plan";
 
 /*
@@ -137,7 +138,10 @@ export function decodePlan(chain: SwapChain, steps: readonly Step[]): DecodedPla
   if (swaps.length !== 1 || decoded[decoded.length - 1].kind !== "swap") fail("a plan ends in exactly one swap");
   const swap = swaps[0];
   const cap = maxAmountIn(chain);
-  if (cap !== null && swap.amountIn > cap) fail(`swap of ${swap.amountIn}, above the ${chain.name} limit of ${cap}`);
+  if (cap !== null && swap.amountIn > cap) {
+    const t = tokenIn(chain);
+    fail(`swap of ${fmtUnits(swap.amountIn, t.decimals, 6)} ${t.symbol}, above the ${chain.name} limit of ${fmtUnits(cap, t.decimals, 6)} ${t.symbol}`);
+  }
   // Every approval is for this swap's token and amount, and goes to the contract the swap uses.
   for (const d of decoded) {
     if (d.kind === "approve") {
