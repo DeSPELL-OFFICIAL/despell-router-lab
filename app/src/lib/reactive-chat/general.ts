@@ -37,7 +37,7 @@ const POOL_NAME = /\b[Pp]ool\s*#?\s*\d{1,4}\b|\b[Pp]ool\s+[A-Z](?![A-Za-z])|풀\
 const NUMBER = /\p{N}|0x/iu;
 /** A count of pools, swaps or fees in words: only a read knows how many there are. */
 const COUNTED =
-  /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|both|several|many|few|couple of)\s+(?:of\s+the\s+)?(?:pools?|swaps?|fees?|marks?|trades?)\b|(?<![가-힣])(?:두|세|네|여러|몇)\s*(?:개의?\s*)?(?:풀|스왑|거래)|풀\s*(?:이|은|는|가)?\s*(?:두|세|네|여러)\s*개|둘\s*다/iu;
+  /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|both|several|many|few|couple of)\s+(?:of\s+the\s+)?(?:pools?|swaps?|fees?|marks?|trades?)\b|(?<![가-힣])(?:두|세|네|여러|몇)\s*(?:개의?\s*)?(?:풀|스왑|거래)|풀\s*(?:(?:이|은|는|가)\s*)?(?:두|세|네|여러)\s*개|둘\s*다/iu;
 const LINK = /\bhttps?:|\bwww\.|\b[a-z0-9-]+\.(?:com|io|xyz|org|net|example|app|dev|co|ai|me|link|ly)\b/iu;
 /** Letters other than Korean and English, accented Latin, private-use marks. */
 const OTHER_LETTERS = /[^\p{Script=Latin}\p{Script=Hangul}\P{L}]|[À-ɏḀ-ỿ]|\p{Co}/u;

@@ -452,6 +452,22 @@ describe("/api/reactive/chat", () => {
       expect(topicOf(q), q).toBe(topic);
     }
     for (const w of Object.values(EXPLAIN).filter((w) => w !== HELP)) for (const t of [w.en, w.ko]) for (const code of ["letters", "link", "time", "number", "pool-name", "transaction", "past", "simulated"]) expect(generalProblems(t), t).not.toContain(code);
+    // Reopening a marked pool is the test, not opening a new one; the test network is not the test.
+    for (const [q, topic] of [["How do I reopen a pool?", "test"], ["How do I re-open my pool?", "test"], ["풀을 다시 어떻게 열어?", "test"], ["막힌 풀은 다시 열 수 있어?", "test"], ["풀 재개는 어떻게 해?", "test"], ["How do I open a pool?", "open"], ["풀은 어떻게 열어?", "open"], ["시험망이 뭐야?", "platform"], ["시험 망은 어디야?", "platform"], ["테스트넷이 뭐야?", "platform"], ["시험은 어떻게 하는 거야?", "test"]] as const)
+      expect(topicOf(q), q).toBe(topic);
+    // What the explanations leave out is not a rule: the test costs its sender gas, a Blocked pool is the operator's alone, and opening a pool or changing its fee carries the watch fee.
+    expect(EXPLAIN.test.ko).not.toMatch(/돈이 들지/u);
+    expect(EXPLAIN.test.en).not.toMatch(/no funds/u);
+    for (const [t, gas] of [[EXPLAIN.test.en, /gas/u], [EXPLAIN.test.ko, /가스/u]] as const) expect(t).toMatch(gas);
+    for (const w of [EXPLAIN.test, EXPLAIN.platform]) {
+      expect(w.en).toMatch(/Blocked pool[^.]*operator/u);
+      expect(w.ko).toMatch(/Blocked 풀[^.]*운영자/u);
+    }
+    for (const w of [EXPLAIN.narrowed, EXPLAIN.platform]) for (const t of [w.en, w.ko]) expect(t, t).not.toMatch(/only by passing|통과해야만/u);
+    for (const w of [EXPLAIN.open, EXPLAIN.platform]) {
+      expect(w.en).toMatch(/Opening a pool and changing its fee each carry a small watch fee in ETH/u);
+      expect(w.ko).toMatch(/풀을 열 때와 수수료를 바꿀 때마다[^.]*ETH 감시 수수료/u);
+    }
     // No answer from the model, or one that failed: the explanation, not "send it again".
     const silent = await answer(await handleReactiveChat(ask("What does Narrowed mean?"), deps({ model: modelWords("") })));
     expect(silent.text).toBe(EXPLAIN.narrowed.en);

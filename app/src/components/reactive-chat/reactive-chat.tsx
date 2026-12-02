@@ -11,6 +11,7 @@ import { SwapPanel } from "@/components/reactive/swap-panel";
 import type { RunOutcome } from "@/lib/reactive/run";
 import type { ReactiveUIMessage } from "@/lib/reactive-chat/server";
 import type { Card, ToolName } from "@/lib/reactive-chat/tools";
+import { generalLine } from "./general-line";
 import styles from "./reactive-chat.module.css";
 
 /*
@@ -197,9 +198,7 @@ export function ReactiveChat() {
               if (p.type === "data-general") {
                 return (
                   <p key={i} className={`${styles.line} ${styles.general}`} data-row="general">
-                    {p.data.replaced
-                      ? "Not read from the chain: the model's words were set aside, and this is the chat's own line."
-                      : "Not read from the chain: a general answer from the model."}
+                    {generalLine(p.data)}
                   </p>
                 );
               }

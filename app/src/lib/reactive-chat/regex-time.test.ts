@@ -46,6 +46,14 @@ describe("the time the regexes take", () => {
     }
   });
 
+  it("reads a count of pools in Korean in one pass: the model's words after \"풀\" and many spaces", () => {
+    // Two spaces read one after the other made this square: 72 ms at 8000 characters, so a second at 40000.
+    const t = "풀" + " ".repeat(40_000) + "두";
+    expect(ms(() => generalProblems(t, t))).toBeLessThan(150);
+    expect(generalProblems("풀이 두 개 있어요.")).toContain("number");
+    expect(generalProblems("풀 두 개가 있어요.")).toContain("number");
+  });
+
   it("is not spent on a message over the limit: that is refused first", async () => {
     const reads = fakeReads();
     let asked = 0;
