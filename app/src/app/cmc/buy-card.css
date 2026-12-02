@@ -3,3 +3,9 @@
 .cmc-buy-panel .lab-intent:disabled { opacity: 0.5; cursor: not-allowed; }
 .cmc-buy-card { width: 100%; }
 .cmc-buy-alt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+/* On a narrow card a row's note takes the line below its value (under the value, not the label) instead of running
+   into a long amount. Same idea as the HSK card's rows (hsk.css). */
+@media (max-width: 480px) {
+  .cmc-buy-card .ds-flow:has(> .ds-flow-u) { flex-wrap: wrap; row-gap: 0; }
+  .cmc-buy-card .ds-flow > .ds-flow-u { flex: 1 0 calc(100% - 74px); margin-left: 74px; padding-bottom: 6px; text-align: left; white-space: normal; }
+}
