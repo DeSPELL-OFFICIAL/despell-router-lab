@@ -144,16 +144,26 @@ export async function readHistory(src: HistorySource, at: HistoryPlaces): Promis
       gaps.push(`${what} on Base Sepolia (${why(e)})`);
       return null;
     });
+  // Lasna is read alongside Base Sepolia's lists, so a slow Lasna answer and its second try fit in the read's time.
+  const lasna = src.lasna;
+  const lasnaRead = lasna
+    ? (async () => {
+        const h = await lasna.head();
+        return { h, logs: await readLogs(lasna.getLogs, { address: at.reflex, topics: [] }, at.lasnaFromBlock, h, lasna.window) };
+      })().then(
+        (got) => ({ ok: true as const, ...got }),
+        (e: unknown) => ({ ok: false as const, e }),
+      )
+    : null;
   const [hookL, guardL, testerL] = await Promise.all([base(at.hook, "fee changes"), base(at.guard, "marks"), base(at.tester, "tests")]);
   let lasnaHead: bigint | null = null;
   let reflexL: RawLog[] | null = null;
-  if (src.lasna) {
-    try {
-      lasnaHead = await src.lasna.head();
-      reflexL = await readLogs(src.lasna.getLogs, { address: at.reflex, topics: [] }, at.lasnaFromBlock, lasnaHead, src.lasna.window);
-    } catch (e) {
-      gaps.push(`reactions on Reactive Lasna (${why(e)})`);
-    }
+  if (lasnaRead) {
+    const got = await lasnaRead;
+    if (got.ok) {
+      lasnaHead = got.h;
+      reflexL = got.logs;
+    } else gaps.push(`reactions on Reactive Lasna (${why(got.e)})`);
   } else gaps.push("reactions on Reactive Lasna (not read)");
   const marks = guardL ? markLogs(guardL) : [];
   const changes = hookL ? pairChanges(feeLogs(hookL), reflexL ? reflexLogs(reflexL) : [], marks) : [];

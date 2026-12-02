@@ -1,7 +1,7 @@
 import { encodeAbiParameters, encodeEventTopics, pad, parseAbiParameters, type Hex } from "viem";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { hookAbi } from "./abi";
-import { indexLogs, loadHistory, type Fetch } from "./history-source";
+import { indexLogs, loadHistory, readAll, sharedHistory, type Fetch } from "./history-source";
 import { HOOK, PLATFORM } from "./fixture";
 import { LASNA_LOG_WINDOW, LASNA_RPCS } from "./rpc";
 
@@ -73,5 +73,64 @@ describe("the history read", () => {
     expect(asked.length).toBeLessThanOrEqual(49);
     expect(answer.history.read.reactions).toBe(true);
     expect(answer.history.gaps).toEqual([`reactions on Reactive Lasna before block ${start} (not read)`]);
+  });
+});
+
+/** A Base Sepolia that answers with no logs, and a Lasna whose node answers as `lasna` says, call by call. */
+function chain(lasna: (call: number) => "answers" | "times out") {
+  const asked = { lasna: 0 };
+  const lasnaHead = PLATFORM.lasnaFromBlock + 10n;
+  const fetcher: Fetch = async (url, init) => {
+    if (!init?.body) return reply({}, 429);
+    const { method } = JSON.parse(String(init.body)) as { method: string };
+    if (LASNA_RPCS.includes(url)) {
+      if (lasna(asked.lasna++) === "times out") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      return reply({ jsonrpc: "2.0", id: 1, result: method === "eth_blockNumber" ? `0x${lasnaHead.toString(16)}` : [] });
+    }
+    return reply({ jsonrpc: "2.0", id: 1, result: method === "eth_blockNumber" ? "0x64" : [] });
+  };
+  return { fetcher, asked };
+}
+
+describe("Lasna's one node", () => {
+  it("is asked a second time when its first answer does not come", async () => {
+    const { fetcher, asked } = chain((call) => (call % 2 === 0 ? "times out" : "answers"));
+    const answer = await loadHistory(PLATFORM, fetcher, () => 7);
+    if (!answer.ok) throw new Error(answer.why);
+    expect(asked.lasna).toBe(4);
+    expect(answer.history.read.reactions).toBe(true);
+    expect(answer.history.gaps).toEqual([]);
+    expect(readAll(answer)).toBe(true);
+  });
+  it("is not read after two tries, and the rest of the history still is", async () => {
+    const { fetcher, asked } = chain(() => "times out");
+    const answer = await loadHistory(PLATFORM, fetcher, () => 7);
+    if (!answer.ok) throw new Error(answer.why);
+    expect(asked.lasna).toBe(2);
+    expect(answer.history.read).toEqual({ fees: true, marks: true, tests: true, reactions: false });
+    expect(answer.history.gaps).toEqual(["reactions on Reactive Lasna (The operation was aborted due to timeout)"]);
+    expect(readAll(answer)).toBe(false);
+  });
+});
+
+describe("the shared read", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("keeps a read without Lasna for 10 s and a whole read for 30 s", async () => {
+    let lasna: "answers" | "times out" = "times out";
+    const { fetcher } = chain(() => lasna);
+    vi.stubGlobal("fetch", fetcher);
+    let now = 1_000_000;
+    const at = { ...PLATFORM, fromBlock: 2n };
+    const first = await sharedHistory(at, () => now);
+    expect(readAll(first)).toBe(false);
+    lasna = "answers";
+    now += 9_000;
+    expect(await sharedHistory(at, () => now)).toBe(first);
+    now += 2_000;
+    const second = await sharedHistory(at, () => now);
+    expect(readAll(second)).toBe(true);
+    lasna = "times out";
+    now += 29_000;
+    expect(await sharedHistory(at, () => now)).toBe(second);
   });
 });
