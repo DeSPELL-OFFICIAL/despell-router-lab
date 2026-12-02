@@ -7,7 +7,7 @@ import { CHANGE_KINDS, DECISIONS, FAMILIES, LANES, STAGES } from "@despell-lab/x
   what that value means.
 */
 
-export type PinRow = { pins: string; name: string; bits: string; value: string; meaning: string };
+export type PinRow = { pins: string; name: string; bits: string; value: string; meaning: string; /** What this value was read from, on the live page. */ read?: string };
 
 const field = (vector: number, pin: number, width: number) => (vector >>> pin) & ((1 << width) - 1);
 const bits = (vector: number, pin: number, width: number) => field(vector, pin, width).toString(2).padStart(width, "0");
@@ -48,8 +48,13 @@ function flagRow(vector: number, f: Flag): PinRow {
   return { pins: String(f.pin), name: f.name, bits: on ? "1" : "0", value: on ? "yes" : "no", meaning: f.meaning };
 }
 
-/** One row per input field, read from `vector` (pin i = bit i). */
-export function inputRows(vector: number): PinRow[] {
+/** One row per input field, read from `vector` (pin i = bit i), with `reasons` by row name when given. */
+export function inputRows(vector: number, reasons?: Readonly<Record<string, string>>): PinRow[] {
+  const rows = inputRowsOf(vector);
+  return reasons ? rows.map((row) => ({ ...row, read: reasons[row.name] ?? "" })) : rows;
+}
+
+function inputRowsOf(vector: number): PinRow[] {
   const stage = field(vector, PIN.stage, 3);
   const decision = field(vector, PIN.decision, 2);
   const family = field(vector, PIN.family, 2);
