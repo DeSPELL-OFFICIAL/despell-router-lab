@@ -60,9 +60,18 @@ describe("isRateLimited", () => {
     }
   });
 
+  it("is HTTP 429 whatever JSON-RPC code its body carries (viem throws that as RpcRequestError with the status)", () => {
+    for (const code of [-32000, -32603, 26]) {
+      const limited = new RpcRequestError({ url: URL_, body: {}, error: { code, message: "too many requests" }, status: 429 });
+      expect(isRateLimited(limited)).toBe(true);
+      expect(isRateLimited(new BaseError("Simulation failed.", { cause: limited }))).toBe(true);
+    }
+  });
+
   it("is not a refusal, another HTTP status, or a plain error", () => {
     expect(isRateLimited(http403())).toBe(false);
     expect(isRateLimited(refused())).toBe(false);
+    expect(isRateLimited(new RpcRequestError({ url: URL_, body: {}, error: { code: -32601, message: "rpc method is not whitelisted" }, status: 403 }))).toBe(false);
     expect(isRateLimited(new Error("429"))).toBe(false);
   });
 });
@@ -119,19 +128,19 @@ describe("onSimulationRpcs", () => {
     }
   });
 
-  it("throws the card's own errors at once, without asking another RPC", async () => {
+  it("throws errors that are not viem's at once, without asking another RPC", async () => {
     const r = recorder();
-    const cap = new Error("21 USD₮0 is above the X Layer limit of 20 USD₮0");
+    const notViem = new Error("step 3 has no decoder");
     await expect(
       onSimulationRpcs(
         [clientA, clientB],
         async (c) => {
           r.asked.push(nameOf(c));
-          throw cap;
+          throw notViem;
         },
         r.sleep,
       ),
-    ).rejects.toBe(cap);
+    ).rejects.toBe(notViem);
     expect(r.asked).toEqual(["A"]);
   });
 
@@ -168,8 +177,8 @@ describe("onSimulationRpcs over real HTTP", () => {
         const { id, method } = JSON.parse(raw) as { id: number; method: string };
         methods.push(method);
         const { status, body } = answer(method);
-        res.writeHead(status, { "content-type": "application/json" });
-        res.end(JSON.stringify(status === 200 ? { jsonrpc: "2.0", id, ...(body as object) } : body));
+        res.writeHead(status, { "content-type": typeof body === "string" ? "text/plain" : "application/json" });
+        res.end(typeof body === "string" ? body : JSON.stringify(status === 200 ? { jsonrpc: "2.0", id, ...(body as object) } : body));
       });
     });
     servers.push(server);
@@ -187,8 +196,14 @@ describe("onSimulationRpcs over real HTTP", () => {
         ? { status: 200, body: { result: "0x5f5e100" } }
         : { status: 200, body: { error: { code: -32601, message: "not here" } } };
 
-  it("waits on HTTP 429, asks again, then runs the whole read on the next RPC", async () => {
-    const limited = await serve(() => ({ status: 429, body: { jsonrpc: "2.0", id: 1, error: { code: -32005, message: "rate limited" } } }));
+  // HTTP 429 with a JSON-RPC body (viem: RpcRequestError, status 429), with another code in it, and with a plain body
+  // (viem: HttpRequestError).
+  it.each([
+    ["-32005 in the body", { jsonrpc: "2.0", id: 1, error: { code: -32005, message: "rate limited" } }],
+    ["-32000 in the body", { jsonrpc: "2.0", id: 1, error: { code: -32000, message: "too many requests" } }],
+    ["a plain body", "Too Many Requests"],
+  ])("waits on HTTP 429 with %s, asks again, then runs the whole read on the next RPC", async (_, body) => {
+    const limited = await serve(() => ({ status: 429, body }));
     const next = await serve(answers);
     const r = recorder();
     expect(await onSimulationRpcs([limited.client, next.client], read, r.sleep)).toEqual({ block: 77_454_410n, gasPrice: 100_000_000n });

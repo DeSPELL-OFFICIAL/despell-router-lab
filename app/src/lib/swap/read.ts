@@ -18,8 +18,9 @@ import { onSimulationRpcs } from "./simulation-rpcs";
 
 /*
   Everything the card reads from a chain. Reads only: nothing here signs or
-  sends. Quotes and simulations run on the chain's public RPC (on X Layer,
-  the ones that serve eth_simulateV1: simulation-rpcs.ts).
+  sends. Everything runs on the chain's public RPC, except X Layer's
+  simulations, which run on the RPCs that serve eth_simulateV1
+  (simulation-rpcs.ts). X Layer quotes stay on X Layer's own RPC.
 */
 
 /** Address that only ever appears in read-only simulations (no key exists for it). */
@@ -161,7 +162,8 @@ export type Simulation =
  * RPCs sit behind load balancers, and a node a block behind would not see that approval yet.
  *
  * `rpcs`: one client, or the simulation RPCs to try in order (simulation-rpcs.ts). Each runs the whole
- * simulation on its own; it only fails to run when every one of them failed.
+ * simulation on its own; it only fails to run when every one of them failed. A rate-limited RPC is asked again
+ * after short waits, on every chain, so a single client also gets those waits (1.4 s at most).
  */
 export async function simulatePlan(rpcs: PublicClient | readonly PublicClient[], chain: SwapChain, plan: SwapPlan, from = 0, minBlock?: bigint): Promise<Simulation> {
   const steps: readonly Step[] = plan.steps.slice(from);

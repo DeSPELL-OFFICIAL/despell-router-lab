@@ -1,4 +1,4 @@
-import { BaseError, createPublicClient, http, HttpRequestError, type PublicClient } from "viem";
+import { BaseError, createPublicClient, http, HttpRequestError, RpcRequestError, type PublicClient } from "viem";
 import { xLayer } from "viem/chains";
 import { X_LAYER_ID, type SwapChain } from "./chains";
 
@@ -45,11 +45,19 @@ export function simulationClients(chain: SwapChain, page: PublicClient | undefin
   return xLayerClients;
 }
 
-/** HTTP 429, or a JSON-RPC rate-limit code (429, -32005 limit exceeded, -32007 request limit). */
+/**
+ * HTTP 429, or a JSON-RPC rate-limit code (429, -32005 limit exceeded, -32007 request limit). viem keeps the HTTP
+ * status on HttpRequestError and, when the 429's body is a JSON-RPC error, on RpcRequestError; that body may carry
+ * any code (-32000, for one).
+ */
 export function isRateLimited(error: unknown): boolean {
   return (
     error instanceof BaseError &&
-    error.walk((e) => (e instanceof HttpRequestError && e.status === 429) || [429, -32005, -32007].includes((e as { code?: unknown }).code as number)) !== null
+    error.walk(
+      (e) =>
+        ((e instanceof HttpRequestError || e instanceof RpcRequestError) && e.status === 429) ||
+        [429, -32005, -32007].includes((e as { code?: unknown }).code as number),
+    ) !== null
   );
 }
 

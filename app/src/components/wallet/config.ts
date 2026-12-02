@@ -8,7 +8,8 @@ import { injected } from "wagmi/connectors";
   SDKs, so the app ships no third-party wallet code and needs no project id.
 
   Reads (quotes, balances, simulations, receipts) go to each chain's public
-  RPC; transactions go through the user's wallet.
+  RPC, except X Layer's simulations (lib/swap/simulation-rpcs.ts);
+  transactions go through the user's wallet.
 */
 
 /*
