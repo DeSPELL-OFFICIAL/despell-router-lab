@@ -7,8 +7,8 @@ import {ICallbackProxy} from "@platform/WatchTank.sol";
 import {PlatformConfig} from "./PlatformConfig.sol";
 
 /// @notice Adds ETH to PoolGuardV2's callback reserves at Reactive's proxy on Base Sepolia (1 transaction). The proxy
-///         pays any debt first. The operator's way to keep marks coming when the guard's share of the watch fees is
-///         short (platform-interface.md, The numbers).
+///         pays any debt first. An operator's top-up: the guard's share of the watch fees already covers about 14
+///         times today's callback cost (platform-interface.md, The numbers).
 /// @dev forge script script/platform/FundGuard.s.sol --sig "fund(address,uint256)" <guard> <wei> --rpc-url base_sepolia
 ///      (without --broadcast it only simulates; with it, run through ../scripts/with-key.mjs).
 contract FundGuard is PlatformConfig {
