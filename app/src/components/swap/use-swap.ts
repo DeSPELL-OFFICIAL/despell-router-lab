@@ -217,8 +217,8 @@ export function useSwap(
         nonceOf: (hash) => client.getTransaction({ hash }).then((t) => t.nonce),
         stopReason: () => (!alive.current ? "the card was closed" : (gateStopReason(gateRef.current) ?? poolStopReason(plan))),
         // The page's check read again, then (Base Sepolia) the pools left out. The fresh gate does not replace `gate`:
-        // both must be "ok".
-        freshCheck: freshCheckFor(recheckGateRef.current, chain.dex === "uniswap-v4" && recheckRef.current ? () => freshPoolCheck(plan) : undefined),
+        // both must be "ok". The ref is read before each transaction, so the page's latest function is the one asked.
+        freshCheck: freshCheckFor(() => recheckGateRef.current, chain.dex === "uniswap-v4" && recheckRef.current ? () => freshPoolCheck(plan) : undefined),
         onPhase: (p) => {
           if (alive.current) setPhase(p);
         },
