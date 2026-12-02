@@ -163,6 +163,12 @@ export const STEP_WHAT: Record<StepId, string> = {
   retest: "After a quiet time, the same test opens it again.",
 };
 
+/** The line under a step the chain cannot vouch for. */
+export function unknownWhat(id: StepId): string {
+  // The refused swap reverts, and a reverted transaction leaves no log: only the browser that sent it knows its hash.
+  return id === "refuse" ? "Not on record in this browser: a refused swap leaves no log on the chain." : "Not confirmed from the chain's recent logs.";
+}
+
 /** The line under a waiting mark: how long it has been. Never a promise. */
 export function markWaitLine(secondsSinceChange: number | null): string {
   if (secondsSinceChange === null) return "No mark yet.";

@@ -1,3 +1,4 @@
+import { isHash, type Hex } from "viem";
 import type { SignCardProps } from "@/components/sign-card/sign-card";
 import { fmtEth, fmtFee, fmtUsdc } from "@/lib/swap/format";
 import type { ContestGate } from "@/lib/swap/view";
@@ -268,12 +269,52 @@ export function ownerGate(board: Board | null, failing: boolean, nowMs: number, 
 export const chainNow = (board: Board | null, nowMs: number) => (board ? board.timestamp + Math.max(0, Math.floor((nowMs - board.receivedAt) / 1000)) : 0);
 
 /**
- * Whether the visitor has seen a swap refused through the mark of the raise they are on. `seenAt` is the hook's change
- * number stored when they saw it; while the fee is still high the raise is the newest change, after the restore the one
- * before it.
+ * What this browser stores when the visitor moves past the refused swap: the hook's change number then, and the hash of
+ * the swap when they sent it ("<change>" or "<change> <hash>"). A record without a hash: they stopped at the simulation.
+ */
+export function refusalRecord(change: number, hash: Hex | null): string {
+  return hash ? `${change} ${hash}` : String(change);
+}
+
+function readRecord(seenAt: string | null): { change: number; hash: Hex | null } | null {
+  if (seenAt === null) return null;
+  const [change, hash] = seenAt.split(" ");
+  const n = Number(change);
+  if (!change || !Number.isFinite(n)) return null;
+  return { change: n, hash: hash && isHash(hash) ? hash : null };
+}
+
+/**
+ * Whether the visitor has seen a swap refused through the mark of the raise they are on. `seenAt` is the record stored
+ * when they saw it; while the fee is still high the raise is the newest change, after the restore the one before it.
  */
 export function refusalSeen(pool: Pool | null, feeCap: number, seenAt: string | null): boolean {
-  if (!pool || seenAt === null) return false;
+  const r = readRecord(seenAt);
+  if (!pool || !r) return false;
   const raise = pool.lpFee > feeCap ? pool.change : pool.change - 1;
-  return Number(seenAt) >= raise;
+  return r.change >= raise;
+}
+
+/** The swap the visitor sent to be refused through that raise's mark, when this browser stored one. */
+export function refusalHash(pool: Pool | null, feeCap: number, seenAt: string | null): Hex | null {
+  return refusalSeen(pool, feeCap, seenAt) ? (readRecord(seenAt)?.hash ?? null) : null;
+}
+
+/**
+ * The finished card's sentence, saying of the refused swap only what the chain showed: refused once the swap's receipt
+ * reads reverted, "sent, not confirmed" while it has not been read, refused in simulation when nothing was sent. With
+ * no record in this browser the swap is left out: a reverted swap leaves no log to find it by.
+ * `receipt`: the status read from the chain for the stored hash; null while not read.
+ */
+export function finishedLine(seen: boolean, hash: Hex | null, receipt: "success" | "reverted" | null): string {
+  const swap = !seen
+    ? null
+    : hash === null
+      ? "refused a swap in simulation (nothing was sent)"
+      : receipt === "reverted"
+        ? "refused a swap on chain"
+        : receipt === "success"
+          ? "let through a swap sent to it"
+          : "had a swap sent to it (sent, not confirmed: its receipt has not been read)";
+  return `It was marked when its fee jumped, ${swap ? `${swap}, ` : ""}stayed marked when the fee went back, and opened again only after the test passed.`;
 }

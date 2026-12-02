@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fresh, narrowed, OWNER, pool, T } from "./fixture";
-import { FAIR_FEE, HIGH_FEE, lateReasons, markWaitLine, OUTCOMES, outcomeOf, ownerNow, readingProblem, stepStates, type OwnerFacts } from "./owner";
+import { FAIR_FEE, HIGH_FEE, lateReasons, markWaitLine, OUTCOMES, outcomeOf, ownerNow, readingProblem, stepStates, unknownWhat, type OwnerFacts } from "./owner";
+import { finishedLine, refusalHash, refusalRecord, refusalSeen } from "./owner-view";
 
 const passes = { outcome: "Passed", retryAt: null, lossBps: 10 } as const;
 const facts = (over: Partial<OwnerFacts> = {}): OwnerFacts => ({
@@ -116,5 +117,40 @@ describe("a read that keeps failing", () => {
     expect(readingProblem({ ...fine, ownPools: false })).toBeNull();
     expect(readingProblem({ ...fine, ownPools: false, ownFailing: true })).toMatchObject({ title: "Your pools could not be read from the hook's list", next: expect.stringContaining("watch fee") });
     expect(readingProblem({ ...fine, ownPools: false, ownFailing: true, board: false })).toBeNull();
+  });
+});
+
+describe("the refused swap, said only as the chain showed it", () => {
+  const HASH = `0x${"ab".repeat(32)}` as const;
+  const finished = open(3);
+  it("keeps the change it was seen at, and the hash when the swap was sent", () => {
+    expect(refusalRecord(2, null)).toBe("2");
+    expect(refusalRecord(2, HASH)).toBe(`2 ${HASH}`);
+    // Seen through the raise (change 2): counts while the fee is high and after it went back.
+    expect(refusalSeen(closedHigh, 10_000, refusalRecord(2, HASH))).toBe(true);
+    expect(refusalSeen(finished, 10_000, refusalRecord(2, null))).toBe(true);
+    expect(refusalHash(finished, 10_000, refusalRecord(2, HASH))).toBe(HASH);
+    expect(refusalHash(finished, 10_000, refusalRecord(2, null))).toBeNull();
+    // A record from an older raise is not this one's; nothing stored, or something unreadable, is no record.
+    expect(refusalSeen(open(5), 10_000, refusalRecord(2, HASH))).toBe(false);
+    expect(refusalHash(open(5), 10_000, refusalRecord(2, HASH))).toBeNull();
+    expect(refusalSeen(finished, 10_000, null)).toBe(false);
+    expect(refusalSeen(finished, 10_000, "")).toBe(false);
+    expect(refusalSeen(finished, 10_000, "x 0x12")).toBe(false);
+    expect(refusalHash(finished, 10_000, "2 0x12")).toBeNull();
+  });
+  it("says refused only when the swap's receipt reads reverted", () => {
+    expect(finishedLine(true, HASH, "reverted")).toContain("refused a swap on chain");
+    expect(finishedLine(true, HASH, null)).toContain("sent, not confirmed");
+    expect(finishedLine(true, HASH, null)).not.toContain("refused");
+    expect(finishedLine(true, HASH, "success")).toContain("let through a swap");
+    expect(finishedLine(true, null, null)).toContain("refused a swap in simulation (nothing was sent)");
+  });
+  it("leaves the swap out when this browser has no record of it", () => {
+    const line = finishedLine(false, null, null);
+    expect(line).not.toMatch(/swap/);
+    expect(line).toBe("It was marked when its fee jumped, stayed marked when the fee went back, and opened again only after the test passed.");
+    expect(unknownWhat("refuse")).toContain("leaves no log");
+    expect(unknownWhat("first-test")).toBe("Not confirmed from the chain's recent logs.");
   });
 });
