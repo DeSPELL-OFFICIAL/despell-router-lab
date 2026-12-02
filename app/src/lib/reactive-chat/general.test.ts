@@ -88,7 +88,7 @@ describe("a general answer, with nothing read", () => {
     const off = (q: string, t: string) => expect(generalProblems(t, q), `${q} ${t}`).not.toEqual([]);
     const on = (q: string, t: string) => expect(generalProblems(t, q), `${q} ${t}`).toEqual([]);
     for (const [q, t] of [["What is Reactive?", "You have the ETH."], ["What is Reactive?", "All good."], ["What is Reactive?", "The ETH is there."], ["How does it work?", "All good."], ["How do I open a pool?", "Great."], ["시험은 어떻게 하는 거야?", "좋아요."], ["Reactive가 뭐야?", "걱정 마세요."], ["What does Narrowed mean?", "The swap is great."], ["What can you do?", "Nothing to worry about."]] as const) off(q, t);
-    for (const [q, t] of [["What is Reactive?", "Reactive watches pools."], ["What is Reactive?", "리액티브는 풀을 봐요."], ["How does it work?", "PoolGuard marks a pool when its fee changes."], ["이 플랫폼은 어떻게 동작해?", "수수료가 바뀌면 PoolGuard가 풀을 표시해요."], ["시험은 어떻게 하는 거야?", "테스트는 작은 거래를 해 보는 거예요."]] as const) on(q, t);
+    for (const [q, t] of [["What is Reactive?", "Reactive watches pools."], ["Reactive가 뭐야?", "리액티브는 풀을 봐요."], ["How does it work?", "PoolGuard marks a pool when its fee changes."], ["이 플랫폼은 어떻게 동작해?", "수수료가 바뀌면 PoolGuard가 풀을 표시해요."], ["시험은 어떻게 하는 거야?", "테스트는 작은 거래를 해 보는 거예요."]] as const) on(q, t);
   });
 
   it("turns away what is put after an answer of how it works: an outcome, reassurance, money said to be there", () => {
@@ -102,6 +102,19 @@ describe("a general answer, with nothing read", () => {
     for (const [q, t] of [["What are pools?", "There are two pools, both healthy."], ["What are fees?", "Fees are low."], ["How do swaps work?", "Swaps always go well."], ["풀이 뭐야?", "풀이 두 개 있어요."], ["수수료가 바뀌면 어떻게 돼?", "수수료가 낮아요."]] as const)
       expect(generalProblems(t, q), `${q} ${t}`).not.toEqual([]);
     for (const t of ["A pool with a high fee fails the test until its owner lowers it.", "When a fee changes, the pool is marked."]) passes(t);
+  });
+
+  it("turns away an answer not in the question's language, and a promise to look in place of an answer", () => {
+    const codes = (q: string, t: string) => generalProblems(t, q);
+    for (const [q, t] of [["시험은 어떻게 하는 거야?", "I can't check that here. On this platform, a marked pool opens again by passing a test that anyone may send."], ["시험은 어떻게 하는 거야?", "A test opens a marked pool."], ["What is Reactive?", "리액티브는 풀을 봐요."]] as const)
+      expect(codes(q, t), `${q} ${t}`).toContain("language");
+    for (const [q, t] of [
+      ["What happens when a pool changes its fee?", "I'll check how a fee change is handled in the platform."], ["What happens when a pool changes its fee?", "Let me check how a pool's fee change is handled."], ["How does the test work?", "I will look into how the test works."],
+      ["How does the test work?", "I can't check that here."], ["수수료가 바뀌면 어떻게 돼?", "수수료가 바뀌면 어떻게 되는지 확인해 볼게요."], ["시험은 어떻게 하는 거야?", "시험이 어떻게 되는지 알아볼게요."], ["풀은 어떻게 열어?", "풀 여는 법을 찾아보겠습니다."], ["시험은 어떻게 하는 거야?", "여기서는 시험을 확인할 수 없어요."],
+    ] as const)
+      expect(codes(q, t), `${q} ${t}`).toContain("promise");
+    // English names in a Korean answer, and a check that is what a thing does, are fine.
+    for (const [q, t] of [["Reactive가 뭐야?", "Reactive는 Base Sepolia의 PoolGuard와 풀을 봐요."], ["How does the test work?", "The test checks that a small trial trade fills both ways."]] as const) expect(codes(q, t), `${q} ${t}`).toEqual([]);
   });
 
   it("turns away a speed or a time, other letters, links and long answers", () => {

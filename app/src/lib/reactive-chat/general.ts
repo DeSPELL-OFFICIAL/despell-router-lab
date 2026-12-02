@@ -14,6 +14,7 @@
 */
 
 import { koPast } from "./intent";
+import { langOf } from "./reply";
 
 /** One way to write the same words: no zero-width or markdown marks, plain quotes, NFKC digits and letters. */
 export function plain(text: string): string {
@@ -78,6 +79,10 @@ function onTopic(question: string, answer: string): boolean {
   if (asked.length === 0 || PLATFORM.test(q)) return PLATFORM.test(a) || TOPICS.some((re) => re.test(a));
   return asked.some((re) => re.test(a));
 }
+/** A promise to look, or a word that it cannot: no answer at all. */
+const PROMISE =
+  /\b(?:i'll|i will|i'm going to|i am going to|let me|i can't|i cannot|i can not|i'm unable to|i am unable to)\s+(?:go\s+and\s+|now\s+)?(?:check|look|see|find|verify|get back|look into|read|fetch|confirm)\b|\bchecking\s+(?:on|that|it|now)\b|(?:확인|알아|찾아|살펴|조회|체크)(?:해)?\s*(?:볼게|보겠|봐\s*드릴게|드릴게|할게|하겠)|확인할\s*수\s*없|알\s*수\s*없/iu;
+
 /** How things work: "when", "once", "until", "-면", "-려면", "-야". */
 const GENERIC = /\b(?:if|when|whenever|once|until|unless|only|after|before)\b|(?:면|때|까지|려면|어야|아야|해야)(?=[\s,.!?)]|$)/iu;
 /** A sentence that starts with a yes or a no. */
@@ -85,13 +90,15 @@ const YES_NO = /^[^\p{L}]*(?:yes|yeah|yep|yup|sure|certainly|absolutely|definite
 
 /**
   Why the words cannot be shown as a general answer (to `question`, when given), as codes; empty when they can.
-  letters: other than Korean and English; link; time: a time or a speed; number: a number, or a count; pool-name; transaction:
+  language: not the question's; promise: a promise to look, or that it cannot; letters: other than Korean and English; link; time: a time or a speed; number: a number, or a count; pool-name; transaction:
   a particular one; long: more than three sentences; you: the person; wallet; past: what has been; yes-no; sign: signing or a
   button; simulated: simulated or not; state: a state, an outcome or reassurance; topic: nothing of what was asked about.
 */
 export function generalProblems(text: string, question?: string): string[] {
   const t = plain(text);
   const bad = new Set<string>();
+  if (question !== undefined && langOf(plain(question)) !== langOf(t)) bad.add("language");
+  if (PROMISE.test(t)) bad.add("promise");
   if (OTHER_LETTERS.test(t)) bad.add("letters");
   if (LINK.test(t)) bad.add("link");
   if (TIMED.some((re) => re.test(t))) bad.add("time");

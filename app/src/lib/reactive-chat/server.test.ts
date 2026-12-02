@@ -440,6 +440,19 @@ describe("/api/reactive/chat", () => {
     }
   });
 
+  it("explains in the question's language when the model answers in another, or only promises to look", async () => {
+    for (const [q, words, topic, lang, code] of [
+      ["시험은 어떻게 하는 거야?", "I can't check that here. On this platform, a marked pool opens again by passing a test that anyone may send.", "test", "ko", "language"],
+      ["What happens when a pool changes its fee?", "I'll check how a fee change is handled in the platform.", "platform", "en", "promise"],
+      ["수수료가 바뀌면 어떻게 돼?", "수수료가 바뀌면 어떻게 되는지 확인해 볼게요.", "platform", "ko", "promise"],
+    ] as const) {
+      const r = await answer(await handleReactiveChat(ask(q, { recentTx: SWAP_TX }), deps({ model: modelWords(words) })));
+      expect(r.text, q).toBe(EXPLAIN[topic][lang]);
+      expect(r.general?.reasons, q).toContain(code);
+      expect(r.general?.explained, q).toBe(topic);
+    }
+  });
+
   it("does not take \"어떻게 돌아가\" for a question of how it works: it asks how things are going, too", () => {
     for (const q of ["스왑 어떻게 돌아가?", "스왑은 어떻게 돌아가?", "이건 어떻게 돌아가?", "풀은 어떻게 돌아가?"]) {
       expect(planFor(q, true), q).not.toBe("words");
