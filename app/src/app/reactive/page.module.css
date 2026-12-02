@@ -1,6 +1,13 @@
-/* /reactive: header around the product. Tokens only. */
+/* /reactive and /reactive/buttons: header around the product. Tokens only. */
 .page { gap: 28px; }
+.chatPage { max-width: 760px; gap: 20px; }
 .head { display: grid; gap: 12px; }
+.top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; }
+.top :global(.lab-eyebrow) { margin: 0; }
+.nav { display: flex; gap: 14px; font-size: 13px; }
+.nav a { color: var(--ds-accent-ink); text-decoration: none; }
+.nav a:hover { text-decoration: underline; }
+.nav a:focus-visible { outline: 2px solid var(--ds-accent-ink); outline-offset: 2px; }
 .links { margin: 0; font-size: 14px; }
 .links a { color: var(--ds-accent-ink); text-decoration: none; }
 .links a:hover { text-decoration: underline; }

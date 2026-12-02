@@ -8,10 +8,12 @@ import { PromptList, type LandingPrompt } from "@/components/landing/chat-landin
 import { useLive } from "@/components/reactive/live";
 import { OwnerPanel } from "@/components/reactive/owner-panel";
 import { SwapPanel } from "@/components/reactive/swap-panel";
+import { REHEARSAL } from "@/lib/reactive/deployment";
 import type { RunOutcome } from "@/lib/reactive/run";
 import type { ReactiveUIMessage } from "@/lib/reactive-chat/server";
 import type { Card, ToolName } from "@/lib/reactive-chat/tools";
 import { generalLine } from "./general-line";
+import { PoolSummary } from "./pool-summary";
 import styles from "./reactive-chat.module.css";
 
 /*
@@ -19,7 +21,9 @@ import styles from "./reactive-chat.module.css";
   through its tools and answers, and the answer carries what the tools read
   (shown under it) and, for a swap or the owner's path, a card. The card is
   the button page's own panel: it builds, checks and signs every transaction,
-  in the person's wallet. An answer the tools read is written by the server
+  in the person's wallet, and the amount the person named is changed inside
+  it. Before the first message, one card shows the pools as the chain has
+  them (no model). An answer the tools read is written by the server
   from what they read; one that read nothing is marked so. The newest card is the live one; an earlier one
   makes way for it. The connected wallet and the newest transaction a card
   sent go beside the messages, never through the model.
@@ -54,7 +58,7 @@ function chatError(error: Error): { message: string; retryAfter: number | null }
   return { message: "The chat did not answer. Try again in a moment, or use the buttons.", retryAfter: null };
 }
 
-/** The swap card at the amount the chat named. The amount is set first, so the panel opens on it. */
+/** The swap card at the amount the chat named. The amount is set first, so the panel opens on it; the card holds the amount from then on. */
 function SwapCardAt({ amountIn, onOutcome }: { amountIn: bigint; onOutcome: (o: RunOutcome) => void }) {
   const live = useLive();
   const [ready, setReady] = useState(live.amountIn === amountIn);
@@ -63,7 +67,7 @@ function SwapCardAt({ amountIn, onOutcome }: { amountIn: bigint; onOutcome: (o: 
     if (!ready) live.setAmountIn(amountIn);
     // Once, when the card opens: later the person may change the amount on the card itself.
   }, [ready, amountIn, live]);
-  return ready ? <SwapPanel onOutcome={onOutcome} /> : <p className={styles.line}>Opening the card…</p>;
+  return ready ? <SwapPanel onOutcome={onOutcome} amountInCard /> : <p className={styles.line}>Opening the card…</p>;
 }
 
 function CardView({ card, onOutcome }: { card: Card; onOutcome: (o: RunOutcome) => void }) {
@@ -145,6 +149,7 @@ export function ReactiveChat() {
     <section className={styles.chat} aria-label="Chat" data-panel="chat">
       {messages.length === 0 ? (
         <>
+          <PoolSummary board={live.board} account={live.account} failing={live.boardFailing} simulated={REHEARSAL !== null} />
           <p className={styles.line}>
             Ask in your own words. The answers read the chain; the cards are signed in your wallet.
           </p>
