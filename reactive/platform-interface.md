@@ -449,7 +449,8 @@ When the fee is short (k > 1.43), PoolReflexV2 runs on its starting fund and on 
   it pays four callbacks (0.000055 ETH) before the next 0.00005 arrives. The 0.000143 ETH it holds after the first
   visit carries about 28 more changes before its first debt. After that the proxy holds back marks while it owes,
   each top-up pays the debt first, and a change whose mark was held back stays closed (see Watch health). The
-  operator sends ETH through the proxy's `depositTo(guard)`; 0.001 ETH carries about 250 changes. A share that covers both at today's costs is about 10% for
+  operator sends ETH through the proxy's `depositTo(guard)` (`reflex/script/platform/FundGuard.s.sol`); 0.001 ETH
+  carries about 250 changes. A share that covers both at today's costs is about 10% for
   the guard (0.00002 ETH) and 90% for the reflex (0.018 lREACT, k ≤ 1.38); `GUARD_BPS` is a constant, so that takes a
   new tank.
 

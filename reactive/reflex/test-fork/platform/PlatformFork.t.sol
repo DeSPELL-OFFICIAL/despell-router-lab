@@ -22,6 +22,7 @@ import {PoolGuardV2} from "../../src/platform/PoolGuardV2.sol";
 import {PoolReflexV2} from "../../src/platform/PoolReflexV2.sol";
 import {BuyLreact} from "../../script/platform/BuyLreact.s.sol";
 import {DeployGuardAndTester} from "../../script/platform/DeployGuardAndTester.s.sol";
+import {FundGuard} from "../../script/platform/FundGuard.s.sol";
 import {DeployTankAndHook} from "../../script/platform/DeployTankAndHook.s.sol";
 import {PlatformConfig} from "../../script/platform/PlatformConfig.sol";
 import {Visit} from "../../script/platform/Visit.s.sol";
@@ -258,6 +259,26 @@ contract PlatformForkTest is Test {
         harness.requireSender(visitor, visitor);
         vm.expectRevert("the key is not EXPECT_SENDER's");
         harness.requireSender(stranger, visitor);
+    }
+
+    /// @dev The operator tops up PoolGuardV2's callback reserves through the real proxy; a debt is paid first, and an
+    ///      amount out of range or a guard with no code stops before anything is sent.
+    function test_fundGuard_addsToTheGuardsReserves() public {
+        ICallbackProxy proxy = ICallbackProxy(CALLBACK_PROXY);
+        FundGuard funder = new FundGuard();
+        uint256 reserves = proxy.reserves(address(guard));
+        uint256 balance = visitor.balance;
+        funder.fund(address(guard), 0.001 ether);
+        assertEq(proxy.reserves(address(guard)), reserves + 0.001 ether);
+        assertEq(proxy.debt(address(guard)), 0);
+        assertEq(balance - visitor.balance, 0.001 ether);
+
+        vm.expectRevert("amount out of range");
+        funder.fund(address(guard), 0.01 ether + 1);
+        vm.expectRevert("amount out of range");
+        funder.fund(address(guard), 0);
+        vm.expectRevert("guard has no code on this chain");
+        funder.fund(stranger, 0.001 ether);
     }
 
     // --- gas limits ---
