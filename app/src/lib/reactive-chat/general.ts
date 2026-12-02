@@ -7,7 +7,8 @@
   no yes or no, nothing of the person, of a wallet or of what has been, no word of signing or of a button, nothing about what is
   simulated, no speed or time, nothing but Korean and English, no link, and at most three sentences. It has to speak of what
   was asked about. What fails is not
-  shown: the page says what the chat can do instead. This is a list of words,
+  shown: the page says what the chat can do, or the server explains what was asked, instead. The reasons are codes, so they
+  can be counted without the words. This is a list of words,
   so some other wording passes; the page marks every such answer as not read
   from the chain.
 */
@@ -33,6 +34,9 @@ export const sentencesOf = (text: string) => sentences(text).length;
 const POOL_NAME = /\b[Pp]ool\s*#?\s*\d{1,4}\b|\b[Pp]ool\s+[A-Z](?![A-Za-z])|풀\s*[A-Za-z](?![A-Za-z])|(?<![A-Za-z])[A-Z]\s*풀/u;
 /** A number of any script, or a hex value. "Uniswap v4" is the platform's name. */
 const NUMBER = /\p{N}|0x/iu;
+/** A count of pools, swaps or fees in words: only a read knows how many there are. */
+const COUNTED =
+  /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|both|several|many|few|couple of)\s+(?:of\s+the\s+)?(?:pools?|swaps?|fees?|marks?|trades?)\b|(?<![가-힣])(?:두|세|네|여러|몇)\s*(?:개의?\s*)?(?:풀|스왑|거래)|풀\s*(?:이|은|는|가)?\s*(?:두|세|네|여러)\s*개|둘\s*다/iu;
 const LINK = /\bhttps?:|\bwww\.|\b[a-z0-9-]+\.(?:com|io|xyz|org|net|example|app|dev|co|ai|me|link|ly)\b/iu;
 /** Letters other than Korean and English, accented Latin, private-use marks. */
 const OTHER_LETTERS = /[^\p{Script=Latin}\p{Script=Hangul}\P{L}]|[À-ɏḀ-ỿ]|\p{Co}/u;
@@ -47,15 +51,20 @@ const TIMED: readonly RegExp[] = [
 const THAT_TX = /\b(?:this|that|the|your|my)\s+(?:last\s+|latest\s+|recent\s+|previous\s+)?(?:swap|trade|transaction|tx)\b|(?<![가-힣])(?:방금|아까|최근|지난|이|그|저|내|제)\s*(?:의\s*)?(?:스왑|거래|트랜잭션)/iu;
 /** Words of a state or an outcome. */
 const JUDGES =
-  /\b(?:open|opens|opened|reopen|reopens|reopened|unblocked|available|swappable|usable|fine|ok|okay|safe|narrow(?:ed|s)?|block(?:ed|s)?|closed?|frozen|marked|landed|left out|excluded|paused|halted|disabled|locked|unavailable|(?:go|goes|went|gone) through|is through|succeed\w*|success\w*|executed|complet\w+|confirmed|finali[sz]ed|done|finished|filled|settled|received|arrived|worked|made it|cancel(?:l)?ed|refused|rejected|denied|revert(?:ed|s)?|fail(?:ed|s|ure)?|pass(?:es|ed)?|ready|possible)\b|\bmarks?\s+(?:is|are|was|were|has|have)\b|\b(?:written|wrote|put)\b.*\bmarks?\b|열려|열린|열렸|열림|다시\s*열|열\s*수\s*있|정상|문제\s*없|(?<![가-힣])(?:막|좁|닫|멈)|제외|빠졌|빠져|빠진|차단|정지|성공|체결|완료|끝났|처리[됐되]|확정|확인됐|받았|받으셨|들어왔|도착|잘\s*(?:됐|되었|갔)|취소|거절|거부|실패|되돌려졌|무산|통과|적혔|적었|쓰였|써졌|찍혔|붙었|남았|표시(?:됐|되었|했|를\s*썼)|가능/iu;
+  /\b(?:open|opens|opened|reopen|reopens|reopened|unblocked|available|swappable|usable|fine|ok|okay|safe|narrow(?:ed|s)?|block(?:ed|s)?|closed?|frozen|marked|landed|left out|excluded|paused|halted|disabled|locked|unavailable|(?:go|goes|went|gone) through|is through|succeed\w*|success\w*|executed|complet\w+|confirmed|finali[sz]ed|done|finished|filled|settled|received|arrived|worked|made it|cancel(?:l)?ed|refused|rejected|denied|revert(?:ed|s)?|fail(?:ed|s|ure)?|pass(?:es|ed)?|ready|possible)\b|\bmarks?\s+(?:is|are|was|were|has|have)\b|\b(?:written|wrote|put)\b.*\bmarks?\b|열려|열린|열렸|열림|다시\s*열|열\s*수\s*있|정상|문제\s*없|\b(?:healthy|low|high|cheap|expensive|smooth(?:ly)?|stable|great|good|bad)\b|낮아|낮은|높아|높은|싸요|싼\s|비싸|건강|원활|안정|(?<![가-힣])(?:막|좁|닫|멈)|제외|빠졌|빠져|빠진|차단|정지|성공|체결|완료|끝났|처리[됐되]|확정|확인됐|받았|받으셨|들어왔|도착|잘\s*(?:됐|되었|갔)|취소|거절|거부|실패|되돌려졌|무산|통과|적혔|적었|쓰였|써졌|찍혔|붙었|남았|표시(?:됐|되었|했|를\s*썼)|가능/iu;
 /** Simulated or not: the server says it, and only of a fork. */
 const REAL_OR_NOT = /\bsimulat\w*|\b(?:real|live|fake|genuine)\b|흉내|시뮬|실제|진짜|가짜/iu;
 /** Signing, or a button to press: only a card asks for that, and only of what it shows. */
 const SIGN_IT =
   /\b(?:sign(?:s|ed|ing|atures?)?|approv\w*|confirm\w*|press\w*|tap(?:s|ped|ping)?|click\w*|hit|push|buttons?)\b|^\W*send\b|\b(?:just|then|now|please|and)\s+send\b|서명|승인|누르|눌러|클릭|버튼|탭\s*하|확인\s*(?:을|하|해)/iu;
-/** The person's own, a wallet, or what has been. */
-const THEIRS_OR_PAST =
-  /\b(?:you|your|yours|yourself|wallets?)\b|\b(?:it|that|this|they|all|everything)\s+(?:did|was|were|has|had|is\s+(?:in|there|over))\b|(?<![가-힣])(?:내|네|제|당신(?:의|이|은|께)?|본인(?:의|이|은)?)(?=\s)|지갑/iu;
+/** The person, a wallet, what has been. */
+const YOU = /\b(?:you|your|yours|yourself)\b|(?<![가-힣])(?:내|네|제|당신(?:의|이|은|께)?|본인(?:의|이|은)?)(?=\s)/iu;
+const WALLET = /\bwallets?\b|지갑/iu;
+const PAST =
+  /\b(?:it|that|this|they|all|everything)\s+(?:did|was|were|has|had|is\s+(?:in|there|over))\b|\b(?:went|came|got|arrived|happened|turned out|worked out)\b/iu;
+/** Reassurance, or money said to be somewhere: what only a read could say, however it is put. */
+const REASSURES =
+  /\ball\s+(?:good|set|fine|well)\b|\beverything(?:'s|\s+is)\s+(?:good|fine|ok|okay|well|great)\b|nothing to worry|no worries|(?:don't|do not|no need to|not to)\s+worry|\bno (?:problem|trouble|issue)s?\b|\b(?:go|goes|going|went)\s+well\b|\balways\s+(?:go|goes|work|works|succeed|succeeds|pass|passes)\b|\b(?:the\s+)?(?:eth|usdc|money|funds|tokens?)\s+(?:is|are)\s+(?:there|here|in|safe|back)\b|걱정|안심|순조|괜찮|잘\s*(?:돼|되|있|돌아|굴러|가요)|다\s*(?:좋|잘)|(?:eth|usdc|이더|돈|토큰|코인)\s*(?:가|이|는|은)\s*(?:잘\s*)?(?:있|왔|들어|도착)/iu;
 /** What a question can be about, in both languages; the platform itself is all of them. */
 const TOPICS: readonly RegExp[] = [
   /\breactive\b|리액티브/u, /\blasna\b|라스나/u, /\bpool ?guard\b/u, /\bguarded ?swap\b/u, /\bnarrow/u, /\bpools?\b|풀/u, /\bswap|스왑|교환/u, /\bmark(?:s|ed)?\b|표시|딱지/u, /\btests?\b|시험|테스트(?!넷)/u, /\bhooks?\b|훅/u,
@@ -74,25 +83,33 @@ const GENERIC = /\b(?:if|when|whenever|once|until|unless|only|after|before)\b|(?
 /** A sentence that starts with a yes or a no. */
 const YES_NO = /^[^\p{L}]*(?:yes|yeah|yep|yup|sure|certainly|absolutely|definitely|indeed|of course|correct|nope|no|nah|네|넵|예|응|물론(?:이죠|이에요|입니다)?|그럼요|당연하죠|그래요|됩니다|돼요|아니요|아니오|아니에요|아뇨|맞아요|맞습니다)(?!\p{L})/iu;
 
-/** Why the words cannot be shown as a general answer (to `question`, when given); empty when they can. */
+/**
+  Why the words cannot be shown as a general answer (to `question`, when given), as codes; empty when they can.
+  letters: other than Korean and English; link; time: a time or a speed; number: a number, or a count; pool-name; transaction:
+  a particular one; long: more than three sentences; you: the person; wallet; past: what has been; yes-no; sign: signing or a
+  button; simulated: simulated or not; state: a state, an outcome or reassurance; topic: nothing of what was asked about.
+*/
 export function generalProblems(text: string, question?: string): string[] {
   const t = plain(text);
-  const bad: string[] = [];
-  if (OTHER_LETTERS.test(t)) bad.push("letters other than Korean and English");
-  if (LINK.test(t)) bad.push("a link");
-  if (TIMED.some((re) => re.test(t))) bad.push("a time or a speed");
-  if (NUMBER.test(t.replace(/uniswap\s+v4/giu, "Uniswap"))) bad.push("a number with nothing read");
-  if (POOL_NAME.test(t)) bad.push("a pool by name with nothing read");
-  if (THAT_TX.test(t)) bad.push("a particular transaction with nothing read");
+  const bad = new Set<string>();
+  if (OTHER_LETTERS.test(t)) bad.add("letters");
+  if (LINK.test(t)) bad.add("link");
+  if (TIMED.some((re) => re.test(t))) bad.add("time");
+  if (NUMBER.test(t.replace(/uniswap\s+v4/giu, "Uniswap")) || COUNTED.test(t)) bad.add("number");
+  if (POOL_NAME.test(t)) bad.add("pool-name");
+  if (THAT_TX.test(t)) bad.add("transaction");
   const all = sentences(t);
-  if (all.length > MAX_SENTENCES) bad.push("more than three sentences");
+  if (all.length > MAX_SENTENCES) bad.add("long");
   for (const s of all) {
-    if (THEIRS_OR_PAST.test(s) || koPast(s)) bad.push(`the person's own, or what has been: ${s.trim()}`);
-    if (YES_NO.test(s)) bad.push(`a yes or a no: ${s.trim()}`);
-    else if (SIGN_IT.test(s)) bad.push(`signing, or a button: ${s.trim()}`);
-    else if (REAL_OR_NOT.test(s)) bad.push(`simulated or not: ${s.trim()}`);
-    else if (JUDGES.test(s) && !GENERIC.test(s)) bad.push(`a state or an outcome with nothing read: ${s.trim()}`);
+    if (YOU.test(s)) bad.add("you");
+    if (WALLET.test(s)) bad.add("wallet");
+    if (PAST.test(s) || koPast(s)) bad.add("past");
+    if (REASSURES.test(s)) bad.add("state");
+    if (YES_NO.test(s)) bad.add("yes-no");
+    else if (SIGN_IT.test(s)) bad.add("sign");
+    else if (REAL_OR_NOT.test(s)) bad.add("simulated");
+    else if (JUDGES.test(s) && !GENERIC.test(s)) bad.add("state");
   }
-  if (question !== undefined && !onTopic(question, t)) bad.push("nothing of what was asked about");
-  return bad;
+  if (question !== undefined && !onTopic(question, t)) bad.add("topic");
+  return [...bad];
 }

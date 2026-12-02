@@ -9,9 +9,9 @@ import type { ToolName, Want } from "./tools";
 
 export type Intent = { tool: ToolName; input: Record<string, unknown> };
 
-/** A transaction the person names, whole or not; an address (40 digits) is none. The tool says so when it is not a hash. */
+/** A transaction the person names, whole or not, in small letters; an address (40 digits) is none. The tool says so when it is not a hash. */
 const NAMED_TX = /0x(?![0-9a-f]{40}(?![0-9a-f]))[0-9a-f]+/iu;
-export const namedTx = (text: string): string | null => NAMED_TX.exec(text)?.[0] ?? null;
+export const namedTx = (text: string): string | null => NAMED_TX.exec(text)?.[0].toLowerCase() ?? null;
 
 const SWAP = /\bswap|\btrade|바꿔|바꾸|바꿀|교환|스왑/u;
 const OUTCOME = /\b(?:go|went|gone)\s+through|succe(?:ss|ed)|\bconfirmed\b|\bdone\b|\bcomplete|\bcancel|\brevert|\bfail|\bland|\bwork(?:ed)?\b|됐|되었|됬|성공|완료|체결|취소|실패|통과|되돌려졌|되돌아|끝났/u;
@@ -78,8 +78,8 @@ const NAME_KO = String.raw`(?:(?:이 )?(?:플랫폼|앱|채팅)|reactive|리액�
 const THING_KO = String.raw`(?:${NAME_KO}|풀|스왑|표시|딱지|수수료)`;
 const HOW_KO: readonly RegExp[] = [
   new RegExp(String.raw`^${NAME_KO}(?:이|가|은|는|란|이란)? (?:뭐야|뭐예요|뭐에요|뭔가요|무엇인가요|무슨 뜻이야|무슨 뜻이에요|무슨 뜻인가요)$`, "u"),
-  new RegExp(String.raw`^${THING_KO}(?:이|가|은|는|을|를|에)? (?:다시 )?어떻게 (?:동작|작동|돌아가|하는|하나|해요?$|해야|열어|열지|열면|열기|넣|통과|바꾸|바꿔|쓰|써|사용|시작|만들)[가-힣 ]{0,10}$`, "u"),
-  new RegExp(String.raw`^(?:이건|이거|여기는?) 어떻게 (?:동작|작동|돌아가|쓰|써|사용)[가-힣 ]{0,10}$`, "u"),
+  new RegExp(String.raw`^${THING_KO}(?:이|가|은|는|을|를|에)? (?:다시 )?어떻게 (?:동작|작동|하는|하나|해요?$|해야|열어|열지|열면|열기|넣|통과|바꾸|바꿔|쓰|써|사용|시작|만들)[가-힣 ]{0,10}$`, "u"),
+  new RegExp(String.raw`^(?:이건|이거|여기는?) 어떻게 (?:동작|작동|쓰|써|사용)[가-힣 ]{0,10}$`, "u"),
   /^(?:서명|승인)(?:은|을)? 어떻게 해(?:요|야 해|야 해요)?$/u,
   new RegExp(String.raw`^${THING_KO}(?:이|가|은|는|을|를)? [가-힣]+면 어떻게 (?:돼|되나|되는)[가-힣 ]{0,6}$`, "u"),
   new RegExp(String.raw`^왜 ${THING_KO}(?:이|가|을|를)? (?:필요|써야|쓰는)[가-힣 ]{0,6}$`, "u"),
@@ -93,8 +93,8 @@ const OWN_OR_PAST = /\b(?:my|mine|now|already|yet|just|last|latest|recent|did|wa
 /** A Korean past ending (았, 었, 했, 됐, 왔, ...): a syllable ending in ㅆ, other than 있 and 겠. */
 export const koPast = (t: string) => [...t].some((c) => c >= "가" && c <= "힣" && (c.charCodeAt(0) - 0xac00) % 28 === 20 && c !== "있" && c !== "겠");
 
-/** Every sentence asks how the platform works. */
-function asksHow(text: string): boolean {
+/** Every sentence asks how the platform works. ("어떻게 돌아가" is not one: it asks how things are going, too.) */
+export function asksHow(text: string): boolean {
   const t = text.toLowerCase().replace(/uniswap v4/gu, "uniswap").replace(/\s+/gu, " ").trim();
   const sentences = t.split(/[?.!]+/u).map((s) => s.trim().replace(/^(?:hi|hey|hello|ok|so|안녕|안녕하세요)[, ]+/u, "")).filter((s) => s !== "");
   return sentences.length > 0 && sentences.every((s) => !OWN_OR_PAST.test(s) && !THE_ONE.test(s) && !koPast(s) && (HOW_EN.test(s) || HOW_KO.some((re) => re.test(s))));

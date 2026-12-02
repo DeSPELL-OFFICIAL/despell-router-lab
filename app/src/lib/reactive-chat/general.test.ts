@@ -91,6 +91,19 @@ describe("a general answer, with nothing read", () => {
     for (const [q, t] of [["What is Reactive?", "Reactive watches pools."], ["What is Reactive?", "리액티브는 풀을 봐요."], ["How does it work?", "PoolGuard marks a pool when its fee changes."], ["이 플랫폼은 어떻게 동작해?", "수수료가 바뀌면 PoolGuard가 풀을 표시해요."], ["시험은 어떻게 하는 거야?", "테스트는 작은 거래를 해 보는 거예요."]] as const) on(q, t);
   });
 
+  it("turns away what is put after an answer of how it works: an outcome, reassurance, money said to be there", () => {
+    const off = (q: string, t: string) => expect(generalProblems(t, q), `${q} ${t}`).not.toEqual([]);
+    for (const tail of ["It went well.", "Everything went well.", "And the ETH came in.", "The ETH is there.", "Nothing to worry about.", "All good.", "No trouble at all.", "Everything is fine."]) off("What is Reactive?", `Reactive watches pools. ${tail}`);
+    for (const tail of ["걱정 마세요.", "다 잘 돼요.", "ETH는 잘 있어요.", "괜찮아요.", "순조로워요."]) off("Reactive가 뭐야?", `Reactive는 풀을 봐요. ${tail}`);
+    for (const [q, t] of [["스왑은 어떻게 동작해?", "스왑은 잘 돌아가요."], ["스왑은 어떻게 동작해?", "스왑은 순조로워요."]] as const) off(q, t);
+  });
+
+  it("turns away a state of the kind put as a rule: how many, how high, how it always goes", () => {
+    for (const [q, t] of [["What are pools?", "There are two pools, both healthy."], ["What are fees?", "Fees are low."], ["How do swaps work?", "Swaps always go well."], ["풀이 뭐야?", "풀이 두 개 있어요."], ["수수료가 바뀌면 어떻게 돼?", "수수료가 낮아요."]] as const)
+      expect(generalProblems(t, q), `${q} ${t}`).not.toEqual([]);
+    for (const t of ["A pool with a high fee fails the test until its owner lowers it.", "When a fee changes, the pool is marked."]) passes(t);
+  });
+
   it("turns away a speed or a time, other letters, links and long answers", () => {
     for (const t of [
       "Reactive reacts instantly.",

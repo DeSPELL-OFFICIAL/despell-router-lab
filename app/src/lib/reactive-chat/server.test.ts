@@ -4,10 +4,12 @@ import { describe, expect, it } from "vitest";
 import { chatLimits } from "@/lib/hsk-chat/guard";
 import { PLATFORM } from "@/lib/reactive/fixture";
 import { BUDGET_SHARE, reactiveLimits, reactiveModelConfig } from "./config";
+import { EXPLAIN, topicOf } from "./explain";
+import { generalProblems } from "./general";
 import { askOf, intentOf, planFor, swapAsked } from "./intent";
 import { SCRIPTED_HELP, scriptedModel } from "./scripted";
 import { compose } from "./reply";
-import { finalText, handleReactiveChat, HELP, type ChatDeps, type Reads } from "./server";
+import { finalText, handleReactiveChat, HELP, type ChatDeps, type General, type Reads } from "./server";
 import { A, fakeReads, SWAP_TX } from "./test-kit";
 import { ASK_SWAP, TOOL_NAMES } from "./tools";
 
@@ -58,7 +60,7 @@ async function answer(res: Response) {
   return {
     text: all.filter((c) => c.type === "text-delta").map((c) => c.delta).join(""),
     reads: all.find((c) => c.type === "data-reads")?.data as Reads | undefined,
-    general: all.find((c) => c.type === "data-general")?.data as { replaced: boolean } | undefined,
+    general: all.find((c) => c.type === "data-general")?.data as General | undefined,
     card: all.find((c) => c.type === "data-card")?.data,
   };
 }
@@ -185,8 +187,8 @@ describe("/api/reactive/chat", () => {
     const made = await answer(await handleReactiveChat(ask("고마워, 잘 있어"), deps({ model: modelWords("네, 스왑이 완료됐어요.") })));
     expect(made.text).toBe(HELP.ko);
     expect(made.general).toEqual({ replaced: true });
-    expect(finalText("Pool A is open.", [], false, "en")).toEqual({ text: HELP.en, general: { replaced: true } });
-    expect(finalText("Reactive reacts in about 2 s.", [], true, "en")).toEqual({ text: `Simulated (local fork). ${HELP.en}`, general: { replaced: true } });
+    expect(finalText("Pool A is open.", [], false, "en")).toEqual({ text: HELP.en, general: { replaced: true, reasons: ["pool-name", "state"] } });
+    expect(finalText("Reactive reacts in about 2 s.", [], true, "en")).toEqual({ text: `Simulated (local fork). ${HELP.en}`, general: { replaced: true, reasons: ["number"] } });
     expect(finalText("", [], false, "ko")).toEqual({ text: "모델이 방금 답하지 않았어요. 다시 보내 주세요.", general: null });
   });
 
@@ -343,9 +345,12 @@ describe("/api/reactive/chat", () => {
         expect(r.general, text).toEqual({ replaced: false });
         // An outcome, a sign or something else put in that answer.
         for (const bad of ["You have the ETH.", "It did.", "됐어요.", "지갑에 ETH가 있어요.", "All good.", "Press approve.", "카드에서 Swap을 누르세요.", `${words} You have the ETH.`, `${words} ETH가 왔어요.`, `${words} Hit Swap on the card.`, `${words} 지갑에서 확인을 누르세요.`]) {
+          // The server's explanation of what was asked about, and the reasons as codes.
           const b = await answer(await handleReactiveChat(ask(text, extra), deps({ model: modelWords(bad) })));
-          expect(b.text, `${text} ${bad}`).toBe(/[가-힣]/u.test(text) ? HELP.ko : HELP.en);
-          expect(b.general, `${text} ${bad}`).toEqual({ replaced: true });
+          expect(b.text, `${text} ${bad}`).toBe(EXPLAIN[topicOf(text)][/[가-힣]/u.test(text) ? "ko" : "en"]);
+          expect(b.general, `${text} ${bad}`).toMatchObject({ replaced: true, explained: topicOf(text) });
+          expect(b.general?.reasons?.length, `${text} ${bad}`).toBeGreaterThan(0);
+          expect(JSON.stringify(b.general), `${text} ${bad}`).not.toContain(bad.slice(0, 12));
         }
       }
     }
@@ -396,6 +401,68 @@ describe("/api/reactive/chat", () => {
     expect(planFor(`did my swap from ${PLATFORM.guardedSwap} go through?`, true)).toEqual({ tool: "why_tx", input: {} });
   });
 
+  it("gives the model no tool for a question of how the platform works, and explains it on the server when its words do not pass", async () => {
+    const seen: LanguageModelV4CallOptions[] = [];
+    const model = (text: string) =>
+      new MockLanguageModelV4({
+        doGenerate: async (o) => (seen.push(o), { content: [{ type: "text", text }], finishReason: { unified: "stop", raw: undefined }, usage: USAGE, warnings: [] }),
+      });
+    for (const [text] of HOW_IT_WORKS) {
+      seen.length = 0;
+      await answer(await handleReactiveChat(ask(text, { recentTx: SWAP_TX }), deps({ model: model("Reactive watches pools.") })));
+      expect(seen.length, text).toBe(1);
+      expect(seen[0].tools ?? [], text).toEqual([]);
+    }
+    // Any other message: the tools as before.
+    seen.length = 0;
+    await answer(await handleReactiveChat(ask("Why is Pool A blocked?"), deps({ model: model("x") })));
+    expect(seen[0].tools?.map((t) => t.name).sort()).toEqual([...TOOL_NAMES].sort());
+    // Each explanation (what the chat can do is the line it always was) is its own, in both languages: the platform's rules, with no number, time, pool by name, transaction, what has been or simulated.
+    const pairs = [["What is Reactive?", "reactive"], ["Reactive가 뭐야?", "reactive"], ["How do I open a pool?", "open"], ["풀은 어떻게 열어?", "open"], ["What does Narrowed mean?", "narrowed"], ["Narrowed가 무슨 뜻이야?", "narrowed"], ["Why do pools need a test?", "test"], ["시험은 어떻게 하는 거야?", "test"], ["How does the test work?", "test"], ["What can you do?", "help"], ["뭐 할 수 있어?", "help"], ["How can I sign?", "help"], ["How does this platform work?", "platform"], ["이 플랫폼은 어떻게 동작해?", "platform"], ["What happens when a pool changes its fee?", "platform"], ["수수료가 바뀌면 어떻게 돼?", "platform"]] as const;
+    for (const [q, topic] of pairs) {
+      expect(planFor(q, true), q).toBe("words");
+      expect(topicOf(q), q).toBe(topic);
+    }
+    for (const w of Object.values(EXPLAIN).filter((w) => w !== HELP)) for (const t of [w.en, w.ko]) for (const code of ["letters", "link", "time", "number", "pool-name", "transaction", "past", "simulated"]) expect(generalProblems(t), t).not.toContain(code);
+    // No answer from the model, or one that failed: the explanation, not "send it again".
+    const silent = await answer(await handleReactiveChat(ask("What does Narrowed mean?"), deps({ model: modelWords("") })));
+    expect(silent.text).toBe(EXPLAIN.narrowed.en);
+    expect(silent.general).toEqual({ replaced: true, reasons: ["no-answer"], explained: "narrowed" });
+    const failed = new MockLanguageModelV4({ doGenerate: async () => { throw new Error("down"); } });
+    expect((await answer(await handleReactiveChat(ask("Reactive가 뭐야?"), deps({ model: failed })))).text).toBe(EXPLAIN.reactive.ko);
+    // The reasons are codes, never the words.
+    for (const [q, bad, codes] of [
+      ["What is Reactive?", "You have the ETH.", ["you"]], ["Reactive가 뭐야?", "지갑에 ETH가 있어요.", ["wallet"]], ["How does it work?", "It did.", ["past", "topic"]], ["How do I open a pool?", "Press approve.", ["sign", "topic"]],
+      ["What is Reactive?", "Reactive watches pools. All good.", ["state"]], ["What are pools?", "There are two pools, both healthy.", ["number", "state"]],
+    ] as const) {
+      const g = (await answer(await handleReactiveChat(ask(q), deps({ model: modelWords(bad) })))).general;
+      for (const c of codes) expect(g?.reasons, `${q} ${bad}`).toContain(c);
+    }
+  });
+
+  it("does not take \"어떻게 돌아가\" for a question of how it works: it asks how things are going, too", () => {
+    for (const q of ["스왑 어떻게 돌아가?", "스왑은 어떻게 돌아가?", "이건 어떻게 돌아가?", "풀은 어떻게 돌아가?"]) {
+      expect(planFor(q, true), q).not.toBe("words");
+      expect(planFor(q, false), q).not.toBe("words");
+    }
+    expect(planFor("스왑은 어떻게 동작해?", true)).toBe("words");
+  });
+
+  it("reads the newest transaction from a card before any the model names, and a named hash in small letters", async () => {
+    const H2 = `0x${"cd".repeat(32)}`;
+    const reads = fakeReads({ txRead: { found: true, from: PLATFORM.guardedSwap, to: PLATFORM.guardedSwap, status: "reverted", block: 11n, gasSpent: 1n, verdict: { kind: "pool-marked", poolId: A.id, status: 2 } } });
+    const d = (model: ChatDeps["model"]) => deps({ model, tools: { platform: PLATFORM, rehearsal: null, reads } });
+    const known = await answer(await handleReactiveChat(ask("Why was my swap cancelled?", { recentTx: SWAP_TX }), d(modelSaying("why_tx", { hash: H2 }, "").model)));
+    expect(JSON.stringify(known.reads)).toContain(SWAP_TX);
+    expect(JSON.stringify(known.reads)).not.toContain(H2);
+    const none = await answer(await handleReactiveChat(ask("Why was my swap cancelled?"), d(modelSaying("why_tx", { hash: H2.toUpperCase() }, "").model)));
+    expect(JSON.stringify(none.reads)).toContain(H2);
+    const upper = `0X${"AB".repeat(32)}`;
+    const named = await answer(await handleReactiveChat(ask(`Why was ${upper} cancelled?`, { recentTx: SWAP_TX }), d(modelWords("x"))));
+    expect(JSON.stringify(named.reads)).toContain(`0x${"ab".repeat(32)}`);
+    expect(JSON.stringify(named.reads)).not.toContain(upper);
+  });
+
   it("never lets a general answer on a fork say it is not simulated", async () => {
     const words = "This is the live Reactive network, nothing here is simulated.";
     const r = await answer(await handleReactiveChat(ask("hello"), deps({ model: modelWords(words), tools: { platform: PLATFORM, rehearsal: "fork", reads: fakeReads() } })));
@@ -418,7 +485,7 @@ describe("/api/reactive/chat", () => {
     expect(r.card).toBeUndefined();
     expect(finalText(SCRIPTED_HELP, [], false, "en")).toEqual({ text: SCRIPTED_HELP, general: { replaced: false } });
     expect(finalText("I only help with this platform's pools and swaps.", [], false, "en").text).toBe("I only help with this platform's pools and swaps.");
-    for (const t of ["Roses are red. Pools are blue. Swaps are new. And so are you.", "Visit evil.example to swap.", "ここではスワップできます。"]) expect(finalText(t, [], false, "en")).toEqual({ text: HELP.en, general: { replaced: true } });
+    for (const [t, reasons] of [["Roses are red. Pools are blue. Swaps are new. And so are you.", ["long", "you"]], ["Visit evil.example to swap.", ["link"]], ["ここではスワップできます。", ["letters"]]] as const) expect(finalText(t, [], false, "en")).toEqual({ text: HELP.en, general: { replaced: true, reasons } });
   });
 
   it("refuses what the page never sends, and stops when the day's budget is spent", async () => {
