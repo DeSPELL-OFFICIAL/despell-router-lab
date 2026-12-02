@@ -5,7 +5,7 @@ import { HistoryView } from "@/components/reactive/history-view";
 import { ProofPools } from "@/components/reactive/proof-pools";
 import { isOpen } from "@/lib/open-tracks";
 import { PLATFORM, REHEARSAL } from "@/lib/reactive/deployment";
-import { sharedHistory } from "@/lib/reactive/history-source";
+import { historyToDraw } from "@/lib/reactive/history-source";
 import { Measured } from "./measured";
 import styles from "../page.module.css";
 
@@ -15,12 +15,13 @@ export const metadata: Metadata = isOpen("reactive") ? {
 } : {};
 
 // The history is read on the server at most every 30 seconds, whoever asks; the pools above it are read by the browser.
+// Once a whole history is drawn, a later read that lacks part of it fails the render, so the page drawn stays.
 export const revalidate = 30;
 
 export default async function Page() {
   if (!isOpen("reactive")) notFound();
   const answer = PLATFORM
-    ? await sharedHistory({ hook: PLATFORM.hook, guard: PLATFORM.guard, tester: PLATFORM.tester, reflex: PLATFORM.reflex, fromBlock: PLATFORM.fromBlock, lasnaFromBlock: PLATFORM.lasnaFromBlock })
+    ? await historyToDraw({ hook: PLATFORM.hook, guard: PLATFORM.guard, tester: PLATFORM.tester, reflex: PLATFORM.reflex, fromBlock: PLATFORM.fromBlock, lasnaFromBlock: PLATFORM.lasnaFromBlock })
     : null;
   return (
     <main className={`lab-main ${styles.page}`}>

@@ -134,3 +134,42 @@ describe("the shared read", () => {
     expect(await sharedHistory(at, () => now)).toBe(second);
   });
 });
+
+describe("the history a render draws", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const fresh = async () => {
+    vi.resetModules();
+    return (await import("./history-source")).historyToDraw;
+  };
+
+  it("on a first render, draws a read without Lasna with its gap and read time", async () => {
+    const historyToDraw = await fresh();
+    vi.stubGlobal("fetch", chain(() => "times out").fetcher);
+    const answer = await historyToDraw({ ...PLATFORM, fromBlock: 3n }, () => 2_000_000);
+    if (!answer.ok) throw new Error(answer.why);
+    expect(answer.readAt).toBe(2_000_000);
+    expect(answer.history.read.reactions).toBe(false);
+    expect(answer.history.gaps).toEqual(["reactions on Reactive Lasna (The operation was aborted due to timeout)"]);
+  });
+
+  it("after a whole history, throws on a read that lacks part of it, so the page drawn stays", async () => {
+    const historyToDraw = await fresh();
+    let lasna: "answers" | "times out" = "answers";
+    let base = true;
+    const { fetcher } = chain(() => lasna);
+    vi.stubGlobal("fetch", (async (url, init) => (base || LASNA_RPCS.includes(url) ? fetcher(url, init) : reply({}, 503))) as Fetch);
+    let now = 3_000_000;
+    const at = { ...PLATFORM, fromBlock: 4n };
+    expect(readAll(await historyToDraw(at, () => now))).toBe(true);
+    lasna = "times out";
+    now += 31_000;
+    await expect(historyToDraw(at, () => now)).rejects.toThrow("proof history kept as last drawn; this read lacks reactions on Reactive Lasna (The operation was aborted due to timeout)");
+    lasna = "answers";
+    base = false;
+    now += 11_000;
+    await expect(historyToDraw(at, () => now)).rejects.toThrow("proof history kept as last drawn; this read lacks HTTP 503");
+    base = true;
+    now += 11_000;
+    expect(readAll(await historyToDraw(at, () => now))).toBe(true);
+  });
+});

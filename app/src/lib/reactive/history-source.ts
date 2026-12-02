@@ -196,3 +196,20 @@ export function sharedHistory(places: HistoryPlaces, nowMs: () => number = Date.
   });
   return answer;
 }
+
+let drewAll = false;
+
+/**
+  The history a render of the proof page draws. When a render throws, Next
+  keeps serving the page it last generated ("the last successfully generated
+  data will continue to be served", Incremental Static Regeneration). So once
+  this server has drawn a history with every list, a read that lacks one
+  throws, and that page stays, with the time it was read on it. A first
+  render, the build's included, draws what it read, gaps and all.
+*/
+export async function historyToDraw(places: HistoryPlaces, nowMs: () => number = Date.now): Promise<HistoryAnswer> {
+  const answer = await sharedHistory(places, nowMs);
+  if (readAll(answer)) drewAll = true;
+  else if (drewAll) throw new Error(`proof history kept as last drawn; this read lacks ${answer.ok ? answer.history.gaps.join("; ") : answer.why}`);
+  return answer;
+}
