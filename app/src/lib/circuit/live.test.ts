@@ -217,6 +217,13 @@ describe("the live pins page", () => {
     expect(by.card_fresh).toBe("card checked 60 min ago; fresh for 26 h");
     expect(by.code_changed).toBe("not raised");
   });
+
+  it("cuts a raised change's addresses short in the table, while the reading keeps them whole", () => {
+    const upgraded = reading({ live: { tokenImplementations: ["0x00000000000000000000000000000000000c0de1", LIVE_NONE] } });
+    const by = Object.fromEntries(inputRows(evaluateLocally(upgraded.step.input).vector, liveReasons(SEEDED_POOL, upgraded)).map((r) => [r.name, r.read]));
+    expect(by.token_code_changed).toBe("token0_implementation:0x1ec7…b6a3 → token0_implementation:0x0000…0de1");
+    expect(upgraded.step.changes.find((c) => c.kind === "token_code_changed")?.after).toBe("token0_implementation:0x00000000000000000000000000000000000c0de1");
+  });
 });
 
 // ── One live reading end to end, against a fake X Layer ─────────────────────────────────────────────────────────
