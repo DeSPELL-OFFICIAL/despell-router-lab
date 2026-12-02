@@ -16,8 +16,9 @@ export const CMC_SPEND_USD = 100;
 /** How many stocks, by tokenized market cap, the picker looks at. */
 export const CMC_STOCK_CANDIDATES = 30;
 /**
- * LI.FI quotes one server process may ask for. LI.FI's own limits are 75 per
- * two hours without a key and 100 per minute with one; these stay under both.
+ * LI.FI quotes the /cmc ranking may ask for per server process. LI.FI's own
+ * limits are 75 per two hours without a key and 100 per minute with one; these
+ * leave a little of each for anything else on the server that asks LI.FI.
  */
 export const LIFI_QUOTE_BUDGET = {
   keyless: { limit: 70, windowMs: 2 * 60 * 60_000 },

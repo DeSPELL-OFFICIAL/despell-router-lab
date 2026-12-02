@@ -29,8 +29,10 @@ import { createMeasureCache, type MeasureKind } from "./measure-cache";
   Which stocks can be picked comes from CoinMarketCap (listPickableStocks: 3
   calls), kept for an hour. A ?symbol= outside that list is never measured, so
   a visitor cannot spend CoinMarketCap credits or LI.FI quotes on arbitrary
-  tickers. Each stock's screen is kept as measure-cache says, and a new
-  measurement first reserves its LI.FI quotes from a per-process budget.
+  tickers. Each stock's screen is kept as measure-cache says. A new
+  measurement starts only when its quotes fit the per-process LI.FI budget,
+  and each request it sends takes from that budget; when a stock does not
+  fit, its last good screen is shown until the budget opens again.
 */
 
 /** What one measurement cost, counted at the HTTP layer. */
@@ -49,11 +51,13 @@ export type ScreenResult =
       kind: "screen";
       screen: WrapperScreen;
       target: Extract<ConnectorTarget, { ok: true }>;
-      /** Set while quotes keep failing: the cached screen is kept until then (ISO time). */
+      /** Set while quotes keep failing, or while `stale`: the screen is kept until then (ISO time). */
       backingOffUntil: string | null;
+      /** True when this is an earlier measurement, kept because the LI.FI budget has no room to measure again. */
+      stale: boolean;
       cost: MeasureCost;
     } & Picker)
-  /** The LI.FI quote budget has no room for this stock until `opensAt` (ISO time). */
+  /** The LI.FI quote budget has no room for this stock until `opensAt` (ISO time), and it has no earlier screen. */
   | ({ kind: "busy"; opensAt: string } & Picker)
   /** ?symbol= names no stock in the list; nothing was measured. */
   | { kind: "unknown_symbol"; symbol: string; stocks: PickableStock[] }
@@ -68,11 +72,19 @@ const MAX_SYMBOL_LENGTH = 16;
 
 const zeroCost = (): MeasureCost => ({ cmcCalls: 0, cmcCredits: 0, lifiQuotes: 0 });
 
-/** A fetch that counts its calls (and CoinMarketCap's reported credits) into `cost`. */
-function countingFetch(cost: MeasureCost, api: "cmc" | "lifi"): typeof fetch {
+/**
+ * A fetch that counts its calls (and CoinMarketCap's reported credits) into
+ * `cost`. For LI.FI, each request first takes one from `budget`; when none is
+ * left the request is not sent, and the quoter reports that quote as failed.
+ */
+function countingFetch(cost: MeasureCost, api: "cmc"): typeof fetch;
+function countingFetch(cost: MeasureCost, api: "lifi", budget: QuoteBudget): typeof fetch;
+function countingFetch(cost: MeasureCost, api: "cmc" | "lifi", budget?: QuoteBudget): typeof fetch {
   return (async (input: string | URL | Request, init?: RequestInit) => {
-    if (api === "lifi") cost.lifiQuotes += 1;
-    else cost.cmcCalls += 1;
+    if (api === "lifi") {
+      if (!budget!.take(1)) throw new Error("this server's LI.FI quote budget is used up for now");
+      cost.lifiQuotes += 1;
+    } else cost.cmcCalls += 1;
     const res = await fetch(input, init);
     if (api === "cmc") {
       const body = (await res.clone().json().catch(() => null)) as { status?: { credit_count?: unknown } } | null;
@@ -101,6 +113,10 @@ function getStocks(apiKey: string): Promise<PickableStock[]> {
       console.info("cmc stock list", { stocks: stocks.length, ...cost });
       if (stocks.length === 0) throw new Error("CoinMarketCap lists no stock with two or more quotable EVM wrappers");
       if (stockList === entry) entry.expiresAt = Date.now() + STOCK_LIST_TTL_MS;
+      // Stocks that left the list are never measured again; drop what is kept for them.
+      const listed = new Set(stocks.map((s) => s.rwaId));
+      for (const id of screens.keys()) if (!listed.has(id)) screens.delete(id);
+      for (const id of lastGood.keys()) if (!listed.has(id)) lastGood.delete(id);
       return stocks;
     } catch (err) {
       if (stockList === entry) entry.expiresAt = Date.now() + STOCK_LIST_ERROR_TTL_MS;
@@ -146,8 +162,10 @@ function classify({ screen }: Measurement): MeasureKind {
   return "complete";
 }
 
-/** Keyed by rwa_id. Bounded: only listed stocks are ever measured. */
+/** Keyed by rwa_id. Only listed stocks are measured, and a list refresh drops the rest. */
 const screens = new Map<number, ReturnType<typeof createMeasureCache<Measurement>>>();
+/** The last measurement of each stock, shown while the budget has no room to measure it again. */
+const lastGood = new Map<number, Measurement>();
 
 const screenCache = (rwaId: number) => {
   let cache = screens.get(rwaId);
@@ -183,17 +201,19 @@ export async function getWrapperScreen(symbol?: string): Promise<ScreenResult> {
   try {
     const measured = await screenCache(stock.rwaId)(async () => {
       const budget = quoteBudget(lifiKey != null);
-      if (!budget.take(stock.evmWrappers)) throw new BudgetFull(budget.opensAt());
+      // Start only when every wrapper's quote fits; each request then takes its own.
+      if (!budget.fits(stock.evmWrappers)) throw new BudgetFull(budget.opensAt());
       const cost = zeroCost();
       const screen = await loadWrapperScreen({
         cmc: createCmcClient({ apiKey, fetch: countingFetch(cost, "cmc") }),
-        quoter: createLifiQuoter({ fetch: countingFetch(cost, "lifi"), ...(lifiKey ? { apiKey: lifiKey } : {}) }),
+        quoter: createLifiQuoter({ fetch: countingFetch(cost, "lifi", budget), ...(lifiKey ? { apiKey: lifiKey } : {}) }),
         connector: createDespellConnector({ url: target.url }),
         symbol: stock.symbol,
         rwaId: stock.rwaId,
         spendUsd: CMC_SPEND_USD,
       });
       console.info("cmc measure", { symbol: stock.symbol, ...cost });
+      lastGood.set(stock.rwaId, { screen, cost });
       return { screen, cost };
     });
     return {
@@ -202,11 +222,17 @@ export async function getWrapperScreen(symbol?: string): Promise<ScreenResult> {
       cost: measured.value.cost,
       target,
       backingOffUntil: measured.kind === "back_off" ? new Date(measured.nextMeasureAt).toISOString() : null,
+      stale: false,
       stock,
       stocks,
     };
   } catch (err) {
-    if (err instanceof BudgetFull) return { kind: "busy", opensAt: new Date(err.opensAt).toISOString(), stock, stocks };
+    if (err instanceof BudgetFull) {
+      const opensAt = new Date(err.opensAt).toISOString();
+      const kept = lastGood.get(stock.rwaId);
+      if (kept) return { kind: "screen", ...kept, target, backingOffUntil: opensAt, stale: true, stock, stocks };
+      return { kind: "busy", opensAt, stock, stocks };
+    }
     console.error("cmc compare failed", stock.symbol, err instanceof Error ? err.message : err);
     return { kind: "error", stocks };
   }

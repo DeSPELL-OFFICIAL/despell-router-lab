@@ -25,9 +25,19 @@ describe("quote budget", () => {
     expect(budget.opensAt()).toBe(121_000);
   });
 
+  it("fits only looks", () => {
+    const budget = createQuoteBudget(10, 60_000, () => 0);
+    expect(budget.fits(10)).toBe(true);
+    expect(budget.fits(11)).toBe(false);
+    expect(budget.take(4)).toBe(true);
+    expect(budget.fits(6)).toBe(true);
+    expect(budget.fits(7)).toBe(false);
+  });
+
   it("refuses a count that is not a whole number", () => {
     const budget = createQuoteBudget(10, 60_000);
     expect(() => budget.take(-1)).toThrow();
     expect(() => budget.take(1.5)).toThrow();
+    expect(() => budget.fits(-1)).toThrow();
   });
 });

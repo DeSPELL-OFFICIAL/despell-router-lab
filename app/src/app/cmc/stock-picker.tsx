@@ -43,7 +43,8 @@ export function StockPicker({ stocks, current }: { stocks: PickableStock[]; curr
         <label htmlFor="cmc-stock" className="cmc-picker-label">
           All {stocks.length} stocks
         </label>
-        <select id="cmc-stock" name="symbol" defaultValue={stocks.find((s) => s.symbol.toUpperCase() === cur)?.symbol ?? ""} className="cmc-select">
+        {/* Keyed by the stock so a chip tap (client navigation) shows the new pick, not the old default. */}
+        <select key={cur ?? "none"} id="cmc-stock" name="symbol" defaultValue={stocks.find((s) => s.symbol.toUpperCase() === cur)?.symbol ?? ""} className="cmc-select">
           {cur == null || !stocks.some((s) => s.symbol.toUpperCase() === cur) ? <option value="" disabled>Pick a stock</option> : null}
           {stocks.map((s) => (
             <option key={s.rwaId} value={s.symbol}>

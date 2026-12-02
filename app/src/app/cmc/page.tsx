@@ -80,6 +80,17 @@ export default async function Page(props: PageProps<"/cmc">) {
           </div>
         </div>
       )}
+      {measured.kind === "screen" && measured.stale && (
+        <div className="ds-sum is-partial" role="status" data-state="stale">
+          <div className="ds-sum-head">
+            <span className="ds-sum-mark">!</span>
+            <span className="ds-sum-title">
+              This is the ranking measured at {timeUtc(measured.screen.quotedAt)}. This server has used its share of LI.FI&apos;s quote limit for now, so{" "}
+              {measured.stock.symbol} is measured again after {timeUtc(measured.backingOffUntil ?? "")}.
+            </span>
+          </div>
+        </div>
+      )}
       {measured.kind === "screen" && (
         <WrapperList
           screen={measured.screen}

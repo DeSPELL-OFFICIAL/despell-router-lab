@@ -15,17 +15,27 @@ const listPickableStocks = vi.fn<(opts: unknown) => Promise<{ stocks: PickableSt
   stocks,
   listedAt: "2026-12-02T16:45:11.743Z",
 }));
-const loadWrapperScreen = vi.fn(async (opts: LoadScreenOptions): Promise<WrapperScreen> => ({
-  asset: { rwaId: opts.rwaId!, symbol: opts.symbol, name: `${opts.symbol} Inc` },
-  spendUsd: opts.spendUsd!,
-  referencePriceUsd: 100,
-  pricesAsOf: "2026-12-02T16:45:00.000Z",
-  quotedAt: "2026-12-02T16:45:20.000Z",
-  incomplete: 0,
-  noBest: null,
-  rows: [],
-  folded: [],
-}));
+/** How many quotes a measurement asks for, when not the stock's listed wrapper count. */
+let quotesAsked: Record<string, number>;
+let lifiSent: number;
+const loadWrapperScreen = vi.fn(async (opts: LoadScreenOptions): Promise<WrapperScreen> => {
+  // Like the real one: one quote per wrapper, a failed quote is a row, not a throw.
+  const n = quotesAsked[opts.symbol] ?? stocks.find((s) => s.symbol === opts.symbol)!.evmWrappers;
+  for (let i = 0; i < n; i++) {
+    await opts.quoter({ chainId: 8453, tokenAddress: `0x${String(i + 1).padStart(40, "0")}`, spendUsd: 100 }).catch(() => null);
+  }
+  return {
+    asset: { rwaId: opts.rwaId!, symbol: opts.symbol, name: `${opts.symbol} Inc` },
+    spendUsd: opts.spendUsd!,
+    referencePriceUsd: 100,
+    pricesAsOf: "2026-12-02T16:45:00.000Z",
+    quotedAt: "2026-12-02T16:45:20.000Z",
+    incomplete: 0,
+    noBest: null,
+    rows: [],
+    folded: [],
+  };
+});
 
 vi.mock("@despell-lab/cmc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@despell-lab/cmc")>();
@@ -42,6 +52,19 @@ beforeEach(() => {
   vi.stubEnv("LIFI_API_KEY", "");
   vi.stubEnv("DESPELL_MCP_URL", "");
   stocks = [stock("NVDA", 2, 13), stock("TSLA", 14, 15), stock("NBIS", 254, 3)];
+  quotesAsked = {};
+  lifiSent = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname === "li.quest") {
+        lifiSent += 1;
+        return new Response(JSON.stringify({ message: "No available quotes" }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ data: { rwa_assets: [] }, status: { timestamp: "t", error_code: "0", error_message: "", elapsed: 1, credit_count: 1 } }));
+    }),
+  );
   listPickableStocks.mockClear();
   loadWrapperScreen.mockClear();
   vi.spyOn(console, "info").mockImplementation(() => {});
@@ -49,6 +72,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -103,7 +127,7 @@ describe("getWrapperScreen", () => {
     expect(listPickableStocks).toHaveBeenCalledTimes(1);
   });
 
-  it("without a LI.FI key, stops measuring new stocks once 70 quotes are reserved, and says when it can", async () => {
+  it("without a LI.FI key, does not start a stock whose quotes no longer fit in 70, and says when it can", async () => {
     stocks = [stock("A", 1, 30), stock("B", 2, 30), stock("C", 3, 30), stock("D", 4, 10)];
     const get = await load();
     expect((await get("A")).kind).toBe("screen");
@@ -118,6 +142,46 @@ describe("getWrapperScreen", () => {
     expect((await get("D")).kind).toBe("screen");
     expect((await get("A")).kind).toBe("screen");
     expect(loadWrapperScreen.mock.calls.map((x) => x[0].symbol)).toEqual(["A", "B", "D"]);
+    expect(lifiSent).toBe(70);
+  });
+
+  it("never sends more LI.FI requests than the budget, even when a stock has more wrappers than listed", async () => {
+    stocks = [stock("A", 1, 60), stock("B", 2, 5)];
+    quotesAsked = { B: 15 }; // CMC added wrappers since the list was made
+    const get = await load();
+    await get("A");
+    const b = await get("B");
+    expect(lifiSent).toBe(70);
+    expect(b.kind === "screen" && b.cost.lifiQuotes).toBe(10);
+  });
+
+  it("a measurement that fails before quoting spends nothing", async () => {
+    stocks = [stock("A", 1, 30), stock("B", 2, 30), stock("C", 3, 30), stock("D", 4, 70)];
+    loadWrapperScreen.mockRejectedValueOnce(new Error("CoinMarketCap error 500"));
+    loadWrapperScreen.mockRejectedValueOnce(new Error("CoinMarketCap error 500"));
+    loadWrapperScreen.mockRejectedValueOnce(new Error("CoinMarketCap error 500"));
+    const get = await load();
+    for (const s of ["A", "B", "C"]) expect((await get(s)).kind).toBe("error");
+    expect((await get("D")).kind).toBe("screen");
+    expect(lifiSent).toBe(70);
+  });
+
+  it("when a measured stock no longer fits, its last screen is shown as stale", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-03T00:00:00.000Z"));
+    stocks = [stock("A", 1, 13), stock("B", 2, 57)];
+    const get = await load();
+    expect((await get("A")).kind).toBe("screen");
+    expect((await get("B")).kind).toBe("screen");
+    vi.setSystemTime(new Date("2026-12-03T00:06:00.000Z")); // past A's 5-minute cache, inside the 2-hour window
+    const a = await get("A");
+    expect(a.kind).toBe("screen");
+    if (a.kind === "screen") {
+      expect(a.stale).toBe(true);
+      expect(a.backingOffUntil).toBe("2026-12-03T02:00:00.000Z");
+      expect(a.screen.asset.symbol).toBe("A");
+    }
+    expect(loadWrapperScreen).toHaveBeenCalledTimes(2);
   });
 
   it("with a LI.FI key, the budget is per minute", async () => {
@@ -131,14 +195,6 @@ describe("getWrapperScreen", () => {
   });
 
   it("counts the CoinMarketCap calls, credits and LI.FI quotes a measurement made", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string | URL | Request) => {
-        const url = new URL(input instanceof Request ? input.url : input);
-        if (url.hostname === "li.quest") return new Response(JSON.stringify({ message: "No available quotes" }), { status: 404 });
-        return new Response(JSON.stringify({ data: { rwa_assets: [] }, status: { timestamp: "t", error_code: "0", error_message: "", elapsed: 1, credit_count: 1 } }));
-      }),
-    );
     loadWrapperScreen.mockImplementationOnce(async (opts) => {
       await opts.cmc.rwaQuotesLatest({ rwaId: opts.rwaId! });
       await opts.cmc.rwaQuotesLatest({ rwaId: opts.rwaId! });
