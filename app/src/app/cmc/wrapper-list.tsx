@@ -181,7 +181,8 @@ export function WrapperList({ screen, connectorHost, production, backingOffUntil
         </p>
       )}
       <p className="ds-footline cmc-source" data-connector>
-        Buy links open in DeSpell on {connectorHost}
+        Buy opens a card on this page, quoted for your wallet and simulated before you sign. Open in DeSpell, the other way, goes to{" "}
+        {connectorHost}
         {production ? " (production: signing there buys the real token)" : " (not production: a test deployment)"}.
       </p>
     </section>

@@ -75,13 +75,15 @@ describe("WrapperList", () => {
     expect(html).not.toContain("Measure again");
   });
 
-  it("names the price source, times and where buy links open", () => {
+  it("names the price source, times, and where Buy and the DeSpell link go", () => {
     const html = render(screen([row("NVDAX", 196, { badges: ["best"] })]));
     expect(html).toContain("Prices CoinMarketCap RWA");
     expect(html).toContain("CMC average tokenized price");
     expect(html).toContain("17:35:11 UTC");
     expect(html).toContain("17:35:24 UTC");
-    expect(html).toContain("app.despell.io (production: signing there buys the real token)");
+    expect(html.replace(/<!-- -->/g, "")).toContain(
+      "Buy opens a card on this page, quoted for your wallet and simulated before you sign. Open in DeSpell, the other way, goes to app.despell.io (production: signing there buys the real token).",
+    );
     expect(render(screen([row("NVDAX", 196)]), false)).toContain("test.despell.io (not production: a test deployment)");
   });
 

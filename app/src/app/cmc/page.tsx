@@ -37,7 +37,8 @@ export default async function Page(props: PageProps<"/cmc">) {
       <p className="lab-lede">
         Pick a stock. CoinMarketCap&apos;s RWA data lists every tokenized wrapper of it and its issuer. Each one is quoted for {CMC_SPEND_USD}{" "}
         USDC on its own chain, and ranked by the stock you actually end up holding after the price gap and the route&apos;s gas and fees.
-        Buying opens the same trade as a DeSpell card, where you sign with your own wallet.
+        Buy opens a card on this page: the trade is quoted again for your own wallet, simulated before each signature, and signed by you.
+        Opening it in DeSpell is the other way.
       </p>
 
       {stocks && stocks.length > 0 && <StockPicker stocks={stocks} current={current} />}
