@@ -14,11 +14,12 @@ import { erc20Abi, mockMintAbi, permit2Abi, quoterV2Abi, stateViewAbi, swapRoute
 import { nativeCoin, tokenIn, wrappedNative, X_LAYER_ID, type BaseSepoliaSwap, type SwapChain, type V4Pool } from "./chains";
 import { fmtUnits } from "./format";
 import { ROUTER_KEEPS_OUTPUT, type Quote, type Step, type SwapPlan, type WalletState } from "./plan";
+import { onSimulationRpcs } from "./simulation-rpcs";
 
 /*
   Everything the card reads from a chain. Reads only: nothing here signs or
   sends. Quotes and simulations run on the chain's public RPC (on X Layer,
-  one that serves eth_simulateV1: wallet/config.ts).
+  the ones that serve eth_simulateV1: simulation-rpcs.ts).
 */
 
 /** Address that only ever appears in read-only simulations (no key exists for it). */
@@ -158,41 +159,47 @@ export type Simulation =
  *
  * `minBlock`: simulate no earlier than this block (the block of the approval just confirmed). Public
  * RPCs sit behind load balancers, and a node a block behind would not see that approval yet.
+ *
+ * `rpcs`: one client, or the simulation RPCs to try in order (simulation-rpcs.ts). Each runs the whole
+ * simulation on its own; it only fails to run when every one of them failed.
  */
-export async function simulatePlan(client: PublicClient, chain: SwapChain, plan: SwapPlan, from = 0, minBlock?: bigint): Promise<Simulation> {
+export async function simulatePlan(rpcs: PublicClient | readonly PublicClient[], chain: SwapChain, plan: SwapPlan, from = 0, minBlock?: bigint): Promise<Simulation> {
   const steps: readonly Step[] = plan.steps.slice(from);
   let block: bigint | null = null;
   try {
-    const latest = await client.getBlockNumber({ cacheTime: 0 });
-    block = minBlock !== undefined && minBlock > latest ? minBlock : latest;
-    const [sim, gasPrice] = await Promise.all([
-      simulateCalls(client, {
-        account: plan.account,
-        blockNumber: block,
-        calls: steps.map((s) => ({ to: s.tx.to, data: s.tx.data, value: s.tx.value })),
-        traceAssetChanges: true,
-      }),
-      client.getGasPrice(),
-    ]);
-    const failed = sim.results.findIndex((r) => r.status !== "success");
-    if (failed !== -1) {
-      const step = steps[failed];
-      return { ok: false, planId: plan.id, block, reason: `Step ${from + failed + 1} of ${plan.steps.length} (${STEP_NAME[step.kind]}) would revert` };
-    }
-    // viem reports the native coin's change under this address on every chain.
-    const eth = sim.assetChanges.find((c) => isAddressEqual(c.token.address, "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"));
-    const token = tokenIn(chain);
-    const usdc = sim.assetChanges.find((c) => isAddressEqual(c.token.address, token.address));
-    const ethDelta = eth?.value.diff ?? 0n;
-    const usdcDelta = usdc?.value.diff ?? 0n;
-    if (usdcDelta !== -plan.amountIn) {
-      return { ok: false, planId: plan.id, block, reason: `Simulation moved ${usdcDelta} ${token.symbol} units, the card says ${-plan.amountIn}` };
-    }
-    if (ethDelta < plan.minOut) {
-      return { ok: false, planId: plan.id, block, reason: `Simulation receives less ${nativeCoin(chain).symbol} than the minimum on the card` };
-    }
-    const gas = sim.results.reduce((sum, r) => sum + r.gasUsed, 0n);
-    return { ok: true, planId: plan.id, block, ethDelta, usdcDelta, gas, gasPrice };
+    return await onSimulationRpcs((Array.isArray(rpcs) ? rpcs : [rpcs]) as readonly PublicClient[], async (client): Promise<Simulation> => {
+      const latest = await client.getBlockNumber({ cacheTime: 0 });
+      const at = minBlock !== undefined && minBlock > latest ? minBlock : latest;
+      block = at;
+      const [sim, gasPrice] = await Promise.all([
+        simulateCalls(client, {
+          account: plan.account,
+          blockNumber: at,
+          calls: steps.map((s) => ({ to: s.tx.to, data: s.tx.data, value: s.tx.value })),
+          traceAssetChanges: true,
+        }),
+        client.getGasPrice(),
+      ]);
+      const failed = sim.results.findIndex((r) => r.status !== "success");
+      if (failed !== -1) {
+        const step = steps[failed];
+        return { ok: false, planId: plan.id, block: at, reason: `Step ${from + failed + 1} of ${plan.steps.length} (${STEP_NAME[step.kind]}) would revert` };
+      }
+      // viem reports the native coin's change under this address on every chain.
+      const eth = sim.assetChanges.find((c) => isAddressEqual(c.token.address, "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"));
+      const token = tokenIn(chain);
+      const usdc = sim.assetChanges.find((c) => isAddressEqual(c.token.address, token.address));
+      const ethDelta = eth?.value.diff ?? 0n;
+      const usdcDelta = usdc?.value.diff ?? 0n;
+      if (usdcDelta !== -plan.amountIn) {
+        return { ok: false, planId: plan.id, block: at, reason: `Simulation moved ${usdcDelta} ${token.symbol} units, the card says ${-plan.amountIn}` };
+      }
+      if (ethDelta < plan.minOut) {
+        return { ok: false, planId: plan.id, block: at, reason: `Simulation receives less ${nativeCoin(chain).symbol} than the minimum on the card` };
+      }
+      const gas = sim.results.reduce((sum, r) => sum + r.gasUsed, 0n);
+      return { ok: true, planId: plan.id, block: at, ethDelta, usdcDelta, gas, gasPrice };
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
     return { ok: false, planId: plan.id, block, reason: `Simulation could not run: ${message}` };

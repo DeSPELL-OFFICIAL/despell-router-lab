@@ -20,12 +20,11 @@ import { injected } from "wagmi/connectors";
 export const LAB_CHAINS = [baseSepolia, giwaSepolia, base, hashkey, sepolia, xLayer] as const;
 
 /**
- * X Layer reads. The card simulates every transaction with eth_simulateV1, which X Layer's own RPCs (rpc.xlayer.tech,
- * xlayerrpc.okx.com) refuse ("rpc method is not whitelisted", 2026-12-02) and dRPC's public X Layer endpoint serves.
- * All reads go to dRPC so a quote, its block and the simulation at that block come from one provider; the official
- * RPC takes over when dRPC fails, where a simulation then fails and the card stays closed.
+ * X Layer reads the page makes itself: balances, allowance, receipts, nonces. X Layer's own RPCs. They refuse
+ * eth_simulateV1 ("rpc method is not whitelisted", 2026-12-02), so the swap card quotes and simulates elsewhere
+ * (lib/swap/simulation-rpcs.ts); keeping this polling off those public RPCs leaves their rate limits to the simulations.
  */
-export const X_LAYER_RPCS = ["https://xlayer.drpc.org", "https://rpc.xlayer.tech"] as const;
+export const X_LAYER_RPCS = ["https://rpc.xlayer.tech", "https://xlayerrpc.okx.com"] as const;
 
 export function makeWagmiConfig() {
   return createConfig({

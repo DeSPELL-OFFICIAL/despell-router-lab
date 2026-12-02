@@ -4,6 +4,8 @@ import {
   encodeEventTopics,
   encodeFunctionData,
   getAddress,
+  HttpRequestError,
+  MethodNotFoundRpcError,
   parseAbi,
   parseAbiParameters,
   type Address,
@@ -272,6 +274,62 @@ describe("simulatePlan on X Layer", () => {
     expect(methods).toContain("eth_simulateV1");
     expect(sim.ok).toBe(false);
     if (!sim.ok) expect(sim.reason).toMatch(/^Simulation could not run: /u);
+  });
+
+  // Several simulation RPCs (simulation-rpcs.ts): each runs the whole simulation on its own block.
+  const rpc = (block: bigint, gasPrice = 20_000_000n, onBlock?: () => void) =>
+    ({
+      getBlockNumber: async () => {
+        onBlock?.();
+        return block;
+      },
+      getGasPrice: async () => gasPrice,
+    }) as unknown as PublicClient;
+
+  it("simulates whole on the next RPC when one refuses, at that RPC's own block", async () => {
+    const refusing = rpc(77_452_661n);
+    const serving = rpc(77_452_663n, 21_000_000n);
+    vi.mocked(simulateCalls).mockImplementation(async (c) => {
+      if (c === refusing) throw new MethodNotFoundRpcError(new Error("rpc method is not whitelisted"));
+      return result(-ONE, OUT) as never;
+    });
+    const sim = await simulatePlan([refusing, serving], X, plan);
+    expect(sim).toMatchObject({ ok: true, block: 77_452_663n, gasPrice: 21_000_000n });
+    expect(vi.mocked(simulateCalls).mock.calls.map(([c, p]) => [c, p.blockNumber])).toEqual([
+      [refusing, 77_452_661n],
+      [serving, 77_452_663n],
+    ]);
+  });
+
+  it("does not ask another RPC when the simulation ran and failed: that is the chain's answer", async () => {
+    vi.mocked(simulateCalls).mockResolvedValue(result(-2n * ONE, OUT) as never);
+    const sim = await simulatePlan([rpc(77_452_661n), rpc(77_452_663n)], X, plan);
+    expect(sim).toMatchObject({ ok: false, block: 77_452_661n, reason: "Simulation moved -2000000 USD₮0 units, the card says -1000000" });
+    expect(vi.mocked(simulateCalls)).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed when every simulation RPC failed, asking a rate-limited one again after each wait", async () => {
+    vi.useFakeTimers();
+    try {
+      let asked = 0;
+      const limited = {
+        getBlockNumber: async () => {
+          asked++;
+          throw new HttpRequestError({ url: "https://xlayer.drpc.org", status: 429 });
+        },
+        getGasPrice: async () => 20_000_000n,
+      } as unknown as PublicClient;
+      const refusing = rpc(77_452_661n);
+      vi.mocked(simulateCalls).mockRejectedValue(new MethodNotFoundRpcError(new Error("rpc method is not whitelisted")));
+      const pending = simulatePlan([limited, refusing], X, plan);
+      await vi.runAllTimersAsync();
+      const sim = await pending;
+      expect(asked).toBe(3);
+      expect(sim.ok).toBe(false);
+      if (!sim.ok) expect(sim.reason).toMatch(/^Simulation could not run: /u);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

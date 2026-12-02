@@ -13,6 +13,7 @@ import { fmtEth } from "@/lib/swap/format";
 import { buildPlan, type SwapPlan } from "@/lib/swap/plan";
 import { afterRecheck, afterSigning, firstLine, type CardUpdate } from "@/lib/swap/outcome";
 import { readQuote, readWallet, simulatePlan, type Simulation } from "@/lib/swap/read";
+import { onSimulationRpcs, quoteClients, simulationClients } from "@/lib/swap/simulation-rpcs";
 import { recheckUnconfirmed, runSigning, type Replacement, type WaitResult } from "@/lib/swap/sign-loop";
 import { effectivePhase as phaseOnScreen, gateStopReason, type CardState, type ContestGate, type Phase } from "@/lib/swap/view";
 
@@ -64,6 +65,10 @@ export function useSwap(
 ) {
   const wagmiClient = usePublicClient({ chainId: chain.id });
   const client = wagmiClient as unknown as PublicClient | undefined;
+  // Quotes and simulations: on X Layer the RPCs that serve eth_simulateV1 (simulation-rpcs.ts). The other reads
+  // (wallet, receipts, nonces) stay on the page's client, so its polling does not use up their rate limits.
+  const simClients = simulationClients(chain, client);
+  const quoteOn = quoteClients(chain, client);
   const connection = useConnection();
   const account = connection.address ?? null;
   const send = useSendTransaction();
@@ -128,8 +133,8 @@ export function useSwap(
 
   const quoteQ = useQuery({
     queryKey: ["swap-quote", chain.id, amountIn.toString(), outKey],
-    queryFn: () => readQuote(client!, chain, amountIn, outKey ? (outKey.split(",") as Hex[]) : []),
-    enabled: Boolean(client) && outKey !== null && !busy,
+    queryFn: () => onSimulationRpcs(quoteOn!, (c) => readQuote(c, chain, amountIn, outKey ? (outKey.split(",") as Hex[]) : [])),
+    enabled: Boolean(quoteOn) && outKey !== null && !busy,
     refetchInterval: busy ? false : REFRESH_MS,
   });
   const walletKey = ["swap-wallet", chain.id, account] as const;
@@ -152,9 +157,9 @@ export function useSwap(
     ],
     queryFn: async () => {
       const plan = buildPlan({ chain, quote: quote!, wallet: wallet!, nowSec: Math.floor(Date.now() / 1000) });
-      return { plan, simulation: await simulatePlan(client!, chain, plan) };
+      return { plan, simulation: await simulatePlan(simClients!, chain, plan) };
     },
-    enabled: Boolean(client && quote && wallet && account && isAddressEqual(wallet.account, account)) && !busy,
+    enabled: Boolean(client && simClients && quote && wallet && account && isAddressEqual(wallet.account, account)) && !busy,
     refetchInterval: busy ? false : REFRESH_MS,
     // Keep the last plan and its simulation on screen while the next pair is built; the button stays off meanwhile.
     placeholderData: keepPreviousData,
@@ -211,7 +216,7 @@ export function useSwap(
     setFrozen({ plan, simulation });
     try {
       const result = await runSigning(plan, {
-        simulate: (from, minBlock) => simulatePlan(client, chain, plan, from, minBlock),
+        simulate: (from, minBlock) => simulatePlan(simClients ?? client, chain, plan, from, minBlock),
         send: (tx) => send.mutateAsync({ account: plan.account, chainId: chain.id, to: tx.to, data: tx.data, value: tx.value }),
         wait: (hash) => waitFor(hash),
         nonceOf: (hash) => client.getTransaction({ hash }).then((t) => t.nonce),
