@@ -26,6 +26,8 @@ const FAILED_TTL_MS = 10_000;
 const INDEX_PAGES = 5;
 /** Lasna windows at most (about 16 days). */
 const LASNA_WINDOWS = 48n;
+/** Base Sepolia windows asked for block milliseconds, all at once, so they fit in one request's time. */
+const MS_WINDOWS = 4;
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -101,11 +103,33 @@ export async function indexLogs(fetcher: Fetch, base: string, q: LogQuery): Prom
   throw new Error("log index: too many logs to page through");
 }
 
-/** Block times in milliseconds, for the logs of the last window, from a node that reports them. One request. */
-export async function msOf(fetcher: Fetch, addresses: Address[], head: bigint): Promise<Map<string, Hex>> {
-  const from = head > LOG_WINDOW ? head - LOG_WINDOW : 0n;
-  const logs = await rpcLogs(fetcher, LOG_RPCS[0])({ address: addresses as unknown as Address, topics: [], fromBlock: from, toBlock: head });
-  return new Map(logs.filter((l) => l.blockTimestampMs).map((l) => [`${l.transactionHash.toLowerCase()}:${BigInt(l.logIndex)}`, l.blockTimestampMs!]));
+/**
+  Windows the node accepts that hold these blocks, newest first, MS_WINDOWS at
+  most. Base Sepolia makes a block every 0.2 s, so one window is under three
+  hours: the newest window alone loses a change a few hours old.
+*/
+export function msWindows(blocks: readonly bigint[]): [bigint, bigint][] {
+  const span = LOG_WINDOW - 1n;
+  const out: [bigint, bigint][] = [];
+  for (const b of [...new Set(blocks)].sort((x, y) => (x > y ? -1 : x < y ? 1 : 0))) {
+    if (out.length > 0 && b >= out[out.length - 1][0]) continue;
+    if (out.length === MS_WINDOWS) break;
+    out.push([b > span ? b - span : 0n, b]);
+  }
+  return out;
+}
+
+/** Block times in milliseconds of the logs in the blocks given, from a node that reports them. A window that fails leaves its logs in whole seconds. */
+export async function msOf(fetcher: Fetch, addresses: Address[], blocks: readonly bigint[]): Promise<Map<string, Hex>> {
+  const got = await Promise.allSettled(
+    msWindows(blocks).map(([fromBlock, toBlock]) => rpcLogs(fetcher, LOG_RPCS[0])({ address: addresses as unknown as Address, topics: [], fromBlock, toBlock })),
+  );
+  const out = new Map<string, Hex>();
+  for (const g of got) {
+    if (g.status !== "fulfilled") continue;
+    for (const l of g.value) if (l.blockTimestampMs) out.set(`${l.transactionHash.toLowerCase()}:${BigInt(l.logIndex)}`, l.blockTimestampMs);
+  }
+  return out;
 }
 
 export type HistoryAnswer = { ok: true; history: History; readAt: number; source: string } | { ok: false; why: string; readAt: number };
@@ -153,7 +177,8 @@ export async function loadHistory(places: HistoryPlaces, fetcher: Fetch = fetch,
     );
     if (lasnaStart > places.lasnaFromBlock) history.gaps.push(`reactions on Reactive Lasna before block ${lasnaStart} (not read)`);
     try {
-      const ms = await msOf(fetcher, [places.hook, places.guard], head);
+      const blocks = history.changes.flatMap((c) => (c.mark ? [c.change.block, c.mark.block] : [c.change.block]));
+      const ms = await msOf(fetcher, [places.hook, places.guard], blocks);
       const fill = <T extends { tx: Hex; logIndex: number; atMs: number | null }>(w: T | null) => {
         const v = w && ms.get(`${w.tx.toLowerCase()}:${w.logIndex}`);
         if (w && v) w.atMs = Number(BigInt(v));
