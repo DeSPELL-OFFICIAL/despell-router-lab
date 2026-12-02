@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ChatLimits } from "@/lib/hsk-chat/guard";
 import { generalProblems } from "./general";
 import { EXPLAIN, HELP, topicOf, type Topic } from "./explain";
-import { asksHow, namedTx, planFor, swapAsked, type Intent } from "./intent";
+import { askOf, asksHow, namedTx, planFor, swapAsked, type Intent } from "./intent";
 import { compose, langOf, words, type Lang, type Words } from "./reply";
 import { amountOf, ASK_SWAP, buysEth, isWant, no, NOT_READ, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool, type Card, type ToolContext, type ToolName, type ToolResult } from "./tools";
 
@@ -16,7 +16,8 @@ import { amountOf, ASK_SWAP, buysEth, isWant, no, NOT_READ, ownerTool, poolsTool
   step, in Korean or English as the person wrote. The model is not asked to
   word it, so no state, outcome, number or time in such an answer comes from
   the model. When the model picked no tool, the server reads what the
-  person's words ask for itself (intent.ts). The model's words are the answer
+  person's words ask for itself (intent.ts); when it failed or was too slow,
+  only a swap the words plainly ask for is still quoted. The model's words are the answer
   only to a question of how the platform works, for which it is given no
   tools: a general answer, checked against the question before it is shown
   (general.ts), and marked on the page as not read from the chain. When it
@@ -288,6 +289,15 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
     }
   } catch {
     // Failed or too slow: the reservation stands, and the tools' sentences (if any ran) are the answer.
+  }
+  // No answer from the model and nothing read: a swap the words plainly ask for is still quoted, by the server, for that
+  // amount. Any other ask waits for the model, and a person who has left is not read for.
+  if (ran.length === 0 && line === null && !deps.abortSignal?.aborted) {
+    const plain = askOf(textOf(last));
+    if (plain !== null && plain !== "short" && plain.tool === "swap_card") {
+      picked = "server";
+      await runAsked(tools, plain);
+    }
   }
 
   // What had come back by now: a tool that answers later is not in this answer.

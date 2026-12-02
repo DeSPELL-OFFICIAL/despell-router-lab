@@ -227,6 +227,34 @@ describe("/api/reactive/chat", () => {
     }
   });
 
+  it("still quotes a plainly asked swap when the model failed or was too slow, and nothing else", async () => {
+    const failed = new MockLanguageModelV4({ doGenerate: async () => { throw new Error("down"); } });
+    const stuck = new MockLanguageModelV4({ doGenerate: () => new Promise(() => {}) });
+    for (const [text, amountIn, lang] of [["Swap 10 USDC to ETH", "10000000", "en"], ["10 USDC를 ETH로 바꿔줘", "10000000", "ko"], ["swap 2.5 usdc to eth please", "2500000", "en"]] as const) {
+      for (const [name, model] of [["failed", failed], ["stuck", stuck]] as const) {
+        const r = await answer(await handleReactiveChat(ask(text), deps({ model, timeoutMs: 100 })));
+        expect(r.card, `${name} ${text}`).toEqual({ kind: "swap", amountIn });
+        expect(r.reads?.results.map((x) => x.tool), `${name} ${text}`).toEqual(["swap_card"]);
+        expect(r.reads?.picked, `${name} ${text}`).toBe("server");
+        expect(r.text, `${name} ${text}`).toBe(compose(r.reads!.results, lang));
+        expect(r.general, `${name} ${text}`).toBeUndefined();
+      }
+    }
+    // Words that do not plainly ask for one amount, or ask for another read: no card and no read, the model is asked again.
+    for (const text of ["Swap USDC to ETH", "Swap 10 USDC, no, 20 USDC to ETH", "Why did my swap of 10 USDC to ETH fail?", "이 풀 왜 막혔어?", "How are the pools now?"]) {
+      const r = await answer(await handleReactiveChat(ask(text), deps({ model: failed })));
+      expect(r.card, text).toBeUndefined();
+      expect(r.reads, text).toBeUndefined();
+      expect(r.text, text).toBe(/[가-힣]/u.test(text) ? "모델이 방금 답하지 않았어요. 다시 보내 주세요." : "The model did not answer just now. Please send it again.");
+    }
+    // A person who has left is not read for.
+    const gone = new AbortController();
+    gone.abort();
+    const left = await answer(await handleReactiveChat(ask("Swap 10 USDC to ETH"), deps({ model: failed, abortSignal: gone.signal })));
+    expect(left.reads).toBeUndefined();
+    expect(left.card).toBeUndefined();
+  });
+
   it("takes a plain ask for one amount of USDC to ETH as its amount", () => {
     for (const t of ["10 USDC를 ETH로 바꿔줘", "10usdc를 eth로 바꿔 주세요.", "지금 10 USDC를 이더로 바꾸고 싶어요", "10 USDC를 ETH로 교환해줘", "Swap 10 USDC to ETH", "please swap 10 test USDC for ETH!", "Can you swap 10 USDC to ETH now?", "I'd like to convert 10 USDC into ETH, thanks", "왜 풀 A는 막혔어? 10 USDC를 ETH로 바꿔줘"]) expect(swapAsked(t), t).toBe("10");
     expect(swapAsked("Swap 0.5 USDC to ETH")).toBe("0.5");

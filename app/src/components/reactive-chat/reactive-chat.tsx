@@ -151,7 +151,7 @@ export function ReactiveChat() {
         </>
       ) : (
         <div className={styles.bar}>
-          <span className={styles.line}>{messages.length} messages</span>
+          <span className={styles.line}>{messages.length} {messages.length === 1 ? "message" : "messages"}</span>
           <button
             type="button"
             className="ds-btn"
