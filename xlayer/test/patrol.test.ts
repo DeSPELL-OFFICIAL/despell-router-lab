@@ -20,12 +20,14 @@ import {
   operatorBlocked,
   parseOperatorBlocks,
   patrolPool,
+  platformHold,
   probeTargetFor,
   X_LAYER_SEEDED_POOL,
   X_LAYER_V3,
 } from "../src/patrol/live.ts";
 import {
   freshProbeAddress,
+  newProbeNonce,
   openingRoundTripFrom,
   PROBE_GAS_PRICE_WEI,
   probeFromResult,
@@ -44,6 +46,7 @@ const h = (n: number): Hash => `0x${n.toString(16).padStart(64, "0")}`;
 const a = (n: number): Address => `0x${n.toString(16).padStart(40, "0")}`;
 const word = (value: bigint | string) => BigInt(value).toString(16).padStart(64, "0");
 const NOW = 1_796_222_400_000;
+const NONCE = "0123456789abcdef0123456789abcdef";
 const HOUR = 60 * 60_000;
 
 const USDT0 = "0x779ded0c9e1022225f8e0630b35a9b54be713736" as Address;
@@ -282,7 +285,7 @@ test("the probe runs as one eth_call per size, with the probe code, a balance an
   };
   const target = probeTargetFor(CARD)!;
   assert.deepEqual(target, { pool: POOL, router: X_LAYER_V3.swapRouter02, wrapped: X_LAYER_V3.wokb, token: USDT0, wrappedIndex: 1 });
-  const probes = await runRoundTrips(rpc, keccak, target, LIVE, 1_100);
+  const probes = await runRoundTrips(rpc, keccak, target, LIVE, 1_100, NONCE);
   assert.deepEqual(
     probes.map((p) => [p.size, p.status, p.lossBps]),
     [
@@ -293,8 +296,8 @@ test("the probe runs as one eth_call per size, with the probe code, a balance an
   );
   assert.equal(calls.length, 3);
   const [call, block, overrides] = calls[0] as [Record<string, string>, string, Record<string, { code?: string; balance: string }>];
-  const probeAddress = freshProbeAddress(keccak, POOL, 1_100, "probe");
-  const from = freshProbeAddress(keccak, POOL, 1_100, "fresh");
+  const probeAddress = freshProbeAddress(keccak, POOL, 1_100, "probe", NONCE);
+  const from = freshProbeAddress(keccak, POOL, 1_100, "fresh", NONCE);
   assert.notEqual(probeAddress, from);
   assert.equal(block, "0x44c");
   assert.equal(call.to, probeAddress);
@@ -304,6 +307,17 @@ test("the probe runs as one eth_call per size, with the probe code, a balance an
   assert.equal(overrides[probeAddress]!.code, ROUND_TRIP_PROBE_RUNTIME);
   assert.equal(BigInt(overrides[probeAddress]!.balance), 10n ** 18n + 10n ** 18n);
   assert.ok(BigInt(overrides[from]!.balance) > 0n);
+});
+
+test("the probe's addresses change with the nonce, so a token cannot work them out from pool and block", () => {
+  const first = newProbeNonce();
+  const second = newProbeNonce();
+  assert.match(first, /^[0-9a-f]{32}$/u);
+  assert.notEqual(first, second);
+  assert.equal(freshProbeAddress(keccak, POOL, 1_100, "probe", NONCE), freshProbeAddress(keccak, POOL.toUpperCase(), 1_100, "probe", NONCE), "replayable");
+  assert.notEqual(freshProbeAddress(keccak, POOL, 1_100, "probe", first), freshProbeAddress(keccak, POOL, 1_100, "probe", second));
+  assert.throws(() => freshProbeAddress(keccak, POOL, 1_100, "probe", "abc"), /nonce/u);
+  assert.throws(() => freshProbeAddress(keccak, POOL, 1_100, "probe", NONCE.toUpperCase()), /nonce/u);
 });
 
 // ── Reading a pool ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -380,7 +394,7 @@ function judged(card: PoolCard, live: PoolLiveReading, probes: readonly RoundTri
   const built = liveJudgmentInput({ card, live, probes, nowMs: NOW, blocks: extra.blocks ?? NO_OPERATOR_BLOCKS, amountRaw: extra.amountRaw ?? 1_000_000n });
   const rule = judge(built.input);
   assert.deepEqual(circuitJudge(built.input), rule, "the circuit agrees with the rule on these pins");
-  return { ...built, judgment: rule, hold: holdReason(rule) };
+  return { ...built, judgment: rule, hold: holdReason(rule), platform: platformHold({ live, numbers: built.numbers }, rule) };
 }
 
 test("the seeded pool as it reads today: unknown, deep lane, no hold, every probe pin on", () => {
@@ -400,6 +414,7 @@ test("the seeded pool as it reads today: unknown, deep lane, no hold, every prob
   });
   assert.deepEqual(judgment, { stage: "unknown", lane: "deep" });
   assert.equal(hold, null);
+  assert.equal(judged(CARD, LIVE, CLEAN_PROBES).platform, null);
 });
 
 test("a code change blocks the next stage and the platform holds", () => {
@@ -428,7 +443,7 @@ test("an operator block on the pool, a token or the code family closes the lane"
   assert.match(codeFamilyKey(CARD), /^uniswap_v3:0x0{63}1:none:0x0{63}2\/0x0{63}4,0x0{63}3\/none$/u);
 });
 
-test("a high loss restricts, an unread field is only stale, and neither holds", () => {
+test("a high loss restricts and an unread field is only stale: the circuit holds neither", () => {
   const lossy = judged(CARD, LIVE, [probe("small", 9, false), probe("mid", 9, false), probe("large", 320, false)]);
   assert.deepEqual(lossy.judgment, { stage: "unknown", lane: "deep" }, "unknown is already tighter than restricted");
   assert.equal(lossy.input.probe.lossUnderReflexLine, false);
@@ -438,6 +453,25 @@ test("a high loss restricts, an unread field is only stale, and neither holds", 
   assert.deepEqual([...unread.input.changes], ["stale"]);
   assert.deepEqual(unread.judgment, { stage: "trusted", lane: "standard" });
   assert.equal(unread.hold, null);
+  assert.equal(trusted.platform, null);
+});
+
+test("the platform also holds what the rule lets through: a field not read, a round trip not measured", () => {
+  const trusted: PoolCard = { ...CARD, trust: "trusted", capMultiplier: 1 };
+  // A token moved behind a beacon reads as unread (read.ts), which the rule takes as stale only.
+  const beacon = judged(trusted, { ...LIVE, tokenImplementations: [null, LIVE_NONE], tokenImplementationCodeHashes: [null, LIVE_NONE] }, CLEAN_PROBES);
+  assert.deepEqual(beacon.judgment, { stage: "trusted", lane: "standard" });
+  assert.equal(beacon.hold, null);
+  assert.equal(beacon.platform, "not_read");
+  // Every buy reverted: no change is raised and the lane stays fast.
+  const unmeasured = [probe("small", null, null), probe("mid", null, null), probe("large", null, null)];
+  const silent = judged(trusted, LIVE, unmeasured, { amountRaw: 1_000_000n });
+  assert.deepEqual([...silent.input.changes], []);
+  assert.deepEqual(silent.judgment, { stage: "trusted", lane: "fast" });
+  assert.equal(silent.platform, "round_trip_unmeasured");
+  assert.equal(judged(trusted, LIVE, [probe("small", 9, false), probe("mid", 9, false), probe("large", null, null)]).platform, "round_trip_unmeasured");
+  // The circuit's own hold comes first.
+  assert.equal(judged(CARD, LIVE, [probe("small", 9, false), probe("mid", null, true), probe("large", 9, false)]).platform, "lane_closed");
 });
 
 test("a probation card's cap: 20 USD₮0 × 0.32 lets 6.4 through, not 6.41", () => {
@@ -450,7 +484,7 @@ test("a probation card's cap: 20 USD₮0 × 0.32 lets 6.4 through, not 6.41", ()
 test("one patrol step reads, probes and judges at the block it was given", async () => {
   const chain = fakeChain();
   const rpc: JsonRpc = async (method, params) => {
-    if (method === "eth_call" && (params[0] as { to: string }).to === freshProbeAddress(keccak, POOL, 1_100, "probe")) {
+    if (method === "eth_call" && (params[0] as { to: string }).to === freshProbeAddress(keccak, POOL, 1_100, "probe", NONCE)) {
       const amount = BigInt(`0x${(params[0] as { data: string }).data.slice(-64)}`);
       return `0x${word(0n)}${word(1n)}${word(amount - (amount * 9n) / 10_000n)}`;
     }
@@ -462,8 +496,9 @@ test("one patrol step reads, probes and judges at the block it was given", async
     tokenCodeHashes: [codeHashOf("0x6002"), codeHashOf("0x6003")],
     tokenImplementationCodeHashes: [codeHashOf("0x6004"), null],
   };
-  const step = await patrolPool(rpc, keccak, card, { nowMs: NOW, blocks: NO_OPERATOR_BLOCKS, amountRaw: 1_000_000n, block: 1_100 });
+  const step = await patrolPool(rpc, keccak, card, { nowMs: NOW, blocks: NO_OPERATOR_BLOCKS, amountRaw: 1_000_000n, block: 1_100, probeNonce: NONCE });
   assert.equal(step.block, 1_100);
+  assert.equal(step.probeNonce, NONCE);
   assert.deepEqual(step.changes, []);
   assert.deepEqual(step.probes.map((p) => p.lossBps), [9, 9, 9]);
   assert.deepEqual(step.judgment, { stage: "unknown", lane: "deep" });

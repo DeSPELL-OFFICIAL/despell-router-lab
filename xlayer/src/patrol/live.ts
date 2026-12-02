@@ -9,9 +9,9 @@
 
 import { amountWithinCap, cardFresh, hiddenLossBps, probeFactsFrom } from "../measure.ts";
 import { judge, type Judgment, type JudgmentInput } from "../rule.ts";
-import type { Address, PoolCard, PoolLiveReading } from "./card.ts";
+import { unreadFields, type Address, type PoolCard, type PoolLiveReading } from "./card.ts";
 import { codeHashMatchesCard, diffPoolCard, v3RoundTripFeeBps, type PoolChange, type RoundTripReading } from "./diff.ts";
-import { openingRoundTripFrom, roundTripReadingFrom, runRoundTrips, type ProbeTarget, type RoundTripProbe } from "./probe.ts";
+import { newProbeNonce, openingRoundTripFrom, roundTripReadingFrom, runRoundTrips, type ProbeTarget, type RoundTripProbe } from "./probe.ts";
 import { patrolBlock, readV3Pool } from "./read.ts";
 import type { JsonRpc, Keccak256 } from "./rpc.ts";
 
@@ -151,12 +151,32 @@ export function holdReason(judgment: Judgment): "lane_closed" | "next_stage_bloc
   return null;
 }
 
+export type HoldReason = "lane_closed" | "next_stage_blocked" | "not_read" | "round_trip_unmeasured";
+
+/**
+ * Why the platform holds a trade after this step, or null when it may go on. First the circuit's answer
+ * (`holdReason`); then what the platform adds on top, because the rule lets an incomplete reading through:
+ *   - not_read: a live field was not read. The rule counts it only as stale (lane standard, stage kept), so a proxy
+ *     moved to a beacon, or a slot that is not a clean address, would otherwise pass unseen.
+ *   - round_trip_unmeasured: the three round trips were not all measured (a buy reverted, the call failed, no
+ *     wrapped side). The rule raises no change for a round trip it could not run.
+ */
+export function platformHold(step: Pick<LivePatrol, "live" | "numbers">, judgment: Judgment): HoldReason | null {
+  const closing = holdReason(judgment);
+  if (closing !== null) return closing;
+  if (unreadFields(step.live).length > 0) return "not_read";
+  if (step.numbers.opening.lossBps === null) return "round_trip_unmeasured";
+  return null;
+}
+
 // ── One patrol step ──────────────────────────────────────────────────────────────────────────────────────────────
 
 export type LivePatrol = LiveInput & {
   readonly block: number;
   readonly live: PoolLiveReading;
   readonly probes: readonly RoundTripProbe[];
+  /** The nonce the probe addresses were made with (`freshProbeAddress`), to replay the round trips. */
+  readonly probeNonce: string;
   /** The rule's answer on these pins (the circuit must agree; the caller asks the chain). */
   readonly judgment: Judgment;
 };
@@ -179,13 +199,21 @@ export async function patrolPool(
   rpc: JsonRpc,
   keccak: Keccak256,
   card: PoolCard,
-  options: { readonly nowMs: number; readonly blocks: OperatorBlocks; readonly amountRaw: bigint | null; readonly block?: number },
+  options: {
+    readonly nowMs: number;
+    readonly blocks: OperatorBlocks;
+    readonly amountRaw: bigint | null;
+    readonly block?: number;
+    /** A fixed nonce, to replay a step; a fresh random one by default. */
+    readonly probeNonce?: string;
+  },
 ): Promise<LivePatrol> {
   if (card.family !== "uniswap_v3") throw new Error(`patrol reads uniswap_v3 pools only, not ${card.family}`);
   const block = options.block ?? (await patrolBlock(rpc));
+  const probeNonce = options.probeNonce ?? newProbeNonce();
   const live = await readV3Pool(rpc, keccak, { pool: card.pool, tokens: card.tokens, factory: X_LAYER_V3.factory, wrapped: X_LAYER_V3.wokb }, block);
   const target = probeTargetFor(card);
-  const probes = target ? await runRoundTrips(rpc, keccak, target, live, block) : [];
+  const probes = target ? await runRoundTrips(rpc, keccak, target, live, block, probeNonce) : [];
   const built = liveJudgmentInput({ card, live, probes, nowMs: options.nowMs, blocks: options.blocks, amountRaw: options.amountRaw });
-  return { ...built, block, live, probes, judgment: judge(built.input) };
+  return { ...built, block, live, probes, probeNonce, judgment: judge(built.input) };
 }

@@ -10,6 +10,11 @@
 // Sizes are a share of the wrapped coin the pool holds (0.1%, 1%, 5%), so no price is needed. The call carries a
 // real gas price (1 gwei, above X Layer's base fee) from a funded fresh account, so a token that hides its trap
 // when the gas price is zero is not fooled into looking clean.
+//
+// A second difference: the probe's addresses mix in a random nonce per step (the server's seed is pool and block
+// only). This code is public, so a seed without a nonce would let a token work out the probe's address at that
+// block and treat it kindly. The nonce is returned with the step so a run can be replayed. A token can still tell
+// the probe apart by its code (a trader's account has none); the README lists that limit.
 
 import { ROUND_TRIP_PROBE_RUNTIME } from "./probe-code.ts";
 import type { Address, PoolLiveReading } from "./card.ts";
@@ -57,9 +62,19 @@ export type ProbeTarget = {
   readonly wrappedIndex: 0 | 1;
 };
 
-/** A fresh address nobody holds a key for, fixed per pool and block so a probe can be replayed (`freshProbeAddress`). */
-export function freshProbeAddress(keccak: Keccak256, pool: string, block: number, role: "fresh" | "probe"): Address {
-  const seed = `despell-pool-probe-${role}:${pool.toLowerCase()}:${block}`;
+/** A random 16-byte nonce for one step's probe addresses, as 32 hex digits. */
+export function newProbeNonce(): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * A fresh address nobody holds a key for (`freshProbeAddress`, plus a nonce): fixed per pool, block and nonce, so a
+ * probe can be replayed from the nonce, and not known before the step picks the nonce.
+ */
+export function freshProbeAddress(keccak: Keccak256, pool: string, block: number, role: "fresh" | "probe", nonce: string): Address {
+  if (!/^[0-9a-f]{32}$/u.test(nonce)) throw new Error(`probe nonce ${nonce} is not 32 lowercase hex digits`);
+  const seed = `despell-pool-probe-${role}:${pool.toLowerCase()}:${block}:${nonce}`;
   const bytes = [...new TextEncoder().encode(seed)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   const hash = keccak(`0x${bytes}`);
   return `0x${hash.slice(-40).toLowerCase()}`;
@@ -105,18 +120,19 @@ export function probeFromResult(size: RoundTripSize, amountIn: bigint, result: H
   }
 }
 
-/** The three round trips at `block`. A reverted call is not measured; a failed RPC throws RpcUnavailable. */
+/** The three round trips at `block`, from addresses made with `nonce`. A reverted call is not measured; a failed RPC throws RpcUnavailable. */
 export async function runRoundTrips(
   rpc: JsonRpc,
   keccak: Keccak256,
   target: ProbeTarget,
   live: PoolLiveReading,
   block: number,
+  nonce: string,
 ): Promise<readonly RoundTripProbe[]> {
   const amounts = roundTripAmounts(live, target.wrappedIndex);
   const fee = live.feeRaw !== null && live.feeRaw !== "none" ? Number(live.feeRaw) : null;
-  const probe = freshProbeAddress(keccak, target.pool, block, "probe");
-  const from = freshProbeAddress(keccak, target.pool, block, "fresh");
+  const probe = freshProbeAddress(keccak, target.pool, block, "probe", nonce);
+  const from = freshProbeAddress(keccak, target.pool, block, "fresh", nonce);
   const tag = toHexQuantity(block);
   return Promise.all(
     ROUND_TRIP_SIZES.map(async (size): Promise<RoundTripProbe> => {

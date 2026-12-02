@@ -5,7 +5,10 @@
 //   node scripts/patrol.ts [--pool 0x…] [--amount 1]   print the judgment (amount in USD₮0, the trade's input)
 //   node scripts/patrol.ts --write                     also write the card: a first card, or the card after this step
 //   node scripts/patrol.ts --check                     exit 1 when the platform would hold the trade (lane closed,
-//                                                     next stage blocked, or the circuit disagrees with the rule)
+//                                                     next stage blocked, a field not read, a round trip not
+//                                                     measured, or the circuit disagrees with the rule)
+//   node scripts/patrol.ts --block <n> --nonce <32 hex>  replay a step's reading and probes (needs an archive RPC
+//                                                     for an old block)
 //
 // XLAYER_RPC overrides the public RPC.
 
@@ -16,14 +19,14 @@ import { encodeInput, INPUT_COUNT } from "../src/bits.ts";
 import { judgeOnChain, TAPED_OUT, X_LAYER_CHAIN_ID, X_LAYER_PUBLIC_RPC, XLayerReader } from "../src/onchain.ts";
 import { cardAfterReading, cardText, parseCard, type Address, type PoolCard } from "../src/patrol/card.ts";
 import {
-  holdReason,
   parseOperatorBlocks,
+  platformHold,
   patrolPool,
   X_LAYER_SEEDED_POOL,
   X_LAYER_V3,
   type LivePatrol,
 } from "../src/patrol/live.ts";
-import { openingRoundTripFrom, runRoundTrips } from "../src/patrol/probe.ts";
+import { newProbeNonce, openingRoundTripFrom, runRoundTrips } from "../src/patrol/probe.ts";
 import { patrolBlock, readV3Pool } from "../src/patrol/read.ts";
 import { abiWord, addressOf, callOrNull, httpJsonRpc, toHexQuantity, wordOf, type Hex } from "../src/patrol/rpc.ts";
 
@@ -77,6 +80,7 @@ async function firstCard(nowMs: number): Promise<PoolCard> {
     { pool, router: X_LAYER_V3.swapRouter02, wrapped: X_LAYER_V3.wokb, token: tokens[wrappedIndex === 0 ? 1 : 0], wrappedIndex },
     live,
     block,
+    newProbeNonce(),
   );
   for (const probe of probes) console.log(`  round trip ${probe.size}: ${probe.status} · loss ${probe.lossBps ?? "-"}bp`);
   return cardAfterReading({
@@ -94,6 +98,7 @@ async function firstCard(nowMs: number): Promise<PoolCard> {
 function show(step: LivePatrol, card: PoolCard): void {
   const n = step.numbers;
   console.log(`block ${step.block} · card checked at block ${card.checkedBlock} (${new Date(card.checkedAtMs).toISOString()}) · stage ${card.trust}`);
+  console.log(`  probe nonce ${step.probeNonce}`);
   for (const probe of step.probes) {
     console.log(`  round trip ${probe.size}: ${probe.status} · in ${probe.amountIn ?? "-"} · back ${probe.soldBack ?? "-"} · loss ${probe.lossBps ?? "-"}bp`);
   }
@@ -120,12 +125,22 @@ async function main(): Promise<void> {
   }
 
   const card = parseCard(JSON.parse(readFileSync(cardFile, "utf8")));
-  const step = await patrolPool(rpc, keccak, card, { nowMs, blocks, amountRaw });
+  const replay = option("--nonce");
+  const block = option("--block");
+  if (block !== undefined && !/^\d+$/u.test(block)) throw new Error(`--block ${block} is not a block number`);
+  if (block !== undefined && args.includes("--write")) throw new Error("a replayed step does not write the card");
+  const step = await patrolPool(rpc, keccak, card, {
+    nowMs,
+    blocks,
+    amountRaw,
+    ...(replay === undefined ? {} : { probeNonce: replay }),
+    ...(block === undefined ? {} : { block: Number(block) }),
+  });
   show(step, card);
   const onChain = await judgeOnChain(new XLayerReader(rpcUrl), TAPED_OUT.processor, TAPED_OUT.circuitId, step.input);
   const agree = onChain.stage === step.judgment.stage && onChain.lane === step.judgment.lane;
   console.log(`  rule: next ${step.judgment.stage}, lane ${step.judgment.lane} · circuit ${TAPED_OUT.processor} #${TAPED_OUT.circuitId}: next ${onChain.stage}, lane ${onChain.lane} · ${agree ? "agree" : "DIFFER"}`);
-  const hold = agree ? holdReason(onChain) : "circuit_differs";
+  const hold = agree ? platformHold(step, onChain) : "circuit_differs";
   console.log(`  platform: ${hold === null ? "the trade may go on" : `hold (${hold})`}`);
 
   if (args.includes("--write")) {
