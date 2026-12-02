@@ -201,8 +201,8 @@ const ASK_AMOUNT = words(
 );
 /** No card is shown unless the person's own words plainly ask for that amount (intent.ts). */
 export const ASK_SWAP = words(
-  'How many USDC should be swapped to ETH? Say it in one line, for example "Swap 10 USDC to ETH".',
-  "몇 USDC를 ETH로 바꿀까요? 「10 USDC를 ETH로 바꿔줘」처럼 한 줄로 말씀해 주세요.",
+  'How many USDC should be swapped to ETH? Say it in one line, for example "Swap 1 USDC to ETH".',
+  "몇 USDC를 ETH로 바꿀까요? 「1 USDC를 ETH로 바꿔줘」처럼 한 줄로 말씀해 주세요.",
   ASK_KEY,
 );
 const ASK_TEST = words(

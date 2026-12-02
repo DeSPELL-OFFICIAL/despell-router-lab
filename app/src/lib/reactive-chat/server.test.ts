@@ -261,6 +261,13 @@ describe("/api/reactive/chat", () => {
     for (const t of NOT_PLAIN) expect(swapAsked(t), t).toBeNull();
   });
 
+  it("asks again with an example that is itself a plain ask for 1 USDC, the amount the testnet pool can fill", () => {
+    const en = /"([^"]+)"/u.exec(ASK_SWAP.en)?.[1];
+    const ko = /「([^」]+)」/u.exec(ASK_SWAP.ko)?.[1];
+    expect([en, ko]).toEqual(["Swap 1 USDC to ETH", "1 USDC를 ETH로 바꿔줘"]);
+    for (const t of [en, ko]) expect(swapAsked(t ?? ""), t).toBe("1");
+  });
+
   it("leaves questions about how it works to the general answer", () => {
     for (const t of [...HOW_IT_WORKS.map(([q]) => q), "How can I sign?", "Where do I get test USDC?", "안녕"]) expect(askOf(t), t).toBeNull();
     for (const t of ["How does my pool look now?", "지금 풀 상태 어떻게 돼?", "Why is Pool A blocked?", "How is Pool B doing?", "How are the pools?", "스왑 어떻게 됐어?", "풀이 어떻게 돼 있어?"]) expect(askOf(t), t).not.toBeNull();
