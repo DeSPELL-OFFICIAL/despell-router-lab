@@ -62,3 +62,15 @@ export function changeFor(trace: PoolTrace | null, originTx: Hex | null): Change
   if (originTx) return trace.changes.find((c) => sameAddress(c.change.tx, originTx)) ?? null;
   return trace.changes[0] ?? null;
 }
+
+/**
+ * Whether the pool's logs, read on their own clock, have not caught up with the change the board already shows
+ * (`boardChange`, the hook's number for its newest change). Then the newest change among them is an older one, and
+ * showing it in the newest one's place gives the wrong change and the wrong time. False when a specific change is asked
+ * for, when nothing is known to compare with, and when no change was read at all (that says how far back was read).
+ */
+export function traceBehind(trace: PoolTrace | null, originTx: Hex | null, boardChange: number | null): boolean {
+  if (!trace || originTx || boardChange === null) return false;
+  const newest = trace.changes[0];
+  return newest !== undefined && newest.change.change < boardChange;
+}

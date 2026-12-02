@@ -46,7 +46,8 @@ export function useLive(): Live {
   return live;
 }
 
-export const DEFAULT_AMOUNT = 10_000_000n;
+/** 1 USDC: an amount the testnet pools can fill, so the first quote shows a route. */
+export const DEFAULT_AMOUNT = 1_000_000n;
 
 export function LiveProvider({ platform, children }: { platform: Platform; children: ReactNode }) {
   const [amountIn, setAmountIn] = useState(DEFAULT_AMOUNT);

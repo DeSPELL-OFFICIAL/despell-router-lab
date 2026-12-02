@@ -102,6 +102,10 @@ export function SwapPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void }
   const watch = watchLine(live.watch, live.watchFailing);
   const verdict = run.ran?.verdict;
   const cancelledPool = verdict && (verdict.kind === "pool-marked" || verdict.kind === "pool-changed") ? verdict.poolId : null;
+  // The cancelled pool's newest change: the board's number, or the one the revert names when the board has not caught up.
+  const cancelledChange = cancelledPool
+    ? Math.max(verdict?.kind === "pool-changed" ? verdict.change : 0, board?.pools.find((p) => p.id.toLowerCase() === cancelledPool.toLowerCase())?.change ?? 0)
+    : 0;
 
   return (
     <div className={styles.col} data-panel="swap" data-phase={phase.kind} data-simulation={model.simulation}>
@@ -171,7 +175,7 @@ export function SwapPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void }
       ) : null}
       {phase.kind === "reverted" && cancelledPool ? (
         <section className={styles.panel} data-tone="stop" data-row="cancelled-trace">
-          <ChangeTrace platform={platform} poolId={cancelledPool} originTx={null} title="The change that cancelled it" />
+          <ChangeTrace platform={platform} poolId={cancelledPool} originTx={null} title="The change that cancelled it" boardChange={cancelledChange || null} />
         </section>
       ) : null}
       {phase.kind === "done" && outAtSign.length > 0 ? (

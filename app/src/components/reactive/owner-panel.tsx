@@ -170,7 +170,7 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
               ))}
             </ul>
           ) : null}
-          <ChangeTrace platform={platform} poolId={pool.id} originTx={null} />
+          <ChangeTrace platform={platform} poolId={pool.id} originTx={null} boardChange={pool.change} />
         </section>
       ) : null}
       {at.kind === "step" && at.step === "refuse" && pool ? <Refuse
@@ -231,7 +231,7 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
               </a>
             </p>
           ) : null}
-          <ChangeTrace platform={platform} poolId={pool.id} originTx={null} title="Its newest change" />
+          <ChangeTrace platform={platform} poolId={pool.id} originTx={null} title="Its newest change" boardChange={pool.change} />
         </section>
       ) : null}
       <div className={styles.actions}>

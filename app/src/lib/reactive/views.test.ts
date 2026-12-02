@@ -7,7 +7,7 @@ import { cancelledLine, errorText } from "./error-text";
 import { board, fresh, narrowed, OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
 import { LIQUIDITY_ETH, withdrawMin } from "./owner-plan";
 import { actionOfStep, buildOwnerPlan, FIRST_START, ownerCard, ownerLacks, priceSource } from "./owner-view";
-import { passedOnce, type PoolTrace } from "./pool-trace";
+import { passedOnce, traceBehind, type PoolTrace } from "./pool-trace";
 import type { Params } from "./reads";
 import { decodeRevert, type Simulated } from "./simulate";
 import { buildSwapPlan } from "./swap-plan";
@@ -218,6 +218,24 @@ describe("whether a pool has passed the test", () => {
     expect(passedOnce(trace(50n, false), 10n)).toBeNull();
     expect(passedOnce(null, 10n)).toBeNull();
     expect(fresh(3).mark.status).toBe(2);
+  });
+});
+
+describe("a trace that trails the board", () => {
+  const change = (n: number) => ({ change: { change: n } }) as never;
+  const trace = (...numbers: number[]): PoolTrace => ({ poolId: A.id, changes: numbers.map(change), reopens: [], from: 0n, head: 100n, lasna: true });
+  it("never puts an older change in the newest one's place", () => {
+    // The fee was just raised (change 2); the logs were read before it and hold only the opening.
+    expect(traceBehind(trace(1), null, 2)).toBe(true);
+    expect(traceBehind(trace(2, 1), null, 2)).toBe(false);
+    // Logs read after the board's own read are not behind.
+    expect(traceBehind(trace(3, 2, 1), null, 2)).toBe(false);
+  });
+  it("leaves a change asked for by its transaction, an unknown board, and an empty read alone", () => {
+    expect(traceBehind(trace(1), "0x01", 2)).toBe(false);
+    expect(traceBehind(trace(1), null, null)).toBe(false);
+    expect(traceBehind(trace(), null, 2)).toBe(false);
+    expect(traceBehind(null, null, 2)).toBe(false);
   });
 });
 
