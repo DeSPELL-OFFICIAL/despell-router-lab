@@ -1,5 +1,6 @@
 import { BASE_CAP_RAW } from "@despell-lab/xlayer/src/patrol/live.ts";
 import { maxCapFor, OPEN_MAX_HIDDEN_LOSS_BPS, poolCapRaw, ROUND_TRIP_LOSS_ABSOLUTE_BPS, STALE_AFTER_MS } from "@despell-lab/xlayer/src/measure.ts";
+import type { PoolChange } from "@despell-lab/xlayer/src/patrol/diff.ts";
 import { CHANGE_KINDS } from "@despell-lab/xlayer/src/rule.ts";
 import { fmtUsdc, short } from "@/lib/swap/format";
 import type { LivePool, LiveReading } from "./live-judgment";
@@ -12,6 +13,17 @@ import type { LivePool, LiveReading } from "./live-judgment";
 
 /** A change's value for a table cell: addresses and hashes cut to 0x1234…abcd (the reading's facts keep them whole). */
 const brief = (value: string | null) => (value === null ? "—" : value.replace(/0x[0-9a-fA-F]{40,}/gu, (hex) => short(hex as `0x${string}`)));
+
+const utc = (ms: number) => `${new Date(ms).toISOString().replace("T", " ").slice(0, 16)} UTC`;
+
+/**
+ * A raised change's before → after, for the page. `stale` carries the card's time and now as milliseconds; they are
+ * shown as UTC times. Everything else as `brief`.
+ */
+export function changeText(change: PoolChange): string {
+  const value = (v: string | null) => (change.kind === "stale" && v !== null && /^\d{10,}$/u.test(v) ? utc(Number(v)) : brief(v));
+  return `${value(change.before)} → ${value(change.after)}`;
+}
 
 const age = (ms: number) => {
   const minutes = Math.round(Math.abs(ms) / 60_000);
@@ -56,7 +68,7 @@ export function liveReasons(pool: LivePool, reading: LiveReading): Readonly<Reco
   };
   for (const kind of CHANGE_KINDS) {
     const change = raised.get(kind);
-    reasons[kind] = change ? `${brief(change.before)} → ${brief(change.after)}` : "not raised";
+    reasons[kind] = change ? changeText(change) : "not raised";
   }
   return reasons;
 }

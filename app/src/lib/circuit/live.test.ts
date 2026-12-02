@@ -1,6 +1,10 @@
 import { createPublicClient, custom, decodeFunctionData, encodeFunctionResult, hexToBytes, keccak256, toHex, type Hex, type PublicClient } from "viem";
 import { xLayer } from "viem/chains";
+import type { Route } from "next";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { CircuitLine } from "@/components/circuit/circuit-line";
 import { OUTPUT_COUNT, packPins, unpackPins } from "@despell-lab/xlayer/src/bits.ts";
 import { LIVE_NONE, type PoolCard, type PoolLiveReading } from "@despell-lab/xlayer/src/patrol/card.ts";
 import { liveJudgmentInput, NO_OPERATOR_BLOCKS, X_LAYER_V3 } from "@despell-lab/xlayer/src/patrol/live.ts";
@@ -21,11 +25,12 @@ import {
   MISMATCH_TITLE,
   newestFailure,
   REFUSED_TITLE,
+  rejudgeOffered,
   UNREACHABLE_TITLE,
   type QueryState,
 } from "./check";
 import { fallbackRpc, livePoolFor, OPERATOR_BLOCKS, readLive, SEEDED_POOL, type LivePool, type LiveReading } from "./live-judgment";
-import { liveReasons } from "./live-pins";
+import { changeText, liveReasons } from "./live-pins";
 import { inputRows } from "./pins";
 import { CIRCUIT_ABI } from "./xlayer-eval";
 
@@ -239,6 +244,42 @@ describe("the live pins page", () => {
     const by = Object.fromEntries(inputRows(evaluateLocally(upgraded.step.input).vector, liveReasons(SEEDED_POOL, upgraded)).map((r) => [r.name, r.read]));
     expect(by.token_code_changed).toBe("token0_implementation:0x1ec7…b6a3 → token0_implementation:0x0000…0de1");
     expect(upgraded.step.changes.find((c) => c.kind === "token_code_changed")?.after).toBe("token0_implementation:0x00000000000000000000000000000000000c0de1");
+  });
+
+  it("shows a stale card's time and now as UTC times, not milliseconds", () => {
+    const checkedAtMs = NOW - 27 * 3_600_000;
+    const pool: LivePool = { ...SEEDED_POOL, card: { ...CARD, checkedAtMs } };
+    const old = reading({ card: pool.card });
+    const stale = old.step.changes.find((c) => c.kind === "stale");
+    expect(stale).toEqual({ kind: "stale", before: String(checkedAtMs), after: String(NOW) });
+    const utc = (ms: number) => `${new Date(ms).toISOString().replace("T", " ").slice(0, 16)} UTC`;
+    const by = Object.fromEntries(inputRows(evaluateLocally(old.step.input).vector, liveReasons(pool, old)).map((r) => [r.name, r.read]));
+    expect(by.stale).toBe(`${utc(checkedAtMs)} → ${utc(NOW)}`);
+    expect(by.card_fresh).toBe("card checked 27 h ago; fresh for 26 h");
+    expect(changeText({ kind: "stale", before: String(checkedAtMs), after: "unread:owner" })).toBe(`${utc(checkedAtMs)} → unread:owner`);
+    expect(changeText({ kind: "stale", before: "block:77453361", after: "block:77456541" })).toBe("block:77453361 → block:77456541");
+    // The rule keeps a pool at unknown on the deep lane whatever the card's age, so a stale card holds nothing here.
+    expect(old.step.judgment).toEqual(reading().step.judgment);
+  });
+});
+
+describe("the card's [Re-judge]", () => {
+  const q = (over: Partial<QueryState>): QueryState => ({ rejudging: false, data: undefined, dataUpdatedAt: 0, failure: null, failureUpdatedAt: 0, ...over });
+
+  it("is offered only while the card holds and is not signing", () => {
+    const held = checkFromQuery(DEPLOYMENT, q({ data: reading(), dataUpdatedAt: 100, failure: "timeout", failureUpdatedAt: 200 })).check;
+    expect(circuitGate(held).state).toBe("hold");
+    expect(rejudgeOffered(held, false)).toBe(true);
+    expect(rejudgeOffered(held, true)).toBe(false);
+    expect(rejudgeOffered(checkFromReading(DEPLOYMENT, reading()), false)).toBe(false);
+    expect(rejudgeOffered(checkFromQuery(DEPLOYMENT, q({})).check, false)).toBe(false);
+  });
+
+  it("is drawn on the circuit line only when the card passes it", () => {
+    const check = checkFromReading(DEPLOYMENT, reading());
+    const href = "/xlayer/pools/0xe3be6a0137f1b0602fc1a4841686f43b340a5082" as Route;
+    expect(renderToStaticMarkup(createElement(CircuitLine, { check, href }))).not.toContain('data-action="rejudge"');
+    expect(renderToStaticMarkup(createElement(CircuitLine, { check, href, onRejudge: () => {} }))).toContain('data-action="rejudge"');
   });
 });
 

@@ -59,6 +59,15 @@ export type QueryState = {
 /** A failure to read X Layer, and when it happened (ms). */
 export type ReadFailure = { reason: string; at: number };
 
+/**
+ * Whether the card's line offers [Re-judge]: while the card holds and is not signing. A held card cannot be signed, so
+ * without it a failed re-judge right before a transaction would hold the card until the page is reloaded. Never
+ * while signing: a re-judge turns the gate to pending, which would stop a swap between its two transactions.
+ */
+export function rejudgeOffered(check: CircuitCheck, signing: boolean): boolean {
+  return !signing && circuitGate(check).state === "hold";
+}
+
 /** The newest of some read failures (the query's own, the last re-judge right before a transaction), or null. */
 export function newestFailure(...failures: (ReadFailure | null)[]): ReadFailure | null {
   return failures.reduce<ReadFailure | null>((newest, f) => (f !== null && (newest === null || f.at > newest.at) ? f : newest), null);

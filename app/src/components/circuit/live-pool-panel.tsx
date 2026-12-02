@@ -5,7 +5,7 @@ import { useLiveCheck } from "@/components/circuit/use-live-check";
 import { evaluateLocally, X_LAYER } from "@/lib/circuit/circuit";
 import { HOLD_TITLE, holdItems, MISMATCH_TITLE, REFUSED_TITLE, sameJudgment, show, UNREACHABLE_TITLE, type CircuitCheck } from "@/lib/circuit/check";
 import { livePoolFor, type LiveReading } from "@/lib/circuit/live-judgment";
-import { liveReasons } from "@/lib/circuit/live-pins";
+import { changeText, liveReasons } from "@/lib/circuit/live-pins";
 import { inputRows, outputRows } from "@/lib/circuit/pins";
 import { fmtEth, fmtUsdc } from "@/lib/swap/format";
 import { PinTable } from "./pin-table";
@@ -119,7 +119,7 @@ function Reading({ address, reading, check }: { address: string; reading: LiveRe
           <dd>{n.codeHashMatches === null ? "not read" : n.codeHashMatches ? "yes" : "no"}</dd>
           <dt>Changes since the card</dt>
           <dd data-changes={step.changes.length}>
-            {step.changes.length === 0 ? "none" : step.changes.map((c) => `${c.kind} (${c.before ?? "—"} → ${c.after ?? "—"})`).join(", ")}
+            {step.changes.length === 0 ? "none" : step.changes.map((c) => `${c.kind} (${changeText(c)})`).join(", ")}
           </dd>
         </dl>
       </section>
