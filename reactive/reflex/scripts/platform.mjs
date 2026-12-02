@@ -363,18 +363,43 @@ export function makeChain(url) {
       }
       return found;
     },
-    /** First block at or after `unix`. */
+    /**
+     * First block at or after `unix`, or the head if none is. Lasna's node keeps only recent blocks, so this walks back
+     * from the head, doubling the step, and then bisects: it reads no block much older than `unix`. A block the node no
+     * longer keeps counts as older than `unix`, so for a time before the oldest kept block it returns that block.
+     */
     async blockAt(unix) {
-      let lo = 0;
       let hi = await chain.head();
-      while (lo < hi) {
+      if ((await chain.time(hi)) < unix) return hi;
+      let lo = hi;
+      for (let step = 1; ; step *= 2) {
+        lo = Math.max(hi - step, 0);
+        const t = await keptTime(lo);
+        if (t === null || t < unix) break;
+        if (lo === 0) return 0;
+        hi = lo;
+      }
+      while (hi - lo > 1) {
         const mid = Math.floor((lo + hi) / 2);
-        if ((await chain.time(mid)) < unix) lo = mid + 1;
+        const t = await keptTime(mid);
+        if (t === null || t < unix) lo = mid;
         else hi = mid;
       }
-      return lo;
+      return hi;
     },
   };
+  /** A block's timestamp, or null if the node no longer keeps the block. */
+  async function keptTime(n) {
+    if (times.has(n)) return times.get(n);
+    const body = await send("eth_getBlockByNumber", [hex(n), false]);
+    if (!body.error) {
+      if (body.result === null) return null;
+      times.set(n, Number(body.result.timestamp));
+      return times.get(n);
+    }
+    if (/not found|pruned|missing|unavailable/i.test(body.error.message ?? "")) return null;
+    return chain.time(n);
+  }
   return chain;
 }
 

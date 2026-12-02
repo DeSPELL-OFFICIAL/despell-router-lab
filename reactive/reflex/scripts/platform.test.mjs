@@ -16,6 +16,7 @@ import {
   decodeMark,
   decodeReport,
   main,
+  makeChain,
   parseAddresses,
   parseTxs,
   summarize,
@@ -259,4 +260,54 @@ test("wait-mark returns once PoolGuardV2 has the change, and gives up after the 
 test("an unknown command says how to use it", async () => {
   await assert.rejects(main(["nope"]), /usage/);
   await assert.rejects(main(["refusal", "--pool", POOL]), /--swapper is required/);
+});
+
+test("blockAt finds a time near the head without reading blocks the node no longer keeps", async () => {
+  // 1,000,000 blocks, one a second from t = 1,000,000; the node keeps only the newest 5,000 (as Lasna's prunes).
+  const HEAD = 1_000_000;
+  const KEPT_FROM = HEAD - 5_000;
+  const read = [];
+  let style = "error";
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const { method, params } = JSON.parse(body);
+      const reply = (x) => res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, ...x }));
+      if (method === "eth_blockNumber") return reply({ result: `0x${HEAD.toString(16)}` });
+      if (method === "eth_getBlockByNumber") {
+        const n = Number(params[0]);
+        read.push(n);
+        if (n < KEPT_FROM) {
+          if (style === "null") return reply({ result: null });
+          return reply({ error: { code: -32000, message: `block not found with number ${params[0]}` } });
+        }
+        return reply({ result: { timestamp: `0x${(1_000_000 + n).toString(16)}` } });
+      }
+      reply({ error: { code: -32601, message: "no" } });
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const at = (n) => 1_000_000 + n;
+    // Ten minutes before the head: exact, and nothing pruned was read.
+    const near = makeChain(url);
+    assert.equal(await near.blockAt(at(HEAD - 600)), HEAD - 600);
+    assert.ok(read.every((n) => n >= KEPT_FROM), "read a pruned block");
+    assert.ok(read.length < 30, `${read.length} reads`);
+    // Between two blocks: the first one after.
+    assert.equal(await makeChain(url).blockAt(at(HEAD - 600) - 0.5), HEAD - 600);
+    // After the head: the head. At the head: the head.
+    assert.equal(await makeChain(url).blockAt(at(HEAD) + 10), HEAD);
+    assert.equal(await makeChain(url).blockAt(at(HEAD)), HEAD);
+    // Older than every kept block: the oldest kept, whether the node answers with an error or with null.
+    for (style of ["error", "null"]) {
+      read.length = 0;
+      assert.equal(await makeChain(url).blockAt(at(HEAD - 100_000)), KEPT_FROM, style);
+      assert.ok(read.length < 50, `${style}: ${read.length} reads`);
+    }
+  } finally {
+    server.close();
+  }
 });
