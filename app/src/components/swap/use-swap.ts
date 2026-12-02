@@ -13,6 +13,7 @@ import { fmtEth } from "@/lib/swap/format";
 import { buildPlan, type SwapPlan } from "@/lib/swap/plan";
 import { afterRecheck, afterSigning, firstLine, type CardUpdate } from "@/lib/swap/outcome";
 import { readQuote, readWallet, simulatePlan, type Simulation } from "@/lib/swap/read";
+import { simulationClients } from "@/lib/swap/simulation-rpcs";
 import { recheckUnconfirmed, runSigning, type Replacement, type WaitResult } from "@/lib/swap/sign-loop";
 import { effectivePhase as phaseOnScreen, gateStopReason, type CardState, type ContestGate, type Phase } from "@/lib/swap/view";
 
@@ -64,6 +65,9 @@ export function useSwap(
 ) {
   const wagmiClient = usePublicClient({ chainId: chain.id });
   const client = wagmiClient as unknown as PublicClient | undefined;
+  // Simulations: on X Layer the public RPCs that serve eth_simulateV1 (simulation-rpcs.ts). Every other read stays on
+  // the page's client: the quote, which sets the signed minimum, and the wallet, receipts and nonces.
+  const simClients = simulationClients(chain, client);
   const connection = useConnection();
   const account = connection.address ?? null;
   const send = useSendTransaction();
@@ -152,9 +156,9 @@ export function useSwap(
     ],
     queryFn: async () => {
       const plan = buildPlan({ chain, quote: quote!, wallet: wallet!, nowSec: Math.floor(Date.now() / 1000) });
-      return { plan, simulation: await simulatePlan(client!, chain, plan) };
+      return { plan, simulation: await simulatePlan(simClients!, chain, plan) };
     },
-    enabled: Boolean(client && quote && wallet && account && isAddressEqual(wallet.account, account)) && !busy,
+    enabled: Boolean(client && simClients && quote && wallet && account && isAddressEqual(wallet.account, account)) && !busy,
     refetchInterval: busy ? false : REFRESH_MS,
     // Keep the last plan and its simulation on screen while the next pair is built; the button stays off meanwhile.
     placeholderData: keepPreviousData,
@@ -211,7 +215,7 @@ export function useSwap(
     setFrozen({ plan, simulation });
     try {
       const result = await runSigning(plan, {
-        simulate: (from, minBlock) => simulatePlan(client, chain, plan, from, minBlock),
+        simulate: (from, minBlock) => simulatePlan(simClients ?? client, chain, plan, from, minBlock),
         send: (tx) => send.mutateAsync({ account: plan.account, chainId: chain.id, to: tx.to, data: tx.data, value: tx.value }),
         wait: (hash) => waitFor(hash),
         nonceOf: (hash) => client.getTransaction({ hash }).then((t) => t.nonce),
