@@ -13,7 +13,7 @@ import { fmtEth } from "@/lib/swap/format";
 import { buildPlan, type SwapPlan } from "@/lib/swap/plan";
 import { afterRecheck, afterSigning, firstLine, type CardUpdate } from "@/lib/swap/outcome";
 import { readQuote, readWallet, simulatePlan, type Simulation } from "@/lib/swap/read";
-import { onSimulationRpcs, quoteClients, simulationClients } from "@/lib/swap/simulation-rpcs";
+import { simulationClients } from "@/lib/swap/simulation-rpcs";
 import { recheckUnconfirmed, runSigning, type Replacement, type WaitResult } from "@/lib/swap/sign-loop";
 import { effectivePhase as phaseOnScreen, gateStopReason, type CardState, type ContestGate, type Phase } from "@/lib/swap/view";
 
@@ -65,10 +65,9 @@ export function useSwap(
 ) {
   const wagmiClient = usePublicClient({ chainId: chain.id });
   const client = wagmiClient as unknown as PublicClient | undefined;
-  // Quotes and simulations: on X Layer the RPCs that serve eth_simulateV1 (simulation-rpcs.ts). The other reads
-  // (wallet, receipts, nonces) stay on the page's client, so its polling does not use up their rate limits.
+  // Simulations: on X Layer the public RPCs that serve eth_simulateV1 (simulation-rpcs.ts). Every other read stays on
+  // the page's client: the quote, which sets the signed minimum, and the wallet, receipts and nonces.
   const simClients = simulationClients(chain, client);
-  const quoteOn = quoteClients(chain, client);
   const connection = useConnection();
   const account = connection.address ?? null;
   const send = useSendTransaction();
@@ -133,8 +132,8 @@ export function useSwap(
 
   const quoteQ = useQuery({
     queryKey: ["swap-quote", chain.id, amountIn.toString(), outKey],
-    queryFn: () => onSimulationRpcs(quoteOn!, (c) => readQuote(c, chain, amountIn, outKey ? (outKey.split(",") as Hex[]) : [])),
-    enabled: Boolean(quoteOn) && outKey !== null && !busy,
+    queryFn: () => readQuote(client!, chain, amountIn, outKey ? (outKey.split(",") as Hex[]) : []),
+    enabled: Boolean(client) && outKey !== null && !busy,
     refetchInterval: busy ? false : REFRESH_MS,
   });
   const walletKey = ["swap-wallet", chain.id, account] as const;

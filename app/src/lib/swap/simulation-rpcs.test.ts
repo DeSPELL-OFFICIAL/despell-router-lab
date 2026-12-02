@@ -1,16 +1,14 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { BaseError, createPublicClient, encodeFunctionResult, http, HttpRequestError, MethodNotFoundRpcError, RpcRequestError, type PublicClient } from "viem";
+import { BaseError, createPublicClient, http, HttpRequestError, MethodNotFoundRpcError, RpcRequestError, type PublicClient } from "viem";
 import { afterEach, describe, expect, it } from "vitest";
 import { X_LAYER_RPCS } from "@/components/wallet/config";
-import { quoterV2Abi } from "./abi";
 import { BASE_SEPOLIA, X_LAYER_SWAP } from "./chains";
-import { readQuote } from "./read";
-import { isRateLimited, onSimulationRpcs, quoteClients, RATE_LIMIT_WAITS_MS, simulationClients, X_LAYER_SIMULATION_RPCS } from "./simulation-rpcs";
+import { isRateLimited, onSimulationRpcs, RATE_LIMIT_WAITS_MS, simulationClients, X_LAYER_SIMULATION_RPCS } from "./simulation-rpcs";
 
 /*
-  Where the X Layer card quotes and simulates, and what happens when one of
-  those RPCs is rate limited or refuses. On 2026-12-02 dRPC answered 429, the
+  Where the X Layer card simulates, and what happens when one of those RPCs
+  is rate limited or refuses. On 2026-12-02 dRPC answered 429, the
   simulation fell over to rpc.xlayer.tech, which refuses eth_simulateV1, and
   the card stopped before the swap.
 */
@@ -42,11 +40,6 @@ describe("X Layer simulation RPCs", () => {
     expect(simulationClients(X_LAYER_SWAP, undefined)).toBe(clients);
   });
 
-  it("quotes on the same RPCs, then on the page's client last (a quote is a plain call)", () => {
-    expect(quoteClients(X_LAYER_SWAP, pageClient)?.map(urlOf)).toEqual([...X_LAYER_SIMULATION_RPCS, "page"]);
-    expect(quoteClients(X_LAYER_SWAP, undefined)?.map(urlOf)).toEqual([...X_LAYER_SIMULATION_RPCS]);
-  });
-
   it("shares no RPC with the page's own X Layer reads, and never simulates on X Layer's own RPCs", () => {
     expect(X_LAYER_RPCS).toEqual(["https://rpc.xlayer.tech", "https://xlayerrpc.okx.com"]);
     expect(X_LAYER_SIMULATION_RPCS.filter((url) => (X_LAYER_RPCS as readonly string[]).includes(url))).toEqual([]);
@@ -54,7 +47,6 @@ describe("X Layer simulation RPCs", () => {
 
   it("leaves other chains on the page's client", () => {
     expect(simulationClients(BASE_SEPOLIA, pageClient)).toEqual([pageClient]);
-    expect(quoteClients(BASE_SEPOLIA, pageClient)).toEqual([pageClient]);
     expect(simulationClients(BASE_SEPOLIA, undefined)).toBeNull();
   });
 });
@@ -84,11 +76,11 @@ describe("onSimulationRpcs", () => {
       async (c) => {
         r.asked.push(nameOf(c));
         if (++calls === 1) throw http429();
-        return "quote";
+        return "simulated on A";
       },
       r.sleep,
     );
-    expect(out).toBe("quote");
+    expect(out).toBe("simulated on A");
     expect(r.asked).toEqual(["A", "A"]);
     expect(r.slept).toEqual([RATE_LIMIT_WAITS_MS[0]]);
   });
@@ -161,7 +153,7 @@ describe("onSimulationRpcs", () => {
 });
 
 // Real HTTP and viem's own transport, so the 429 is the error viem actually throws for it.
-describe("a quote when the first RPC answers HTTP 429", () => {
+describe("onSimulationRpcs over real HTTP", () => {
   const servers: Server[] = [];
   afterEach(async () => {
     await Promise.all(servers.splice(0).map((s) => new Promise((resolve) => s.close(resolve))));
@@ -186,20 +178,31 @@ describe("a quote when the first RPC answers HTTP 429", () => {
     return { methods, client: createPublicClient({ transport: http(url, { retryCount: 0 }) }) as PublicClient };
   }
 
-  it("waits, asks again, then quotes on the next RPC at that RPC's own block", async () => {
+  // Two reads on one RPC, as a simulation makes them: the block, then the call that RPC answers at that block.
+  const read = async (c: PublicClient) => ({ block: await c.getBlockNumber(), gasPrice: await c.getGasPrice() });
+  const answers = (method: string) =>
+    method === "eth_blockNumber"
+      ? { status: 200, body: { result: "0x49ddc4a" } }
+      : method === "eth_gasPrice"
+        ? { status: 200, body: { result: "0x5f5e100" } }
+        : { status: 200, body: { error: { code: -32601, message: "not here" } } };
+
+  it("waits on HTTP 429, asks again, then runs the whole read on the next RPC", async () => {
     const limited = await serve(() => ({ status: 429, body: { jsonrpc: "2.0", id: 1, error: { code: -32005, message: "rate limited" } } }));
-    const quoted = await serve((method) => {
-      if (method === "eth_blockNumber") return { status: 200, body: { result: "0x49ddc4a" } };
-      if (method === "eth_call") {
-        return { status: 200, body: { result: encodeFunctionResult({ abi: quoterV2Abi, functionName: "quoteExactInputSingle", result: [11_557_285_722_720_993n, 1n, 1, 87_051n] }) } };
-      }
-      return { status: 200, body: { error: { code: -32601, message: "not here" } } };
-    });
+    const next = await serve(answers);
     const r = recorder();
-    const q = await onSimulationRpcs([limited.client, quoted.client], (c) => readQuote(c, X_LAYER_SWAP, 1_000_000n), r.sleep);
-    expect(q).toMatchObject({ chainId: 196, expectedOut: 11_557_285_722_720_993n, block: 77_454_410n });
+    expect(await onSimulationRpcs([limited.client, next.client], read, r.sleep)).toEqual({ block: 77_454_410n, gasPrice: 100_000_000n });
     expect(limited.methods).toEqual(["eth_blockNumber", "eth_blockNumber", "eth_blockNumber"]);
-    expect(quoted.methods).toEqual(["eth_blockNumber", "eth_call"]);
+    expect(next.methods).toEqual(["eth_blockNumber", "eth_gasPrice"]);
     expect(r.slept).toEqual([...RATE_LIMIT_WAITS_MS]);
+  });
+
+  it("moves on at once from X Layer's own refusal (HTTP 403, -32601)", async () => {
+    const refusing = await serve(() => ({ status: 403, body: { jsonrpc: "2.0", id: 1, error: { code: -32601, message: "rpc method is not whitelisted" } } }));
+    const next = await serve(answers);
+    const r = recorder();
+    expect(await onSimulationRpcs([refusing.client, next.client], read, r.sleep)).toEqual({ block: 77_454_410n, gasPrice: 100_000_000n });
+    expect(refusing.methods).toEqual(["eth_blockNumber"]);
+    expect(r.slept).toEqual([]);
   });
 });

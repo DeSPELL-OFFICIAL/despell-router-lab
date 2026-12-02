@@ -3,13 +3,15 @@ import { xLayer } from "viem/chains";
 import { X_LAYER_ID, type SwapChain } from "./chains";
 
 /*
-  Where the card quotes and simulates. On X Layer these are not the RPCs the
-  rest of the page reads (wallet/config.ts): X Layer's own RPCs refuse
-  eth_simulateV1, so quotes and simulations go to public RPCs that serve it,
-  and everything else (balances, allowance, receipts, nonces) stays on X
-  Layer's own. With both on dRPC, the page's receipt polling ran dRPC into
-  HTTP 429, the simulation before a transaction fell over to rpc.xlayer.tech,
-  which refused it, and the card stopped (2026-12-02).
+  Where the card simulates. On X Layer these are not the RPCs the rest of
+  the page reads (wallet/config.ts): X Layer's own RPCs refuse
+  eth_simulateV1, so simulations go to public RPCs that serve it, and
+  everything else stays on X Layer's own. That includes the quote: it sets
+  the minimum the user signs, so it does not come from a third party. A
+  third-party simulation only opens or closes the card; the signed minimum
+  still holds on chain. With everything on dRPC, the page's receipt polling
+  ran dRPC into HTTP 429, the simulation before a transaction fell over to
+  rpc.xlayer.tech, which refused it, and the card stopped (2026-12-02).
 
   Candidates are chainlist's X Layer RPCs (X Layer's docs list none). Measured
   2026-12-02 with the card's own simulation (approve + swap of 0.05 USD₮0 from
@@ -43,16 +45,6 @@ export function simulationClients(chain: SwapChain, page: PublicClient | undefin
   return xLayerClients;
 }
 
-/**
- * The clients a quote runs on, in order. A quote is a plain call, so on X Layer the page's own client answers it last,
- * when every simulation RPC failed: the card then shows the quote and why its simulation could not run, rather than
- * waiting on a quote.
- */
-export function quoteClients(chain: SwapChain, page: PublicClient | undefined): readonly PublicClient[] | null {
-  const sim = simulationClients(chain, page);
-  return chain.id === X_LAYER_ID && sim && page ? [...sim, page] : sim;
-}
-
 /** HTTP 429, or a JSON-RPC rate-limit code (429, -32005 limit exceeded, -32007 request limit). */
 export function isRateLimited(error: unknown): boolean {
   return (
@@ -64,13 +56,13 @@ export function isRateLimited(error: unknown): boolean {
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * Runs `read` whole on the first client; when that RPC fails, runs it again from the start on the next one, so a quote
- * or a simulation never mixes two providers' blocks. A rate limit first waits and asks the same RPC again
- * (RATE_LIMIT_WAITS_MS). Only viem's errors count as an RPC failing: the card's own errors (above the cap, no route)
- * are thrown at once. When every client has failed, the last error is thrown.
+ * Runs `read` whole on the first client; when that RPC fails, runs it again from the start on the next one, so a
+ * simulation never mixes two providers' blocks. A rate limit first waits and asks the same RPC again
+ * (RATE_LIMIT_WAITS_MS). Only viem's errors count as an RPC failing: anything else is thrown at once. When every
+ * client has failed, the last error is thrown.
  */
 export async function onSimulationRpcs<T>(clients: readonly PublicClient[], read: (client: PublicClient) => Promise<T>, sleep: (ms: number) => Promise<void> = pause): Promise<T> {
-  let last: unknown = new Error("no RPC to quote or simulate on");
+  let last: unknown = new Error("no RPC to simulate on");
   for (const client of clients) {
     for (let attempt = 0; ; attempt++) {
       try {

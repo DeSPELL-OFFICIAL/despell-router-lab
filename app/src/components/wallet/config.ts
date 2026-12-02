@@ -20,8 +20,8 @@ import { injected } from "wagmi/connectors";
 export const LAB_CHAINS = [baseSepolia, giwaSepolia, base, hashkey, sepolia, xLayer] as const;
 
 /**
- * X Layer reads the page makes itself: balances, allowance, receipts, nonces. X Layer's own RPCs. They refuse
- * eth_simulateV1 ("rpc method is not whitelisted", 2026-12-02), so the swap card quotes and simulates elsewhere
+ * X Layer reads the page makes itself: quotes, balances, allowance, receipts, nonces. X Layer's own RPCs. They refuse
+ * eth_simulateV1 ("rpc method is not whitelisted", 2026-12-02), so the swap card simulates elsewhere
  * (lib/swap/simulation-rpcs.ts); keeping this polling off those public RPCs leaves their rate limits to the simulations.
  */
 export const X_LAYER_RPCS = ["https://rpc.xlayer.tech", "https://xlayerrpc.okx.com"] as const;
