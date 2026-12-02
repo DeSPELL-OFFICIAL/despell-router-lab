@@ -24,8 +24,10 @@ const live: Live = {
 };
 vi.mock("./live", () => ({ useLive: () => live }));
 vi.mock("./use-prepared", () => ({ usePrepared: () => ({ prepared: null, stale: false, preparedAt: 0, error: null }) }));
+// Whether the card is busy: the test below flips it to see the amount locked while the wallet is open.
+const run = { busy: false };
 vi.mock("./use-run", () => ({
-  useRun: () => ({ phase: { kind: "idle" }, frozen: null, note: null, ran: null, rechecking: false, busy: false, sign: async () => {}, sendAnyway: async () => {}, recheck: async () => {}, reset: () => {}, shownPhase: () => ({ kind: "idle" }) }),
+  useRun: () => ({ phase: { kind: "idle" }, frozen: null, note: null, ran: null, rechecking: false, busy: run.busy, sign: async () => {}, sendAnyway: async () => {}, recheck: async () => {}, reset: () => {}, shownPhase: () => ({ kind: "idle" }) }),
 }));
 
 const { SwapPanel } = await import("./swap-panel");
@@ -50,5 +52,17 @@ describe("where the swap card's amount is typed", () => {
     const r = rows(html);
     expect(r.indexOf("amount")).toBeGreaterThan(r.indexOf("cost"));
     expect(r.indexOf("amount")).toBeLessThan(r.indexOf("check"));
+  });
+
+  it("takes the amount while the card waits, and locks it while the card is busy", () => {
+    const open = inputs(renderToStaticMarkup(<SwapPanel amountInCard />))[0];
+    expect(open).not.toMatch(/disabled/u);
+    expect(open).toContain('aria-invalid="false"');
+    run.busy = true;
+    try {
+      expect(inputs(renderToStaticMarkup(<SwapPanel amountInCard />))[0]).toMatch(/disabled=""/u);
+    } finally {
+      run.busy = false;
+    }
   });
 });

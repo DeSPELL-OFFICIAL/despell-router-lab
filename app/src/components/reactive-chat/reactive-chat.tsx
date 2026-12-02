@@ -3,15 +3,18 @@
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
 import type { Hex } from "viem";
 import { PromptList, type LandingPrompt } from "@/components/landing/chat-landing";
 import { useLive } from "@/components/reactive/live";
 import { OwnerPanel } from "@/components/reactive/owner-panel";
+import panel from "@/components/reactive/reactive.module.css";
 import { SwapPanel } from "@/components/reactive/swap-panel";
 import { REHEARSAL } from "@/lib/reactive/deployment";
 import type { RunOutcome } from "@/lib/reactive/run";
 import type { ReactiveUIMessage } from "@/lib/reactive-chat/server";
 import type { Card, ToolName } from "@/lib/reactive-chat/tools";
+import { BUTTONS_PATH } from "./buttons-link";
 import { generalLine } from "./general-line";
 import { PoolSummary } from "./pool-summary";
 import styles from "./reactive-chat.module.css";
@@ -30,7 +33,7 @@ import styles from "./reactive-chat.module.css";
 */
 
 const PROMPTS: readonly LandingPrompt[] = [
-  { text: "Swap 10 USDC to ETH", mark: "SWAP" },
+  { text: "Swap 1 USDC to ETH", mark: "SWAP" },
   { text: "Open my pool", mark: "POOL" },
   { text: "Why is this pool blocked?", mark: "WHY" },
   { text: "Why was my last swap cancelled?", mark: "WHY" },
@@ -55,7 +58,7 @@ function chatError(error: Error): { message: string; retryAfter: number | null }
   } catch {
     // not JSON
   }
-  return { message: "The chat did not answer. Try again in a moment, or use the buttons.", retryAfter: null };
+  return { message: "The chat did not answer. Try again in a moment, or use the Buttons page.", retryAfter: null };
 }
 
 /** The swap card at the amount the chat named. The amount is set first, so the panel opens on it; the card holds the amount from then on. */
@@ -183,10 +186,11 @@ export function ReactiveChat() {
                 return (
                   <details key={i} className={styles.reads} data-row="reads">
                     <summary>
+                      {/* Simulated leads, so the folded line never cuts it off. */}
+                      {results.some((r) => r.simulated) ? <><span className={panel.sim}>Simulated</span> </> : null}
                       Read from the chain: {results.map((r) => TOOL_LABEL[r.tool] ?? r.tool).join(", ")}
-                      {results.some((r) => r.simulated) ? " · Simulated" : ""}
                     </summary>
-                    <p className={styles.line}>The answer above is written from these reads, not by the model.</p>
+                    <p className={styles.line}>The answer below is written from these reads, not by the model.</p>
                     <ul>
                       {results.flatMap((r, j) =>
                         r.say.map((s, k) => (
@@ -227,7 +231,15 @@ export function ReactiveChat() {
         ) : null}
         {error ? (
           <p className={`${styles.line} ${styles.error}`} role="alert">
-            {waitUntil === null ? chatError(error).message : waitLeft > 0 ? `Too many messages just now. Try again in ${waitLeft} s.` : "You can ask again now."}
+            {waitUntil === null ? (
+              <>
+                {chatError(error).message} <Link href={BUTTONS_PATH}>Buttons page →</Link>
+              </>
+            ) : waitLeft > 0 ? (
+              `Too many messages just now. Try again in ${waitLeft} s.`
+            ) : (
+              "You can ask again now."
+            )}
           </p>
         ) : null}
         {cardBusy ? (
@@ -246,7 +258,7 @@ export function ReactiveChat() {
           className={styles.input}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder={closed ? "LLM not configured: use the buttons" : "Swap 10 USDC to ETH, open my pool, why…"}
+          placeholder={closed ? "LLM not configured: use the Buttons page" : "Swap 1 USDC to ETH, open my pool, why…"}
           maxLength={400}
           disabled={closed || cardBusy}
           autoComplete="off"
@@ -262,7 +274,7 @@ export function ReactiveChat() {
         )}
       </form>
       <p className={styles.foot}>
-        {state === null ? "Checking the model…" : !state.open ? "LLM not configured" : state.scripted ? "Scripted model (no LLM key, local only)" : "Model: the same as the /hsk chat"} · The model picks what to read;
+        {state === null ? "Checking the model…" : !state.open ? <>LLM not configured: use the <Link href={BUTTONS_PATH}>Buttons page</Link></> : state.scripted ? "Scripted model (no LLM key, local only)" : "Model: the same as the /hsk chat"} · The model picks what to read;
         the answer about pools and swaps is written from the chain&apos;s values. The chat never signs or sends; you sign on the card.
       </p>
     </section>
