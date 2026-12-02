@@ -186,8 +186,11 @@ export function useBuy({ chain, tokenAddress, symbol, stock, amountUsd }: UseBuy
       });
       if (alive.current) apply(afterBuySigning(plan, result, nowMs()));
     } catch (error) {
-      // runSigning returns its outcomes; this is a bug path. Stay locked: what was sent is unknown.
-      if (alive.current) setNotice(`Signing stopped on an unexpected error: ${firstLine(error)}. Check your wallet's activity, then reload the page.`);
+      // runSigning returns its outcomes; this is a bug path. Stay locked until reload (no `at`): what was sent is unknown.
+      if (alive.current) {
+        setPhase({ kind: "blocked", reason: "signing stopped on an unexpected error" });
+        setNotice(`Signing stopped on an unexpected error: ${firstLine(error)}. Check your wallet's activity, then reload the page.`);
+      }
     } finally {
       inFlight.current = false;
       void queryClient.invalidateQueries({ queryKey: walletKey });
@@ -228,6 +231,8 @@ export function useBuy({ chain, tokenAddress, symbol, stock, amountUsd }: UseBuy
     setRound((n) => n + 1);
   }
 
+  // A released transaction (blocked with no `at`): a new quote would clear it, so none is offered until reload.
+  const heldUntilReload = effectivePhase.kind === "blocked" && effectivePhase.at === undefined;
   let prerequisite: Prerequisite | undefined;
   if (effectivePhase.kind === "unconfirmed") {
     prerequisite = { label: rechecking ? "Checking…" : "Check again", onClick: () => void recheck(), busy: rechecking };
@@ -239,7 +244,7 @@ export function useBuy({ chain, tokenAddress, symbol, stock, amountUsd }: UseBuy
       onClick: () => switchChain.mutate({ chainId: chain.id }, { onError: (e) => setNotice(`Network not switched: ${firstLine(e)}`) }),
       busy: switchChain.isPending,
     };
-  } else if (!busy && effectivePhase.kind !== "done" && (quoteExpired || (quoteQ.error && !quoted))) {
+  } else if (!busy && !heldUntilReload && effectivePhase.kind !== "done" && (quoteExpired || (quoteQ.error && !quoted))) {
     prerequisite = { label: "Get a new quote", onClick: newQuote, busy: quoteQ.isFetching };
   }
 

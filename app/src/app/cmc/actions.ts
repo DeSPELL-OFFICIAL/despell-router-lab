@@ -11,9 +11,9 @@ import {
   USDC,
   type BuyQuote,
 } from "@despell-lab/cmc";
-import { formatUnits, getAddress, parseUnits } from "viem";
+import { formatUnits, getAddress, isAddress, parseUnits } from "viem";
 import { buyChain } from "@/lib/cmc-buy/chains";
-import { BUY_QUOTES_PER_MINUTE, isBuyAmount, MAX_MIN_SHORT_PCT, minShortFraction } from "@/lib/cmc-buy/limits";
+import { BUY_QUOTES_KEYLESS, BUY_QUOTES_PER_MINUTE, isBuyAmount, KEYLESS_WINDOW_MS, MAX_MIN_SHORT_PCT, minShortFraction } from "@/lib/cmc-buy/limits";
 import { BUY_LINKS_PER_MINUTE, CMC_SPEND_USD, lifiApiKey } from "@/lib/cmc-env";
 import { getWrapperScreen } from "@/lib/cmc-screen";
 import { isOpen } from "@/lib/open-tracks";
@@ -110,11 +110,14 @@ export async function prepareBuyLink(_prev: BuyLinkState, form: FormData): Promi
       Diamond as the only contract, no native value, one route-wide minimum);
     - the least it promises, valued at CoinMarketCap's reference price for
       the stock, may be at most MAX_MIN_SHORT_PCT below the spend;
-    - at most BUY_QUOTES_PER_MINUTE quotes per minute leave this process.
+    - at most BUY_QUOTES_PER_MINUTE quotes per minute leave this process,
+      and without a LI.FI key at most BUY_QUOTES_KEYLESS per two hours
+      (LI.FI's keyless limit is shared with the ranking).
   The LI.FI key, when set, stays on the server.
 */
 
 const takeQuoteSlot = createRateLimit(BUY_QUOTES_PER_MINUTE, 60_000);
+const takeKeylessQuoteSlot = createRateLimit(BUY_QUOTES_KEYLESS, KEYLESS_WINDOW_MS);
 
 export type BuyQuoteState =
   | {
@@ -142,7 +145,8 @@ export async function quoteWrapperBuy(input: BuyQuoteInput): Promise<BuyQuoteSta
   const { chainId, tokenAddress, amountUsd, account, stock } = input ?? ({} as BuyQuoteInput);
   const chain = typeof chainId === "number" ? buyChain(chainId) : null;
   if (!chain || typeof tokenAddress !== "string" || !ADDRESS_RE.test(tokenAddress)) return { status: "error", message: "This wrapper cannot be bought here." };
-  if (typeof account !== "string" || !ADDRESS_RE.test(account)) return { status: "error", message: "Connect a wallet first." };
+  // strict: a mixed-case address must carry a valid checksum (an all-lowercase one has none to check).
+  if (typeof account !== "string" || !ADDRESS_RE.test(account) || !isAddress(account, { strict: true })) return { status: "error", message: "Connect a wallet first." };
   if (!isBuyAmount(amountUsd)) return { status: "error", message: "Pick one of the amounts on the card." };
 
   const measured = await getWrapperScreen();
@@ -152,10 +156,13 @@ export async function quoteWrapperBuy(input: BuyQuoteInput): Promise<BuyQuoteSta
   const row = screen.rows.find((r) => r.chainId === chainId && r.address.toLowerCase() === tokenAddress.toLowerCase());
   if (!row) return { status: "error", message: "This wrapper cannot be bought here." };
 
+  const lifiKey = lifiApiKey();
   if (!takeQuoteSlot()) return { status: "error", message: "Many quotes were asked for just now. Try again in a minute." };
+  if (!lifiKey && !takeKeylessQuoteSlot()) {
+    return { status: "error", message: "Quotes are paused: this server has used its share of LI.FI's free limit. Try again later, or use the DeSpell link." };
+  }
 
   try {
-    const lifiKey = lifiApiKey();
     const quote = await createLifiBuyQuoter(lifiKey ? { apiKey: lifiKey } : {})({
       chainId: chain.id,
       tokenAddress: getAddress(row.address),

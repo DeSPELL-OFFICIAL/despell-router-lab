@@ -3,8 +3,10 @@ import { getAddress, type Address, type Chain, type Hex } from "viem";
 import { arbitrum, base, bsc, mainnet, xLayer } from "viem/chains";
 
 /*
-  The mainnets the /cmc buy card can sign on: the EVM chains the wrapper
-  ranking can quote. Each lists the only two contracts a buy touches (its
+  The mainnets the /cmc buy card can sign on: five of the EVM chains the
+  wrapper ranking quotes (Ethereum, BNB Smart Chain, Base, Arbitrum and
+  X Layer). Rows on the others (Polygon, Optimism, Avalanche, Ink,
+  HyperEVM) keep only the DeSpell link. Each lists the only two contracts a buy touches (its
   USDC, and LI.FI's Diamond as the approval spender and swap target, both
   from the cmc package) and the public RPCs the card reads and simulates on.
 

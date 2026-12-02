@@ -22,6 +22,8 @@ export type BuyPlan = {
   chainId: number;
   account: Address;
   usdc: Address;
+  /** The chain's USDC decimals (6 on most chains, 18 on BNB Smart Chain). */
+  usdcDecimals: number;
   token: { address: Address; symbol: string; decimals: number };
   spender: Address;
   amountIn: bigint;
@@ -100,6 +102,7 @@ export function buildBuyPlan({ quote, wallet, quotedAtMs }: { quote: BuyQuote; w
     chainId: chain.id,
     account: wallet.account,
     usdc: chain.usdc.address,
+    usdcDecimals: chain.usdc.decimals,
     token,
     spender: chain.spender,
     amountIn,

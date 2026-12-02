@@ -42,9 +42,11 @@ function Card({ chain, tokenAddress, symbol, stock, amountUsd, onClose, onBusyCh
   const buy = useBuy({ chain, tokenAddress, symbol, stock, amountUsd });
   const view = buyCardView(buy.state);
   const phase = buy.state.phase.kind;
+  // Held until reload counts as busy for the row: no Cancel, no other amount, no DeSpell link beside it.
+  const still = view.busy || view.held;
   useEffect(() => {
-    onBusyChange?.(view.busy);
-  }, [view.busy, onBusyChange]);
+    onBusyChange?.(still);
+  }, [still, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
   const stuck = phase === "failed";
   return (
@@ -66,7 +68,7 @@ function Card({ chain, tokenAddress, symbol, stock, amountUsd, onClose, onBusyCh
         signLabel={view.signLabel}
         sign={{ simulation: view.simulation, busy: view.busy, onSign: () => void buy.sign() }}
         prerequisite={buy.prerequisite}
-        onCancel={stuck ? buy.newQuote : view.busy ? undefined : onClose}
+        onCancel={stuck ? buy.newQuote : still ? undefined : onClose}
         outcome={buy.outcome}
         notice={
           buy.notice || buy.txLink ? (

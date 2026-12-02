@@ -56,12 +56,19 @@ export type BuyCardView = {
   signLabel: string;
   simulation: SignGate["simulation"];
   busy: boolean;
+  /**
+   * Off until the page is reloaded (a released transaction, or signing that stopped on an unexpected error): what was
+   * sent is not known, so the card cannot be closed or swapped for another amount to sign again.
+   */
+  held: boolean;
 };
 
 const usd = (v: number) => `$${v < 0.01 && v > 0 ? v.toFixed(4) : v.toFixed(2)}`;
 const fmtUsdc = (v: bigint, decimals: number) => fmtUnits(v, decimals, 6);
 const fmtToken = (v: bigint, decimals: number) => fmtUnits(v, decimals, 8);
 const fmtNative = (v: bigint) => fmtUnits(v, 18, 8);
+/** How many times the simulated gas cost the wallet should hold in its chain's coin before the card lets it sign. */
+const GAS_ROOM = 2;
 const timeUtc = (unixSec: number) => `${new Date(unixSec * 1000).toISOString().slice(11, 19)} UTC`;
 
 /** One line per signed transaction, in the order the wallet will ask. */
@@ -90,7 +97,7 @@ function check(state: BuyCardState, sim: SignGate["simulation"]): CardCheck {
   }
   if (phase.kind === "failed") return { tone: "stop", title: "Transaction failed", items: `· ${phase.reason}` };
   if (phase.kind === "blocked") {
-    return { tone: "stop", title: phase.at === undefined ? "Released: reload to sign again" : "Stopped before signing", items: `· ${phase.reason}` };
+    return { tone: "stop", title: phase.at === undefined ? "Reload the page to sign again" : "Stopped before signing", items: `· ${phase.reason}` };
   }
   if (!account) return { tone: "plain", title: "Connect a wallet to get a quote for it", items: "· the route is built for your address · nothing is sent until you sign" };
   if (quoteError && !quote) return { tone: "stop", title: "No quote", items: `· ${quoteError}` };
@@ -123,8 +130,11 @@ function check(state: BuyCardState, sim: SignGate["simulation"]): CardCheck {
   }
   if (sim === "pending") return { tone: "plain", title: "Simulating your transactions…", detail };
   if (sim === "failed" && simResult && !simResult.ok) return { tone: "stop", title: "Simulation failed", items: `· ${simResult.reason}`, detail };
-  if (simResult?.ok && wallet && phase.kind !== "done" && wallet.nativeBalance < simResult.gas * simResult.gasPrice) {
-    return { tone: "stop", title: `Not enough ${native} for gas`, items: `· you have ${fmtNative(wallet.nativeBalance)} ${native}`, detail };
+  // The simulated gas at today's price leaves out an L2's L1 data fee (Base, Arbitrum) and any rise before the wallet
+  // signs: the card wants twice that in the wallet.
+  const gasRoom = simResult?.ok ? simResult.gas * simResult.gasPrice * BigInt(GAS_ROOM) : BigInt(0);
+  if (simResult?.ok && wallet && phase.kind !== "done" && wallet.nativeBalance < gasRoom) {
+    return { tone: "stop", title: `Not enough ${native} for gas`, items: `· you have ${fmtNative(wallet.nativeBalance)} ${native}, keep about ${fmtNative(gasRoom)} ${native} for these transactions`, detail };
   }
   const items = [
     "· min received",
@@ -210,5 +220,6 @@ export function buyCardView(state: BuyCardState): BuyCardView {
     signLabel,
     simulation: sim === "passed" && (state.stale || state.quoteExpired) ? "pending" : sim,
     busy: phase.kind === "signing" || phase.kind === "unconfirmed",
+    held: phase.kind === "blocked" && phase.at === undefined,
   };
 }

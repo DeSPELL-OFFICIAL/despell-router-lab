@@ -20,6 +20,9 @@ describe("afterBuySigning", () => {
     expect(u.phase).toEqual({ kind: "blocked", reason: "the quote is about to expire", at: 5 });
     expect(u.notice).toContain("Still approved: LI.FI's Diamond 0x1231…4EaE may spend 1 USDC");
     expect(afterBuySigning(plan, { kind: "stopped", step: 0, reason: "x" }, 5).notice).not.toContain("Still approved");
+    // BNB Smart Chain's USDC has 18 decimals: 10 USDC is 10e18 units and still reads as 10.
+    const bsc = { ...plan, usdcDecimals: 18, amountIn: BigInt(10) * BigInt(10) ** BigInt(18) };
+    expect(afterBuySigning(bsc, { kind: "stopped", step: 1, reason: "x" }, 5).notice).toContain("may spend 10 USDC.");
   });
 
   it("tells a decline from a wallet error, and says nothing was sent on the first step", () => {

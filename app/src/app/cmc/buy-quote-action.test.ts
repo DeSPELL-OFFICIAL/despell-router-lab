@@ -74,6 +74,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -122,6 +123,7 @@ describe("quoteWrapperBuy", () => {
   });
 
   it("says LI.FI has no route on a 404, and caps quotes per minute", async () => {
+    vi.stubEnv("LIFI_API_KEY", "test-key");
     vi.stubGlobal("fetch", lifi(() => ({ status: 404, body: { message: "No available quotes" } })));
     const quote = await load();
     expect(await quote(INPUT)).toMatchObject({ status: "error", message: expect.stringContaining("no route") });
@@ -129,6 +131,26 @@ describe("quoteWrapperBuy", () => {
     expect(lifiCalls).toHaveLength(30);
     expect(await quote(INPUT)).toMatchObject({ status: "error", message: expect.stringContaining("Many quotes") });
     expect(lifiCalls).toHaveLength(30);
+  });
+
+  it("without a LI.FI key, keeps buy quotes to their share of LI.FI's free limit", async () => {
+    vi.stubEnv("LIFI_API_KEY", "");
+    vi.stubGlobal("fetch", lifi(() => ({ body: fixture() })));
+    const quote = await load();
+    for (let i = 0; i < 20; i++) expect((await quote(INPUT)).status).toBe("ready");
+    expect(await quote(INPUT)).toMatchObject({ status: "error", message: expect.stringContaining("free limit") });
+    expect(lifiCalls).toHaveLength(20);
+  });
+
+  it("takes a mixed-case account only with a valid checksum, before asking LI.FI", async () => {
+    vi.stubGlobal("fetch", lifi(() => ({ body: fixture() })));
+    const quote = await load();
+    expect(await quote({ ...INPUT, account: "0x552008C0f6870c2f77e5cC1d2eb9bdff03e30Ea0" })).toEqual({ status: "error", message: "Connect a wallet first." });
+    expect(lifiCalls).toHaveLength(0);
+    // All lowercase carries no checksum: taken, and sent to LI.FI checksummed.
+    expect((await quote({ ...INPUT, account: BUYER.toLowerCase() })).status).toBe("ready");
+    expect(lifiCalls[0]!.searchParams.get("fromAddress")).toBe(BUYER);
+    expect(lifiCalls).toHaveLength(1);
   });
 
   it("does nothing while its track is closed", async () => {

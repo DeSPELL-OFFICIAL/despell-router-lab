@@ -27,6 +27,13 @@ export const QUOTE_TTL_MS = 180_000;
 /** Buy quotes one server process asks LI.FI for per minute (they share its rate limit with the ranking). */
 export const BUY_QUOTES_PER_MINUTE = 30;
 
+/**
+ * Without a LI.FI key, LI.FI allows about 75 quotes per two hours for this server, the ranking's included (about 13 per
+ * measure). Buy quotes then get at most this many per window, so visitors cannot use up what the list needs.
+ */
+export const BUY_QUOTES_KEYLESS = 20;
+export const KEYLESS_WINDOW_MS = 2 * 60 * 60 * 1000;
+
 /** The least the quote promises, valued at the reference price, as a share of the spend below 1 (0.03 = 3% short). */
 export function minShortFraction(minTokens: number, referencePriceUsd: number, spendUsd: number): number {
   return 1 - (minTokens * referencePriceUsd) / spendUsd;

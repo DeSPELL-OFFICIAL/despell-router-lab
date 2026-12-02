@@ -65,6 +65,10 @@ describe("buyCardView", () => {
     expect(short.check).toMatchObject({ tone: "stop", title: "Not enough USDC", items: "· you have 3.782249, this buy needs 100" });
     expect(buyCardView({ ...base, wallet: { ...wallet, nativeBalance: BigInt(0) } }).check).toMatchObject({ tone: "stop", title: "Not enough ETH for gas" });
     expect(signable({ ...base, wallet: { ...wallet, nativeBalance: BigInt(0) } })).toBe(false);
+    // The simulated gas costs 300000 x 0.01 gwei = 0.000003 ETH: holding just that is not enough, twice that is.
+    const just = buyCardView({ ...base, wallet: { ...wallet, nativeBalance: BigInt(3_000_000_000_000) } }).check;
+    expect(just).toMatchObject({ tone: "stop", title: "Not enough ETH for gas", items: "· you have 0.000003 ETH, keep about 0.000006 ETH for these transactions" });
+    expect(signable({ ...base, wallet: { ...wallet, nativeBalance: BigInt(6_000_000_000_000) } })).toBe(true);
   });
 
   it("asks for a wallet before quoting, and shows LI.FI's refusal", () => {
@@ -89,5 +93,14 @@ describe("buyCardView", () => {
     const v = buyCardView({ ...base, phase: { kind: "unconfirmed", step: 1, total: 2, hash: "0xabcdef0123456789" as Hex, nonce: 3 } });
     expect(v.check).toMatchObject({ tone: "stop", title: "Sent, not confirmed yet" });
     expect(v.busy).toBe(true);
+  });
+
+  it("holds the card until reload after a release, but not after an ordinary stop", () => {
+    const released = buyCardView({ ...base, phase: { kind: "blocked", reason: "the nonce was used by another transaction" } });
+    expect(released).toMatchObject({ held: true, busy: false, check: { tone: "stop", title: "Reload the page to sign again" } });
+    expect(signable({ ...base, phase: { kind: "blocked", reason: "x" } })).toBe(false);
+    const stopped = buyCardView({ ...base, phase: { kind: "blocked", reason: "declined in your wallet", at: 5 } });
+    expect(stopped).toMatchObject({ held: false, check: { title: "Stopped before signing" } });
+    expect(buyCardView(base).held).toBe(false);
   });
 });

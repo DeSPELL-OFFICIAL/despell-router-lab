@@ -19,7 +19,7 @@ const RELOAD = "Check the transaction on the explorer, then reload the page befo
 export function stillApproved(plan: BuyPlan, confirmed: number): string {
   const approved = plan.steps.slice(0, confirmed).some((s) => s.kind === "approve");
   if (!approved) return "";
-  return ` Still approved: LI.FI's Diamond ${short(plan.spender)} may spend ${fmtUnits(plan.amountIn, 6, 6)} USDC. The next quote uses it.`;
+  return ` Still approved: LI.FI's Diamond ${short(plan.spender)} may spend ${fmtUnits(plan.amountIn, plan.usdcDecimals, 6)} USDC. The next quote uses it.`;
 }
 
 export function afterBuySigning(plan: BuyPlan, result: SignResult, nowMs: number, received: (receipt: TransactionReceipt) => bigint | null = (r) => receivedFromReceipt(plan, r)): CardUpdate {

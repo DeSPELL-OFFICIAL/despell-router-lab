@@ -93,14 +93,16 @@ export function BuyButton({ chainId, tokenAddress, symbol, primary, disabledReas
   const [busy, setBusy] = useState(false);
 
   if (!chain) {
+    // No buy card on this chain: the DeSpell link stays the way to buy it, as before the card.
     return (
       <div className="cmc-buy">
         <button type="button" className="ds-btn is-secondary" disabled aria-describedby={`why-${chainId}-${tokenAddress}`}>
           Buy {symbol}
         </button>
         <p className="cmc-buy-note" id={`why-${chainId}-${tokenAddress}`}>
-          Buying on this chain is not wired here yet.
+          Buying on this page is not wired for this chain yet.
         </p>
+        <DespellLink chainId={chainId} tokenAddress={tokenAddress} disabledReason={disabledReason} />
       </div>
     );
   }
