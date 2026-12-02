@@ -11,9 +11,9 @@ The DeSpell router watches every pool it might route a trade through. When somet
 | On X Layer mainnet | **Circuit 1** on the DeSpell processor [`0x3A49E01c0080FF9F99B5Df164e7ac27941836603`](https://www.oklink.com/xlayer/address/0x3A49E01c0080FF9F99B5Df164e7ac27941836603), taped out 2026-11-26. The netlist read back from the chain is the committed one, and `eval` equals the rule function on all 64 samples ([On X Layer mainnet](#on-x-layer-mainnet)) |
 | Cost to tape out | **0.0129 OKB** in all for this tape-out, the swap for the factory's BEM fees included. On a processor that charges in OKB, like OrderGuard XL: **0.017 OKB** in fees (0.0013 + 157 × 0.0001), **0.01766 OKB** with the transistor mint's protocol fee |
 
-The circuit is a second, public copy of the judgment. The server stays the one that decides; the app compares the two and holds a card when they differ. TapeOut's netlist format is a draft and its contracts are not audited, so a circuit result is supporting evidence, never the only check.
+The circuit is a second, public copy of the judgment. For the router's own pools the server stays the one that decides. On [`/xlayer`](https://lab.despell.io/xlayer), a swap on X Layer mainnet, the page reads the pool live, asks both the rule function and the circuit, and holds the card when either says so or when they differ ([Live judgment](#live-judgment)). TapeOut's netlist format is a draft and its contracts are not audited, so a circuit result is supporting evidence, never the only check.
 
-[Open the live X Layer demo](https://lab.despell.io/xlayer) or [watch the circuit comparison and journal replay (1:21)](https://github.com/DeSPELL-OFFICIAL/despell-router-lab/releases/download/hackathon-demos-2026-11/demo-v2.mp4).
+[A recording from 2026-11-27 (1:21)](https://github.com/DeSPELL-OFFICIAL/despell-router-lab/releases/download/hackathon-demos-2026-11/demo-v2.mp4) shows the circuit comparison and the journal replay, from before `/xlayer` judged pools live and swapped on mainnet.
 
 ## Folder
 
@@ -36,6 +36,15 @@ The circuit is a second, public copy of the judgment. The server stays the one t
 | `scripts/find-processor.ts` | Finds the DeSpell processor a wallet made and records its address outside the repository, so later runs name it |
 | `scripts/check-tapeout.ts` | After the tape-out: reads the circuit back from X Layer and compares `eval` with the rule function on every sample |
 | `scripts/replay-journal.ts` | Replays a journal export through the circuit and prints "M of N", every difference and every step it could not replay |
+| `src/patrol/read.ts` | Reads a Uniswap v3 pool on X Layer at one block: code, proxy slots, implementations, factory owner, fee, reserves |
+| `src/patrol/probe.ts`, `probe-code.ts` | The virtual round trips: `RoundTripProbe` placed at a fresh address with a state override, one `eth_call` per size |
+| `src/patrol/diff.ts` | Card against reading: the ten change kinds |
+| `src/patrol/card.ts` | The pool card and the live reading, and their checks |
+| `src/patrol/live.ts` | One live patrol step: the reading, the round trips and the card turned into the 27 pins; what holds a trade (`platformHold`) and what keeps a step from becoming a card (`cardWriteRefusal`) |
+| `src/patrol/rpc.ts` | The JSON-RPC the patrol needs, and its two failures: a revert (that field not read) and the chain not read |
+| `scripts/patrol.ts` | One live step from a terminal: prints the judgment, `--check` exits 1 when the platform would hold, `--write` writes the card |
+| `scripts/build-probe.ts` | Builds `probe-code.ts` from `contracts/src/RoundTripProbe.sol` (`--check` fails when it is out of date) |
+| `cards/196/` | The committed card of each pool the platform trades through, and the operator blocks |
 | `test/fixtures/journal-sample.json` | Made-up journal lines in the export shape, for the tests and for trying the replay. Not router journal data |
 | `contracts/` | Foundry: the TapeOut interfaces, the tape-out script, a unit test, and fork tests against X Layer mainnet |
 
@@ -43,11 +52,12 @@ This folder is one package of the repository's pnpm workspace, so `pnpm install`
 
 ```bash
 pnpm install              # at the repository root
-pnpm test                 # 51 tests, including the 2^27 comparison (about 16 s on 12 threads)
+pnpm test                 # 82 tests, including the 2^27 comparison (about 16 s on 12 threads)
 pnpm typecheck
 pnpm build:circuit        # rebuild circuit/pool-judgment.json and its samples
 pnpm check:circuit        # fail if the committed netlist or samples are out of date
 node scripts/check-onchain.ts
+node scripts/patrol.ts --check                           # judge the /xlayer pool now; exit 1 when the platform would hold
 node scripts/replay-journal.ts --file test/fixtures/journal-sample.json           # replay the made-up sample here
 node scripts/replay-journal.ts --file test/fixtures/journal-sample.json --chain   # … through eval on X Layer
 
@@ -290,6 +300,46 @@ What a replay checks, and what it does not:
 
 Another 13 lines are trade checks, not patrol steps. The record is young and narrow. Of the six judged steps, one moved a stage: a `uniswap_v3` pool opened from `unknown` to `probation` after a full review with passing probes. The other five were restricts that kept `ammora_curve` pools at `unknown`, and no reflex fired that week. So this replay checks the opening path and the holding restrict on real steps; the other rules rest on the two comparisons in [Evidence](#evidence): the rule function against the server's own code, and the circuit against the rule function on all 2^27 inputs. The 50 replayed steps came to 7 distinct inputs. The export stays outside this repository, since it comes from the router's private database, so only someone holding an export can run it again.
 
+## Live judgment
+
+[`/xlayer`](https://lab.despell.io/xlayer) is a swap card on X Layer mainnet: a visitor connects their own wallet and swaps 1, 5 or 20 USD₮0 for OKB through the Uniswap v3 WOKB/USD₮0 0.05% pool [`0xe3BE…5082`](https://www.oklink.com/xlayer/address/0xe3BE6A0137f1b0602Fc1a4841686f43B340a5082), with the official SwapRouter02 and an approval of exactly the amount. The card cannot be signed until the circuit has judged that pool as it is right now, and it judges it again right before each transaction. The card also simulates each transaction before asking the wallet for it, and stops when the simulation fails or cannot run. [`/xlayer/pools/<pool>`](https://lab.despell.io/xlayer/pools/0xe3be6a0137f1b0602fc1a4841686f43b340a5082) shows the same judgment pin by pin.
+
+One judgment is one patrol step, run in the visitor's browser against X Layer's public RPCs, with no key and no server of ours in between:
+
+1. **Read the pool at one block** (`src/patrol/read.ts`, head − 2): the code of the pool and both tokens, their EIP-1967 implementation and beacon slots and the implementations' code, the factory and its owner, the fee, both reserves. A reverted call leaves that field not read; any other failure stops the step.
+2. **Run the round trips** (`src/patrol/probe.ts`): buy the pool's token with OKB and sell it straight back, at 0.1%, 1% and 5% of the WOKB the pool holds. X Layer's own RPCs refuse `eth_simulateV1`, so each size is one `eth_call` that places `RoundTripProbe` (`contracts/src/RoundTripProbe.sol`) at a fresh address with a state override. Nothing is sent.
+3. **Compare with the committed card** (`cards/196/<pool>.json`, `src/patrol/diff.ts`): the ten changes, as the server's change detector finds them.
+4. **Build the 27 pins** (`src/patrol/live.ts`) and ask both the rule function and `eval` of circuit 1 on the DeSpell processor.
+
+The card goes on only when all of these hold; otherwise it holds and says why:
+
+| The card holds when | Shown as |
+| --- | --- |
+| The judgment closes the pool's lane | `lane_closed` |
+| The judgment blocks the pool's next stage | `next_stage_blocked` |
+| The circuit's judgment is not the rule's on the same pins | differs |
+| X Layer could not be read (the pool, a round trip, the circuit) | unreachable |
+| X Layer answered that the circuit is not there, not the committed netlist, or not a judgment | refused |
+| A live field was not read | `not_read` |
+| Not all three round trips were measured | `round_trip_unmeasured` |
+
+The last two are the platform's own, on top of the rule (`platformHold`): the rule lets an unread field through as stale and raises no change for a round trip it could not run, so a proxy moved to a beacon, or a buy that reverts, would otherwise pass unseen. While the card holds and is not signing, its circuit line offers [Re-judge], so a judgment that failed right before a transaction can be read again without reloading the page.
+
+What the pins cannot say on this side comes out on the closing side. There is no AI team here, so the decision is 0, with no full review and no admin handle path: the stage moves only by the reflex. Token code is not read for powers, and unread is not clear, so `token_permissions_clear` is 0, and no pool can open from here. The pool's card is at `unknown`, so its lane is deep and its cap is 0: a trade goes on in the deep lane, and `amount_within_cap` is 0.
+
+**The card.** `node scripts/patrol.ts --write` writes the card, as a first card or the card after this step. It refuses a step that is not a full, agreed reading (`cardWriteRefusal`): the circuit differs from the rule, a field was not read, or a round trip was not measured. A step that closes the lane or blocks the stage is still written, so the card carries the stage the rule gave. The site never writes a card. A card older than 26 hours raises `stale`, which the rule answers with the standard lane at most; for a pool at `unknown` the lane is deep either way, so a stale card changes nothing here, and the pool page shows it as `stale` and `card_fresh` 0.
+
+**Reproducing a judgment.** `node scripts/patrol.ts --check` runs the same step from a terminal and exits 1 when the platform would hold. Each step returns the block and the probe nonce, so `--block <n> --nonce <hex>` reads the same block with the same probe addresses again (an old block needs an archive RPC).
+
+**Limits.**
+
+- **The probe has code.** The probe's address mixes in a random nonce per step, so a token cannot work out the address in advance and treat it kindly. It can still tell a contract from a trader's account, which has no code, and a token that behaves only for accounts without code would pass the round trip.
+- **Code changes, not powers.** A token or implementation whose code changes raises a change. Powers already in the code on the card (a blacklist, a mint, a pause on transfer) are not read; that is why `token_permissions_clear` stays 0.
+- **A beacon proxy is not followed.** A pool or token behind a beacon reads as not read, which holds the card.
+- **The browser.** The judgment runs where the page runs. A visitor can change their own page; the circuit's answer, the card and the patrol script are what anyone can check again.
+
+**On a fork.** A token upgrade made on an anvil fork of X Layer (USD₮0's proxy pointed at a copy of its implementation, between the approval and the swap) raises `token_code_changed`: the next stage is blocked, and the card stops before asking the wallet for the swap. anvil 1.5.1 hangs for good on concurrent storage reads at a past block of a fork, which is what a live step does, so the rehearsal puts a proxy in front of anvil that passes one request at a time.
+
 ## What the circuit leaves out
 
 - **Cap multipliers.** The stage ceilings are fixed (`unknown 0 · probation 0.32 (registered 0.1) · trusted 1 · restricted 0.1 · blocked 0`), but the multiplier inside a ceiling is a number the AI proposes. It never changes the stage, so the circuit decides stages and lanes; the cap enters only as `amount_within_cap`.
@@ -298,7 +348,7 @@ Another 13 lines are trade checks, not patrol steps. The record is young and nar
 - **The AI team.** Which roles are called, and the code floor rules that bound their answer (`finalizePatrolVerdict`: any security role blocking blocks, a missing security opinion or a failed probe turns allow into restrict). The circuit takes the decision after those rules.
 - **When the patrol skips a pool.** A pool whose card is under an operator block is not read at all; a pool whose new reading is blocked, or whose review is deferred, gets the reflex and no AI decision (decision 0). The circuit answers for every input, including combinations the patrol never produces, so whoever builds its inputs puts decision 0 for a pool the patrol skipped.
 - **A pool never seen.** It has no card; the circuit takes it as a card at unknown with no changes. The server's lane agrees for every case above. It would differ only for a card-less pool with a reverted sell, which cannot happen: changes come from comparing a reading with a card.
-- **Chain.** The patrol only judges GIWA Sepolia (chain 91342). The circuit lives on X Layer; the pools it judges do not.
+- **Chain.** The server's patrol judges GIWA Sepolia (chain 91342) pools, which do not live on X Layer. The live judgment in this folder judges an X Layer pool, with the gaps [Live judgment](#live-judgment) lists.
 - **Families added later.** On 2026-11-26 the server's patrol added two V2-style pair families, `joseon_v2` and `naru_v2`, both openable. Circuit 1 knows the three families before that; to it any other family is outside the list and never opens. Covering them takes a new circuit with a new id (Source, below); until then a replay counts their steps apart as a newer rule.
 
 ## Source
