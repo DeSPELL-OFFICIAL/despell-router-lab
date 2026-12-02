@@ -13,6 +13,7 @@ import { judge } from "../src/rule.ts";
 import { cardAfterReading, cardText, LIVE_NONE, parseCard, type Address, type Hash, type PoolCard, type PoolLiveReading } from "../src/patrol/card.ts";
 import { codeHashMatchesCard, diffPoolCard, v3RoundTripFeeBps } from "../src/patrol/diff.ts";
 import {
+  cardWriteRefusal,
   codeFamilyKey,
   holdReason,
   liveJudgmentInput,
@@ -472,6 +473,16 @@ test("the platform also holds what the rule lets through: a field not read, a ro
   assert.equal(judged(trusted, LIVE, [probe("small", 9, false), probe("mid", 9, false), probe("large", null, null)]).platform, "round_trip_unmeasured");
   // The circuit's own hold comes first.
   assert.equal(judged(CARD, LIVE, [probe("small", 9, false), probe("mid", null, true), probe("large", 9, false)]).platform, "lane_closed");
+});
+
+test("patrol --write writes a card only from a step read in full that the circuit judged as the rule did", () => {
+  assert.equal(cardWriteRefusal(null), null);
+  // A closed lane or a blocked stage is the rule's stage for the card, written as the server's patrol writes it.
+  assert.equal(cardWriteRefusal("lane_closed"), null);
+  assert.equal(cardWriteRefusal("next_stage_blocked"), null);
+  assert.match(cardWriteRefusal("circuit_differs") ?? "", /differs/u);
+  assert.match(cardWriteRefusal("not_read") ?? "", /could not be read/u);
+  assert.match(cardWriteRefusal("round_trip_unmeasured") ?? "", /not all measured/u);
 });
 
 test("a probation card's cap: 20 USD₮0 × 0.32 lets 6.4 through, not 6.41", () => {

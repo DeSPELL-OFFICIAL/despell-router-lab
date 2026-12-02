@@ -169,6 +169,25 @@ export function platformHold(step: Pick<LivePatrol, "live" | "numbers">, judgmen
   return null;
 }
 
+/**
+ * Why a patrol step may not become the pool's new card (`patrol.ts --write`), or null when it may. A card is written
+ * only from a step the circuit judged as the rule did, read in full, with all three round trips measured: anything
+ * else would carry an unread field or an unmeasured baseline into the card. A step whose judgment closes the lane or
+ * blocks the stage is written, so the card carries the stage the rule gave, as the server's patrol does.
+ */
+export function cardWriteRefusal(hold: HoldReason | "circuit_differs" | null): string | null {
+  switch (hold) {
+    case "circuit_differs":
+      return "the circuit's judgment differs from the rule's";
+    case "not_read":
+      return "part of the pool could not be read";
+    case "round_trip_unmeasured":
+      return "the round trips were not all measured";
+    default:
+      return null;
+  }
+}
+
 // ── One patrol step ──────────────────────────────────────────────────────────────────────────────────────────────
 
 export type LivePatrol = LiveInput & {

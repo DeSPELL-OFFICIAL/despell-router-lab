@@ -19,6 +19,7 @@ import {
   HOLD_TITLE,
   liveMark,
   MISMATCH_TITLE,
+  newestFailure,
   REFUSED_TITLE,
   UNREACHABLE_TITLE,
   type QueryState,
@@ -180,6 +181,21 @@ describe("checkFromQuery", () => {
     expect(circuitGate(failed.check).state).toBe("hold");
     expect(checkFromQuery(DEPLOYMENT, q({ data: reading(), dataUpdatedAt: 300, failure: "timeout", failureUpdatedAt: 200 })).check.kind).toBe("same");
     expect(checkFromQuery(DEPLOYMENT, q({ failure: "timeout", failureUpdatedAt: 1 })).rejudgeFailed).toBe(false);
+  });
+
+  it("counts a failed re-judge right before a transaction as the newest failure, until a later reading", () => {
+    const query = { reason: "eth_call: HTTP 502", at: 150 };
+    const beforeTx = { reason: "eth_blockNumber: timeout", at: 400 };
+    expect(newestFailure(null, null)).toBeNull();
+    expect(newestFailure(query, null)).toBe(query);
+    expect(newestFailure(query, beforeTx)).toBe(beforeTx);
+    expect(newestFailure(beforeTx, query)).toBe(beforeTx);
+    const failure = newestFailure(null, beforeTx)!;
+    // The page's line follows the card: the reading at 300 is older than the failed re-judge at 400.
+    const shown = checkFromQuery(DEPLOYMENT, q({ data: reading(), dataUpdatedAt: 300, failure: failure.reason, failureUpdatedAt: failure.at }));
+    expect(shown).toEqual({ check: { kind: "unreachable", deployment: DEPLOYMENT, reason: "eth_blockNumber: timeout" }, rejudgeFailed: true });
+    expect(circuitLine(shown.check).status).toBe("X Layer not reached");
+    expect(checkFromQuery(DEPLOYMENT, q({ data: reading(), dataUpdatedAt: 500, failure: failure.reason, failureUpdatedAt: failure.at })).check.kind).toBe("same");
   });
 });
 

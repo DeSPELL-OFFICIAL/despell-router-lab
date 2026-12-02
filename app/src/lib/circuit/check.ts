@@ -56,6 +56,14 @@ export type QueryState = {
   failureUpdatedAt: number;
 };
 
+/** A failure to read X Layer, and when it happened (ms). */
+export type ReadFailure = { reason: string; at: number };
+
+/** The newest of some read failures (the query's own, the last re-judge right before a transaction), or null. */
+export function newestFailure(...failures: (ReadFailure | null)[]): ReadFailure | null {
+  return failures.reduce<ReadFailure | null>((newest, f) => (f !== null && (newest === null || f.at > newest.at) ? f : newest), null);
+}
+
 /**
  * The check from the query that reads the pool. The newest outcome counts: a failure after a reading is
  * "unreachable" (held), never the older reading. `rejudgeFailed` marks a failure that came after an earlier reading.

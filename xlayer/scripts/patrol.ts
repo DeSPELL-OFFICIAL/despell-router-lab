@@ -19,6 +19,7 @@ import { encodeInput, INPUT_COUNT } from "../src/bits.ts";
 import { judgeOnChain, TAPED_OUT, X_LAYER_CHAIN_ID, X_LAYER_PUBLIC_RPC, XLayerReader } from "../src/onchain.ts";
 import { cardAfterReading, cardText, parseCard, type Address, type PoolCard } from "../src/patrol/card.ts";
 import {
+  cardWriteRefusal,
   parseOperatorBlocks,
   platformHold,
   patrolPool,
@@ -144,6 +145,8 @@ async function main(): Promise<void> {
   console.log(`  platform: ${hold === null ? "the trade may go on" : `hold (${hold})`}`);
 
   if (args.includes("--write")) {
+    const refusal = cardWriteRefusal(hold);
+    if (refusal !== null) throw new Error(`not writing the card: ${refusal}`);
     const next = cardAfterReading({
       previous: card,
       pool,

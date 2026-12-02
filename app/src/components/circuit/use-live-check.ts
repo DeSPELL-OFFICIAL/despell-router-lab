@@ -3,7 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 import { DEPLOYMENT, type CircuitDeployment } from "@/lib/circuit/circuit";
-import { checkFromQuery, checkFromReading, circuitGate, UNREACHABLE_TITLE, type CircuitCheck } from "@/lib/circuit/check";
+import { checkFromQuery, checkFromReading, circuitGate, newestFailure, UNREACHABLE_TITLE, type CircuitCheck, type ReadFailure } from "@/lib/circuit/check";
 import { readLive, xLayerJsonRpc, type LivePool, type LiveReading } from "@/lib/circuit/live-judgment";
 import { xLayerClient } from "@/lib/circuit/xlayer-eval";
 import type { ContestGate } from "@/lib/swap/view";
@@ -23,7 +23,8 @@ const readNow = (pool: LivePool, amountRaw: bigint) =>
  * transactions would stop a swap halfway.
  *
  * `recheck` judges the pool again from scratch, for the card to call right before each transaction. Its reading
- * replaces the one on screen, so the page shows the judgment the transaction went out on.
+ * replaces the one on screen, so the page shows the judgment the transaction went out on; when it cannot read X Layer,
+ * that failure is the newest outcome on screen too (X Layer not reached, held) until a later reading.
  */
 export function useLiveCheck(
   pool: LivePool,
@@ -31,8 +32,11 @@ export function useLiveCheck(
 ): { check: CircuitCheck; rejudge: () => void; asking: boolean; rejudgeFailed: boolean; recheck: () => Promise<ContestGate> } {
   const deployment = DEPLOYMENT;
   const queryClient = useQueryClient();
+  const key = liveKey(deployment, pool, amountRaw);
+  const keyText = key.join("|");
+  const [recheckFailure, setRecheckFailure] = useState<(ReadFailure & { key: string }) | null>(null);
   const q = useQuery({
-    queryKey: liveKey(deployment, pool, amountRaw),
+    queryKey: key,
     queryFn: () => readNow(pool, amountRaw),
     retry: 1,
     staleTime: Infinity,
@@ -49,17 +53,23 @@ export function useLiveCheck(
     try {
       reading = await readNow(pool, amountRaw);
     } catch (error) {
-      return { state: "hold", title: UNREACHABLE_TITLE, items: `· ${firstLine(error)}` };
+      const reason = firstLine(error);
+      setRecheckFailure({ key: liveKey(deployment, pool, amountRaw).join("|"), reason, at: Date.now() });
+      return { state: "hold", title: UNREACHABLE_TITLE, items: `· ${reason}` };
     }
     queryClient.setQueryData(liveKey(deployment, pool, amountRaw), reading);
     return circuitGate(checkFromReading(deployment, reading));
   }, [pool, amountRaw, deployment, queryClient]);
+  const failure = newestFailure(
+    q.error ? { reason: firstLine(q.error), at: q.errorUpdatedAt } : null,
+    recheckFailure?.key === keyText ? recheckFailure : null,
+  );
   const { check, rejudgeFailed } = checkFromQuery(deployment, {
     rejudging,
     data: q.data,
     dataUpdatedAt: q.dataUpdatedAt,
-    failure: q.error ? firstLine(q.error) : null,
-    failureUpdatedAt: q.errorUpdatedAt,
+    failure: failure?.reason ?? null,
+    failureUpdatedAt: failure?.at ?? 0,
   });
   return { check, rejudge, asking: check.kind === "checking", rejudgeFailed, recheck };
 }
