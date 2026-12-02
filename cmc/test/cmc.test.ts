@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CmcError, createCmcClient } from "../src/cmc.ts";
-import { cryptoInfoNvda, fakeFetch, rwaQuotesNvda } from "./helpers.ts";
+import { cryptoInfoNvda, fakeFetch, rwaAssetsListStocks, rwaQuotesNvda, rwaQuotesStocks } from "./helpers.ts";
 
 const KEY = "test-key-not-real";
 
@@ -56,4 +56,35 @@ test("a 200 with a non-zero error_code is still an error", async () => {
 
 test("a missing key fails before any request", () => {
   assert.throws(() => createCmcClient({ apiKey: "" }), /CMC_PRO_API_KEY/);
+});
+
+test("RWA assets list asks for stocks by tokenized market cap, key only in the header", async () => {
+  const f = fakeFetch({ "/v5/real-world-assets/assets/list": { body: rwaAssetsListStocks() } });
+  const cmc = createCmcClient({ apiKey: KEY, fetch: f.fetch });
+  const res = await cmc.rwaAssetsList({ assetType: "stock", sort: "tokenized_market_cap", sortDir: "desc", limit: 30 });
+
+  assert.equal(res.data.rwa_assets[0]?.symbol, "NVDA");
+  const q = f.seen[0]!.url.searchParams;
+  assert.equal(q.get("asset_type"), "stock");
+  assert.equal(q.get("sort"), "tokenized_market_cap");
+  assert.equal(q.get("sort_dir"), "desc");
+  assert.equal(q.get("limit"), "30");
+  assert.equal(f.seen[0]!.headers["x-cmc_pro_api_key"], KEY);
+  assert.ok(!f.seen[0]!.url.toString().includes(KEY));
+});
+
+test("RWA assets list refuses a limit the API does not take", () => {
+  const cmc = createCmcClient({ apiKey: KEY, fetch: fakeFetch({}).fetch });
+  assert.throws(() => cmc.rwaAssetsList({ limit: 251 }), /1 to 250/);
+  assert.throws(() => cmc.rwaAssetsList({ limit: 0 }), /1 to 250/);
+});
+
+test("RWA quotes can ask for several assets by id in one call", async () => {
+  const f = fakeFetch({ "/v5/real-world-assets/quotes/latest": { body: rwaQuotesStocks() } });
+  const cmc = createCmcClient({ apiKey: KEY, fetch: f.fetch });
+  await cmc.rwaQuotesLatest({ rwaIds: [2, 7, 11] });
+
+  assert.equal(f.seen[0]!.url.searchParams.get("rwa_id"), "2,7,11");
+  assert.equal(f.seen[0]!.url.searchParams.get("symbol"), null);
+  assert.throws(() => cmc.rwaQuotesLatest({ rwaIds: [] }), /at least one/);
 });

@@ -1,0 +1,80 @@
+{
+ "data": {
+  "total_size": 4812,
+  "has_more": true,
+  "rwa_assets": [
+   {
+    "name": "Nvidia Corp",
+    "symbol": "NVDA",
+    "slug": "nvidia",
+    "rwa_id": 2,
+    "asset_type": "stock",
+    "rwa_rank": 3,
+    "has_tokens": true,
+    "average_tokenized_price": 151.40420421583133,
+    "tokenized_market_cap": 423015926.77324754,
+    "tokenized_volume_24h": 167065271.39950302,
+    "last_updated": "2026-12-02T16:44:11.000Z"
+   },
+   {
+    "name": "Tesla, Inc.",
+    "symbol": "TSLA",
+    "slug": "tesla",
+    "rwa_id": 14,
+    "asset_type": "stock",
+    "rwa_rank": 10,
+    "has_tokens": true,
+    "average_tokenized_price": 422.3301168276047,
+    "tokenized_market_cap": 124374538.16004832,
+    "tokenized_volume_24h": 39512600.30165547,
+    "last_updated": "2026-12-02T16:44:11.000Z"
+   },
+   {
+    "name": "Honeywell International Inc",
+    "symbol": "HON",
+    "slug": "honeywell",
+    "rwa_id": null,
+    "asset_type": "stock",
+    "rwa_rank": 227,
+    "has_tokens": null,
+    "average_tokenized_price": 235.58966813190696,
+    "tokenized_market_cap": 52472902.69030025,
+    "tokenized_volume_24h": 445972.0320832,
+    "last_updated": "2026-06-29T09:37:52.000Z"
+   },
+   {
+    "name": "Nebius Group N.V.",
+    "symbol": "NBIS",
+    "slug": "nebius-group-n-v",
+    "rwa_id": 254,
+    "asset_type": "stock",
+    "rwa_rank": 467,
+    "has_tokens": true,
+    "average_tokenized_price": 100.09757076761173,
+    "tokenized_market_cap": 43736215.34104099,
+    "tokenized_volume_24h": 9790187.69067417,
+    "last_updated": "2026-12-02T16:44:11.000Z"
+   },
+   {
+    "name": "CEA Industries Inc.",
+    "symbol": "BNC",
+    "slug": "cea-industries-inc",
+    "rwa_id": 3066,
+    "asset_type": "stock",
+    "rwa_rank": 3677,
+    "has_tokens": true,
+    "average_tokenized_price": 3.043010078918114,
+    "tokenized_market_cap": 25176568.59617638,
+    "tokenized_volume_24h": 12214788.64941283,
+    "last_updated": "2026-12-02T16:44:11.000Z"
+   }
+  ]
+ },
+ "status": {
+  "timestamp": "2026-12-02T16:45:11.743Z",
+  "error_code": "0",
+  "error_message": "",
+  "elapsed": 11,
+  "credit_count": 1
+ }
+}

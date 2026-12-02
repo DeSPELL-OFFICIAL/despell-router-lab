@@ -1,0 +1,172 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LoadScreenOptions, PickableStock, WrapperScreen } from "@despell-lab/cmc";
+
+const stock = (symbol: string, rwaId: number, evmWrappers: number): PickableStock => ({
+  rwaId,
+  symbol,
+  name: `${symbol} Inc`,
+  tokenizedMarketCapUsd: 1e8 / rwaId,
+  evmWrappers,
+  issuers: 4,
+});
+
+let stocks: PickableStock[];
+const listPickableStocks = vi.fn<(opts: unknown) => Promise<{ stocks: PickableStock[]; listedAt: string }>>(async () => ({
+  stocks,
+  listedAt: "2026-12-02T16:45:11.743Z",
+}));
+const loadWrapperScreen = vi.fn(async (opts: LoadScreenOptions): Promise<WrapperScreen> => ({
+  asset: { rwaId: opts.rwaId!, symbol: opts.symbol, name: `${opts.symbol} Inc` },
+  spendUsd: opts.spendUsd!,
+  referencePriceUsd: 100,
+  pricesAsOf: "2026-12-02T16:45:00.000Z",
+  quotedAt: "2026-12-02T16:45:20.000Z",
+  incomplete: 0,
+  noBest: null,
+  rows: [],
+  folded: [],
+}));
+
+vi.mock("@despell-lab/cmc", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@despell-lab/cmc")>();
+  return {
+    ...real,
+    listPickableStocks: (o: unknown) => listPickableStocks(o as never),
+    loadWrapperScreen: (o: LoadScreenOptions) => loadWrapperScreen(o),
+  };
+});
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.stubEnv("CMC_PRO_API_KEY", "test-key-not-real");
+  vi.stubEnv("LIFI_API_KEY", "");
+  vi.stubEnv("DESPELL_MCP_URL", "");
+  stocks = [stock("NVDA", 2, 13), stock("TSLA", 14, 15), stock("NBIS", 254, 3)];
+  listPickableStocks.mockClear();
+  loadWrapperScreen.mockClear();
+  vi.spyOn(console, "info").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const load = async () => (await import("./cmc-screen")).getWrapperScreen;
+
+describe("getWrapperScreen", () => {
+  it("without a symbol, measures the first listed stock, by its CMC id", async () => {
+    const get = await load();
+    const r = await get();
+    expect(r.kind).toBe("screen");
+    if (r.kind !== "screen") return;
+    expect(r.stock.symbol).toBe("NVDA");
+    expect(r.stocks.map((s) => s.symbol)).toEqual(["NVDA", "TSLA", "NBIS"]);
+    expect(loadWrapperScreen).toHaveBeenCalledTimes(1);
+    expect(loadWrapperScreen.mock.calls[0]![0]).toMatchObject({ symbol: "NVDA", rwaId: 2, spendUsd: 100 });
+  });
+
+  it("the default follows CoinMarketCap's list, not a fixed ticker", async () => {
+    stocks = [stock("TSLA", 14, 15), stock("NVDA", 2, 13)];
+    const r = await (await load())();
+    expect(r.kind === "screen" && r.stock.symbol).toBe("TSLA");
+  });
+
+  it("measures the picked stock, any case", async () => {
+    const r = await (await load())(" tsla ");
+    expect(r.kind === "screen" && r.screen.asset.symbol).toBe("TSLA");
+    expect(loadWrapperScreen.mock.calls[0]![0]).toMatchObject({ symbol: "TSLA", rwaId: 14 });
+  });
+
+  it("a symbol outside the list is not measured", async () => {
+    const get = await load();
+    for (const s of ["AAPL", "x".repeat(200), "NVDA;DROP"]) {
+      const r = await get(s);
+      expect(r.kind).toBe("unknown_symbol");
+      if (r.kind === "unknown_symbol") {
+        expect(r.symbol.length).toBeLessThanOrEqual(16);
+        expect(r.stocks).toHaveLength(3);
+      }
+    }
+    expect(loadWrapperScreen).not.toHaveBeenCalled();
+  });
+
+  it("keeps one screen per stock and the list for every view", async () => {
+    const get = await load();
+    await get("NVDA");
+    await get("NVDA");
+    await get("TSLA");
+    await get();
+    expect(loadWrapperScreen.mock.calls.map((c) => c[0].symbol)).toEqual(["NVDA", "TSLA"]);
+    expect(listPickableStocks).toHaveBeenCalledTimes(1);
+  });
+
+  it("without a LI.FI key, stops measuring new stocks once 70 quotes are reserved, and says when it can", async () => {
+    stocks = [stock("A", 1, 30), stock("B", 2, 30), stock("C", 3, 30), stock("D", 4, 10)];
+    const get = await load();
+    expect((await get("A")).kind).toBe("screen");
+    expect((await get("B")).kind).toBe("screen");
+    const c = await get("C");
+    expect(c.kind).toBe("busy");
+    if (c.kind === "busy") {
+      expect(c.stock.symbol).toBe("C");
+      expect(Date.parse(c.opensAt) - Date.now()).toBeGreaterThan(110 * 60_000);
+    }
+    // A smaller stock still fits; the measured ones are still shown.
+    expect((await get("D")).kind).toBe("screen");
+    expect((await get("A")).kind).toBe("screen");
+    expect(loadWrapperScreen.mock.calls.map((x) => x[0].symbol)).toEqual(["A", "B", "D"]);
+  });
+
+  it("with a LI.FI key, the budget is per minute", async () => {
+    vi.stubEnv("LIFI_API_KEY", "lifi-test-key-not-real");
+    stocks = [stock("A", 1, 50), stock("B", 2, 50)];
+    const get = await load();
+    expect((await get("A")).kind).toBe("screen");
+    const b = await get("B");
+    expect(b.kind).toBe("busy");
+    if (b.kind === "busy") expect(Date.parse(b.opensAt) - Date.now()).toBeLessThanOrEqual(60_000);
+  });
+
+  it("counts the CoinMarketCap calls, credits and LI.FI quotes a measurement made", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        if (url.hostname === "li.quest") return new Response(JSON.stringify({ message: "No available quotes" }), { status: 404 });
+        return new Response(JSON.stringify({ data: { rwa_assets: [] }, status: { timestamp: "t", error_code: "0", error_message: "", elapsed: 1, credit_count: 1 } }));
+      }),
+    );
+    loadWrapperScreen.mockImplementationOnce(async (opts) => {
+      await opts.cmc.rwaQuotesLatest({ rwaId: opts.rwaId! });
+      await opts.cmc.rwaQuotesLatest({ rwaId: opts.rwaId! });
+      for (const tokenAddress of ["0x0000000000000000000000000000000000000001", "0x0000000000000000000000000000000000000002"]) {
+        await opts.quoter({ chainId: 8453, tokenAddress, spendUsd: 100 }).catch(() => null);
+      }
+      return { asset: { rwaId: 2, symbol: "NVDA", name: "Nvidia" }, spendUsd: 100, referencePriceUsd: 1, pricesAsOf: "", quotedAt: "", incomplete: 0, noBest: null, rows: [], folded: [] };
+    });
+    const r = await (await load())("NVDA");
+    expect(r.kind === "screen" && r.cost).toEqual({ cmcCalls: 2, cmcCredits: 2, lifiQuotes: 2 });
+  });
+
+  it("a failed stock list is an error with nothing to pick", async () => {
+    listPickableStocks.mockRejectedValueOnce(new Error("CoinMarketCap error 1002"));
+    const r = await (await load())();
+    expect(r).toEqual({ kind: "error", stocks: null });
+  });
+
+  it("a failed measurement still offers the other stocks", async () => {
+    loadWrapperScreen.mockRejectedValueOnce(new Error("CoinMarketCap error 500"));
+    const r = await (await load())("TSLA");
+    expect(r.kind).toBe("error");
+    expect(r.kind === "error" && r.stocks?.map((s) => s.symbol)).toEqual(["NVDA", "TSLA", "NBIS"]);
+  });
+
+  it("asks for setup before calling anyone", async () => {
+    vi.stubEnv("CMC_PRO_API_KEY", "");
+    expect((await (await load())()).kind).toBe("setup");
+    expect(listPickableStocks).not.toHaveBeenCalled();
+  });
+});

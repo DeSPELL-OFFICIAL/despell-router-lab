@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { CmcEnvelope, CryptoInfoData, RwaQuotesLatestData } from "../src/cmc.ts";
+import type { CmcEnvelope, CryptoInfoData, RwaAssetsListData, RwaQuotesLatestData } from "../src/cmc.ts";
 import type { LifiQuoteResponse } from "../src/lifi.ts";
 
 const dir = new URL("./fixtures/", import.meta.url);
@@ -8,6 +8,14 @@ const load = <T>(name: string): T => JSON.parse(readFileSync(new URL(name, dir),
 /** Recorded CMC responses (2026-11-25T17:09Z), trimmed to the fields we read. */
 export const rwaQuotesNvda = () => load<CmcEnvelope<RwaQuotesLatestData>>("cmc-rwa-quotes-latest-nvda.json");
 export const cryptoInfoNvda = () => load<CmcEnvelope<CryptoInfoData>>("cmc-crypto-info-nvda.json");
+/**
+ * Recorded CMC responses (2026-12-02T16:45Z) for the stock picker, trimmed to five
+ * stocks from the top 30 by tokenized market cap: NVDA, TSLA, HON (has_tokens null),
+ * NBIS (3 quotable wrappers) and BNC (1 quotable wrapper).
+ */
+export const rwaAssetsListStocks = () => load<CmcEnvelope<RwaAssetsListData>>("cmc-rwa-assets-list-stocks.json");
+export const rwaQuotesStocks = () => load<CmcEnvelope<RwaQuotesLatestData>>("cmc-rwa-quotes-latest-stocks.json");
+export const cryptoInfoStocks = () => load<CmcEnvelope<CryptoInfoData>>("cmc-crypto-info-stocks.json");
 /** Recorded LI.FI quote: 100 USDC -> NVDAx on Ethereum (2026-11-25T17:06Z). */
 export const lifiQuoteNvdax = () => load<LifiQuoteResponse>("lifi-quote-usdc-nvdax-ethereum.json");
 

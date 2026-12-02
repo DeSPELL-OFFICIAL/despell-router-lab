@@ -5,16 +5,28 @@ import { getContest } from "@/lib/contests";
 import { CMC_SPEND_USD } from "@/lib/cmc-env";
 import { getWrapperScreen } from "@/lib/cmc-screen";
 import { isOpen } from "@/lib/open-tracks";
+import { StockPicker } from "./stock-picker";
 import { WrapperList } from "./wrapper-list";
 import "./cmc.css";
 
 export const metadata: Metadata = isOpen("cmc") ? { title: "CoinMarketCap API" } : {};
 
-export default async function Page() {
+const timeUtc = (iso: string) => {
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? "a little later" : `${new Date(t).toISOString().slice(11, 16)} UTC`;
+};
+
+export default async function Page(props: PageProps<"/cmc">) {
   if (!isOpen("cmc")) notFound();
   await connection(); // prices are measured per request (through a shared cache), never at build time
   const c = getContest("cmc");
-  const measured = await getWrapperScreen();
+  const raw = (await props.searchParams).symbol;
+  // ?symbol=A&symbol=B: the first one counts.
+  const symbol = Array.isArray(raw) ? raw[0] : raw;
+  const measured = await getWrapperScreen(symbol);
+
+  const stocks = "stocks" in measured ? measured.stocks : null;
+  const current = measured.kind === "screen" || measured.kind === "busy" ? measured.stock.symbol : null;
 
   return (
     <main className="lab-main lab-narrow cmc-main">
@@ -23,16 +35,40 @@ export default async function Page() {
         Same stock, many tokens. <em>Which one gives you the most for $100?</em>
       </h1>
       <p className="lab-lede">
-        CoinMarketCap&apos;s RWA data lists every tokenized NVIDIA wrapper and its issuer. Each one is quoted for {CMC_SPEND_USD} USDC on its
-        own chain, and ranked by the stock you actually end up holding after the price gap and the route&apos;s gas and fees. Buying opens
-        the same trade as a DeSpell card, where you sign with your own wallet.
+        Pick a stock. CoinMarketCap&apos;s RWA data lists every tokenized wrapper of it and its issuer. Each one is quoted for {CMC_SPEND_USD}{" "}
+        USDC on its own chain, and ranked by the stock you actually end up holding after the price gap and the route&apos;s gas and fees.
+        Buying opens the same trade as a DeSpell card, where you sign with your own wallet.
       </p>
+
+      {stocks && stocks.length > 0 && <StockPicker stocks={stocks} current={current} />}
 
       {measured.kind === "setup" && (
         <div className="ds-sum is-plain" role="status">
           <div className="ds-sum-head">
             <span className="ds-sum-mark">i</span>
             <span className="ds-sum-title">{measured.message}</span>
+          </div>
+        </div>
+      )}
+      {measured.kind === "unknown_symbol" && (
+        <div className="ds-sum is-plain" role="status" data-state="unknown-symbol">
+          <div className="ds-sum-head">
+            <span className="ds-sum-mark">i</span>
+            <span className="ds-sum-title">
+              {measured.symbol ? <b>{measured.symbol}</b> : "That"} is not one of the stocks listed here: tokenized stocks on CoinMarketCap with two or more
+              wrappers on an EVM chain. Pick one above.
+            </span>
+          </div>
+        </div>
+      )}
+      {measured.kind === "busy" && (
+        <div className="ds-sum is-partial" role="status" data-state="busy">
+          <div className="ds-sum-head">
+            <span className="ds-sum-mark">!</span>
+            <span className="ds-sum-title">
+              Ranking {measured.stock.symbol} needs {measured.stock.evmWrappers} route quotes, and this server has used its share of LI.FI&apos;s quote limit for
+              now. Try it after {timeUtc(measured.opensAt)}, or pick a stock measured in the last few minutes.
+            </span>
           </div>
         </div>
       )}
@@ -50,6 +86,7 @@ export default async function Page() {
           connectorHost={measured.target.host}
           production={measured.target.production}
           backingOffUntil={measured.backingOffUntil}
+          cost={measured.cost}
         />
       )}
     </main>

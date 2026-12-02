@@ -1,7 +1,9 @@
-// Minimal CoinMarketCap Pro API client for the two calls this module needs.
+// Minimal CoinMarketCap Pro API client for the calls this module needs.
 // Shapes follow the official reference:
+//   GET /v5/real-world-assets/assets/list
 //   GET /v5/real-world-assets/quotes/latest
 //   GET /v2/cryptocurrency/info
+// All three are on every plan from Basic up.
 // The API key is read by the caller (from the CMC_PRO_API_KEY environment
 // variable) and only ever travels in the X-CMC_PRO_API_KEY header.
 
@@ -50,6 +52,38 @@ export interface RwaAssetQuote {
 
 export interface RwaQuotesLatestData {
   rwa_assets: RwaAssetQuote[];
+}
+
+export type RwaAssetType = RwaAssetQuote["asset_type"];
+
+/** One entry of /v5/real-world-assets/assets/list. Its `quotes[]` are per convert currency, not tokens. */
+export interface RwaListedAsset {
+  rwa_id: number;
+  name: string;
+  symbol: string;
+  slug: string;
+  asset_type: RwaAssetType;
+  rwa_rank: number;
+  /** CMC returns null for some assets; only `true` means it has tokens. */
+  has_tokens: boolean | null;
+  average_tokenized_price: number | null;
+  tokenized_market_cap: number | null;
+  tokenized_volume_24h: number | null;
+  last_updated: string;
+}
+
+export interface RwaAssetsListData {
+  total_size: number;
+  has_more: boolean;
+  rwa_assets: RwaListedAsset[];
+}
+
+export interface RwaAssetsListParams {
+  assetType?: RwaAssetType;
+  sort?: "rwa_rank" | "tokenized_market_cap" | "tokenized_volume_24h" | "average_tokenized_price" | "symbol";
+  sortDir?: "asc" | "desc";
+  /** 1 to 250 (the API's maximum). */
+  limit?: number;
 }
 
 export interface CryptoContractAddress {
@@ -101,7 +135,9 @@ export interface CmcResult<T> {
 }
 
 export interface CmcClient {
-  rwaQuotesLatest(params: { symbol?: string; rwaId?: number; slug?: string }): Promise<CmcResult<RwaQuotesLatestData>>;
+  /** One of the identifiers; `rwaIds` asks for several assets in one call (1 credit per 250). */
+  rwaQuotesLatest(params: { symbol?: string; rwaId?: number; rwaIds?: number[]; slug?: string }): Promise<CmcResult<RwaQuotesLatestData>>;
+  rwaAssetsList(params: RwaAssetsListParams): Promise<CmcResult<RwaAssetsListData>>;
   cryptoInfo(ids: number[]): Promise<CmcResult<CryptoInfoData>>;
 }
 
@@ -132,11 +168,23 @@ export function createCmcClient(options: CmcClientOptions): CmcClient {
   return {
     rwaQuotesLatest(params) {
       const q: Record<string, string> = {};
-      if (params.rwaId != null) q.rwa_id = String(params.rwaId);
+      if (params.rwaIds) {
+        if (params.rwaIds.length === 0) throw new Error("rwaQuotesLatest needs at least one rwa id");
+        q.rwa_id = params.rwaIds.join(",");
+      } else if (params.rwaId != null) q.rwa_id = String(params.rwaId);
       else if (params.slug) q.rwa_slug = params.slug;
       else if (params.symbol) q.symbol = params.symbol;
       else throw new Error("rwaQuotesLatest needs symbol, rwaId or slug");
       return get<RwaQuotesLatestData>("/v5/real-world-assets/quotes/latest", q);
+    },
+    rwaAssetsList(params) {
+      const limit = params.limit ?? 100;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 250) throw new Error(`limit must be a whole number from 1 to 250, got ${limit}`);
+      const q: Record<string, string> = { limit: String(limit) };
+      if (params.assetType) q.asset_type = params.assetType;
+      if (params.sort) q.sort = params.sort;
+      if (params.sortDir) q.sort_dir = params.sortDir;
+      return get<RwaAssetsListData>("/v5/real-world-assets/assets/list", q);
     },
     cryptoInfo(ids) {
       if (ids.length === 0) throw new Error("cryptoInfo needs at least one id");

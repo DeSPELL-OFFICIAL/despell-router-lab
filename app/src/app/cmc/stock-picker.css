@@ -1,0 +1,25 @@
+/* /cmc stock picker. Colours come only from tokens.css. */
+
+.cmc-picker { display: flex; flex-direction: column; gap: 10px; width: 560px; max-width: 100%; }
+.cmc-picker-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.cmc-chip {
+  display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px;
+  border-radius: 999px; border: 1px solid var(--ds-line-4); background: var(--ds-tint-1);
+  color: var(--ds-fg-chip); font-size: var(--ds-text-sm); font-weight: var(--ds-weight-medium); text-decoration: none;
+}
+.cmc-chip:hover { border-color: var(--ds-line-hover); color: var(--ds-fg-bright); }
+.cmc-chip:focus-visible { outline: 2px solid var(--ds-accent-ink); outline-offset: 2px; }
+.cmc-chip.is-on { border-color: var(--ds-accent-a40); background: var(--ds-accent-a14); color: var(--ds-fg-bright); }
+
+.cmc-picker-form { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.cmc-picker-label { font-size: var(--ds-text-sm); color: var(--ds-fg-dim); }
+.cmc-select {
+  min-height: 36px; min-width: 0; padding: 0 10px; border-radius: var(--ds-r-md);
+  border: 1px solid var(--ds-line-4); background: var(--ds-surface); color: var(--ds-fg); font: inherit; font-size: var(--ds-text-sm);
+}
+.cmc-select:focus-visible { outline: 2px solid var(--ds-accent-ink); outline-offset: 2px; }
+
+@media (max-width: 640px) {
+  .cmc-picker-form { grid-template-columns: minmax(0, 1fr) auto; }
+  .cmc-picker-label { grid-column: 1 / -1; }
+}
