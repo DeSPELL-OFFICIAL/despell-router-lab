@@ -32,6 +32,8 @@ export type SwapCardProps = {
   /**
    * The contest's check, run again right before each transaction (approval and swap) is simulated and sent. Anything
    * but "ok", or a failed read, stops signing before the wallet is asked. `gate` must stay "ok" meanwhile too.
+   * The function passed at that moment is the one asked, so it may change between renders; taking it away while the
+   * card signs stops signing.
    */
   recheckGate?: () => Promise<ContestGate>;
   /** Cancel closes the card. Leave it out while another card is signing. */

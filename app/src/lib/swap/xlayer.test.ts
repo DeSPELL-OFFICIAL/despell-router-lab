@@ -18,7 +18,7 @@ import { canSign } from "@/components/sign-card/sign-card";
 import { wethWithdrawalEvent } from "./abi";
 import { BASE_SEPOLIA, GIWA_SEPOLIA, maxAmountIn, nativeCoin, SWAP_CHAINS, swapChain, targets, tokenIn, wrappedNative, X_LAYER_ID, X_LAYER_SWAP } from "./chains";
 import { decodePlan } from "./decode";
-import { freshCheckFor } from "./fresh-check";
+import { freshCheckFor, RECHECK_GATE_GONE, type RecheckGate } from "./fresh-check";
 import { buildPlan, type Quote, type SwapPlan, type WalletState } from "./plan";
 import { readQuote, receivedFromReceipt, simulatePlan, type Simulation } from "./read";
 import { runSigning, type SignDeps } from "./sign-loop";
@@ -322,7 +322,7 @@ describe("the page's check, read again before each transaction", () => {
       reads += 1;
       return { state: "ok" };
     };
-    const { d, sent } = deps(freshCheckFor(gate, undefined));
+    const { d, sent } = deps(freshCheckFor(() => gate, undefined));
     expect((await runSigning(plan, d)).kind).toBe("done");
     expect(reads).toBe(2);
     expect(sent).toHaveLength(2);
@@ -330,16 +330,16 @@ describe("the page's check, read again before each transaction", () => {
 
   it("stops before the swap when it holds after the approval", async () => {
     const answers: ContestGate[] = [{ state: "ok" }, { state: "hold", title: "Pool judgment: next blocked" }];
-    const { d, sent } = deps(freshCheckFor(async () => answers.shift()!, undefined));
+    const { d, sent } = deps(freshCheckFor(() => async () => answers.shift()!, undefined));
     expect(await runSigning(plan, d)).toEqual({ kind: "stopped", step: 1, reason: "held: Pool judgment: next blocked" });
     expect(sent).toHaveLength(1);
   });
 
   it("stops before the first transaction while it is still pending, or when it cannot be read", async () => {
-    const pending = deps(freshCheckFor(async () => ({ state: "pending", label: "the circuit" }), undefined));
+    const pending = deps(freshCheckFor(() => async () => ({ state: "pending", label: "the circuit" }), undefined));
     expect(await runSigning(plan, pending.d)).toEqual({ kind: "stopped", step: 0, reason: "waiting for the circuit" });
     expect(pending.sent).toHaveLength(0);
-    const failing = deps(freshCheckFor(async () => Promise.reject(new Error("X Layer did not answer")), undefined));
+    const failing = deps(freshCheckFor(() => async () => Promise.reject(new Error("X Layer did not answer")), undefined));
     const r = await runSigning(plan, failing.d);
     expect(r).toMatchObject({ kind: "stopped", step: 0 });
     if (r.kind === "stopped") expect(r.reason).toContain("X Layer did not answer");
@@ -349,14 +349,44 @@ describe("the page's check, read again before each transaction", () => {
   it("runs the pool check after an open gate, and neither when the page gave none", async () => {
     const order: string[] = [];
     const both = freshCheckFor(
-      async () => (order.push("gate"), { state: "ok" }),
+      () => async () => (order.push("gate"), { state: "ok" }),
       async () => (order.push("pools"), "test pool A was left out of the route"),
     );
     expect(await both!()).toBe("test pool A was left out of the route");
     expect(order).toEqual(["gate", "pools"]);
-    const held = freshCheckFor(async () => ({ state: "hold", title: "held" }), async () => (order.push("pools again"), null));
+    const held = freshCheckFor(() => async () => ({ state: "hold", title: "held" }), async () => (order.push("pools again"), null));
     expect(await held!()).toBe("held: held");
     expect(order).not.toContain("pools again");
-    expect(freshCheckFor(undefined, undefined)).toBeUndefined();
+    expect(freshCheckFor(() => undefined, undefined)).toBeUndefined();
+  });
+
+  // The page may hand the card a new function while it signs (a re-render with a new closure). The swap must be
+  // checked with that one, not with the one the run started with.
+  it("asks the page's latest function before each transaction", async () => {
+    const asked: string[] = [];
+    let current: RecheckGate = async () => (asked.push("first"), { state: "ok" });
+    const d = deps(freshCheckFor(() => current, undefined));
+    const send = d.d.send;
+    d.d.send = async (tx) => {
+      const hash = await send(tx);
+      current = async () => (asked.push("second"), { state: "hold", title: "Pool judgment: next blocked" });
+      return hash;
+    };
+    expect(await runSigning(plan, d.d)).toEqual({ kind: "stopped", step: 1, reason: "held: Pool judgment: next blocked" });
+    expect(asked).toEqual(["first", "second"]);
+    expect(d.sent).toHaveLength(1);
+  });
+
+  it("stops when the page took its check away after the approval", async () => {
+    let current: RecheckGate | undefined = async () => ({ state: "ok" });
+    const d = deps(freshCheckFor(() => current, undefined));
+    const send = d.d.send;
+    d.d.send = async (tx) => {
+      const hash = await send(tx);
+      current = undefined;
+      return hash;
+    };
+    expect(await runSigning(plan, d.d)).toEqual({ kind: "stopped", step: 1, reason: RECHECK_GATE_GONE });
+    expect(d.sent).toHaveLength(1);
   });
 });
