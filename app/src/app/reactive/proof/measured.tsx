@@ -15,6 +15,7 @@ import {
   type TxRef,
 } from "@/lib/reflex";
 import styles from "./measured.module.css";
+import { PlatformMeasured } from "./platform-measured";
 
 
 const STATUS_TONE: Record<number, string> = { 0: styles.isOpen, 1: styles.isNarrow, 2: styles.isNarrow, 3: styles.isBlocked };
@@ -128,9 +129,9 @@ function JournalItem({ j, open }: { j: JournalEntry; open: boolean }) {
 }
 
 /*
-  The first contracts' record, before the platform: one hook, PoolReflex and
-  PoolGuard, measured on testnets with every transaction linked. Fixed at
-  build time; only the "Mark now" column reads PoolGuard live.
+  Two fixed records, measured on testnets with every transaction linked: this
+  platform's at its deployment, then the first contracts' before it (one hook,
+  PoolReflex and PoolGuard). Only the "Mark now" column reads PoolGuard live.
 */
 export async function Measured() {
   const page = reflexPage;
@@ -149,9 +150,20 @@ export async function Measured() {
           Measured
         </h2>
         <p className={styles.note}>
-          The first contracts, before this platform: a fee change on a hook, a reaction on Reactive Lasna and a mark on
-          PoolGuard, timed run by run on testnets with every transaction linked. These numbers are fixed; the list above is read
-          from the chain.
+          Timed run by run on testnets, with every transaction linked. These numbers are fixed; the history above is read from
+          the chain.
+        </p>
+      </header>
+
+      <PlatformMeasured />
+
+      <section aria-labelledby="first-h" className={styles.section}>
+        <h3 id="first-h" className={styles.h3}>
+          The first contracts, before this platform
+        </h3>
+        <p className={styles.note}>
+          A fee change on one hook, a reaction on Reactive Lasna and a mark on PoolGuard: the same reflex, before pools could be
+          opened by anyone. The sections below are theirs.
         </p>
         <dl className={styles.meta}>
           <div>
@@ -175,7 +187,7 @@ export async function Measured() {
             <dd>{utc(page.measuredAt)}</dd>
           </div>
         </dl>
-      </header>
+      </section>
 
       <section aria-labelledby="glance-h" className={styles.section}>
         <h3 id="glance-h" className={styles.h3}>

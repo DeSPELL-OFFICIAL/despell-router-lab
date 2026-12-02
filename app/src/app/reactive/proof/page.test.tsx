@@ -2,6 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TookLine } from "@/components/reactive/bits";
 import { HistoryView } from "@/components/reactive/history-view";
+import { platformLatency } from "@/lib/reactive/latency-record";
+import { PlatformMeasured } from "./platform-measured";
 import type { History } from "@/lib/reactive/history";
 
 const fetchSpy = vi.fn(async () => {
@@ -79,3 +81,27 @@ describe("/reactive/proof", () => {
     expect(fork.match(/>Simulated</gu)).toHaveLength(3);
   });
 });
+
+describe("the platform's measured record on /reactive/proof", () => {
+  it("shows every change of the deployment's record with its three transactions, and no Simulated", () => {
+    const out = renderToStaticMarkup(<PlatformMeasured />);
+    const n = platformLatency.runs.length;
+    expect(out).toContain("This platform, at its deployment");
+    expect(out.match(/<tr>/gu)).toHaveLength(n + 1);
+    for (const r of platformLatency.runs) {
+      expect(out).toContain(`https://sepolia.basescan.org/tx/${r.feeTx}`);
+      expect(out).toContain(`https://lasna.reactscan.net/tx/${r.reactionTx}`);
+      expect(out).toContain(`https://sepolia.basescan.org/tx/${r.markTx}`);
+    }
+    expect(out).toContain(`${platformLatency.summary.medianSeconds} s`);
+    expect(out).toContain("opened at 0.05%");
+    expect(out).not.toContain("Simulated");
+  });
+
+  it("says how many changes were not marked when some were", () => {
+    const out = renderToStaticMarkup(<PlatformMeasured record={{ ...platformLatency, summary: { ...platformLatency.summary, reported: 14, missing: 1 } }} />);
+    expect(out).toContain("1 not marked");
+    expect(out).not.toContain("none missing");
+  });
+});
+

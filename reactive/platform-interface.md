@@ -24,8 +24,9 @@ The first version (one owner, one test pool: `src/DynamicFeeHook.sol`, `reflex/s
 | `WatchTank` | Base Sepolia | [`src/platform/WatchTank.sol`](src/platform/WatchTank.sol) | Turns the watch fees into callback reserves and lREACT |
 | `PoolReflexV2` | Reactive Lasna | [`reflex/src/platform/PoolReflexV2.sol`](reflex/src/platform/PoolReflexV2.sol) | Subscribes to the hook's `FeeUpdated` and requests the mark |
 
-Addresses: in [`deployments/platform-base-sepolia.json`](deployments) once deployed, with the deployment
-transactions, the settings read back from the chains, the wiring checks and the first visit (see [Records](#records)).
+Addresses: in [`deployments/platform-base-sepolia.json`](deployments/platform-base-sepolia.json) (deployed
+2026-12-02 from commit `031e6d3`), with the deployment transactions, the settings read back from the chains, the wiring
+checks and the first visit (see [Records](#records)).
 
 Uniswap's own contracts the app calls directly (Base Sepolia, [deployments](https://docs.uniswap.org/contracts/v4/deployments)):
 PoolManager `0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408`, PositionManager `0x4B2C77d209D3405F41a037Ec6c77F7F5b8e2ca80`,
@@ -419,14 +420,21 @@ both while the contract owes anything ([economy](https://dev.reactive.network/ec
 
 Measured on the first version (same `react` shape, one subscription, one callback): one change cost 0.012937 lREACT on
 Lasna at the gas price of the day; PoolReflexV2's `react` adds the change number, so this version is counted at about
-0.0133 lREACT. The callback cost 0.00000093 ETH on Base Sepolia.
+0.0133 lREACT.
+
+Measured on this deployment (2026-12-02, 15 changes, [record](deployments/platform-latency-base-sepolia.json)):
+PoolReflexV2 received 0.15 + 3 × 0.095 lREACT and holds 0.2398, so a change cost 0.0130 lREACT. PoolGuardV2's reserve
+at the proxy received 0.0002 + 3 × 0.00005 ETH and holds 0.000143, so a callback cost 0.0000138 ETH. Most of that is
+the L1 data fee of the callback transaction (0.000014 to 0.00002 ETH in its receipts); the L2 gas is 0.00000085 ETH, the
+0.00000093 the first version counted.
 
 | Per change | In | Out | Margin |
 | --- | --- | --- | --- |
-| PoolReflexV2 (lREACT) | 95% × 0.0002 ETH × 100 = 0.019 | 0.0133 × k | covers k ≤ 1.43 |
-| PoolGuardV2 (ETH) | 5% × 0.0002 = 0.00001 | 0.00000093 × g | covers g ≤ 10.8 |
+| PoolReflexV2 (lREACT) | 95% × 0.0002 ETH × 100 = 0.019 | 0.0130 × k | covers k ≤ 1.46 |
+| PoolGuardV2 (ETH) | 5% × 0.0002 = 0.00001 | 0.0000138 × g | short: covers g ≤ 0.72 |
 
-`k` is Lasna's gas price over the measured one, `g` the same for the callback on Base Sepolia.
+`k` is Lasna's gas price over the measured one, `g` the same for the callback's cost on Base Sepolia (mostly the L1
+data fee, which follows Ethereum Sepolia's blob and gas prices).
 
 When the fee is short (k > 1.43), PoolReflexV2 runs on its starting fund and on what the operator adds:
 
@@ -437,8 +445,13 @@ When the fee is short (k > 1.43), PoolReflexV2 runs on its starting fund and on 
 - What the operator adds for N more changes: `N × shortfall` lREACT, that is `N × shortfall / 100` ETH through the
   faucet. 100 changes at k = 2: 0.76 lREACT (0.0076 ETH); at k = 3: 2.09 lREACT (0.0209 ETH). Sent straight to
   PoolReflexV2 it pays any debt on arrival.
-- PoolGuardV2 would need the callback gas price above 10.8 times the measured one before its share runs short; the
-  operator then sends ETH to `guard` or calls the proxy's `depositTo(guard)`.
+- PoolGuardV2's share is short at today's cost: each change leaves it 0.0000038 ETH behind, and between two top-ups
+  it pays four callbacks (0.000055 ETH) before the next 0.00005 arrives. The 0.000143 ETH it holds after the first
+  visit carries about 28 more changes before its first debt. After that the proxy holds back marks while it owes,
+  each top-up pays the debt first, and a change whose mark was held back stays closed (see Watch health). The
+  operator sends ETH through the proxy's `depositTo(guard)`; 0.001 ETH carries about 250 changes. A share that covers both at today's costs is about 10% for
+  the guard (0.00002 ETH) and 90% for the reflex (0.018 lREACT, k ≤ 1.38); `GUARD_BPS` is a constant, so that takes a
+  new tank.
 
 `watchFee` is fixed in the hook. If Lasna stays expensive, the answer is a new hook with a higher fee, not a change to
 this one: a fee its owner can raise is a fee that can price pools out.
@@ -455,7 +468,8 @@ Not fixed by this design, each with the test that keeps it on record:
 - **Callbacks asked by someone else.** Another reactive contract can request callbacks with PoolGuardV2 as the
   recipient. The call fails (`testFuzz_callbacksAskedByOthers_doNothing`), but the proxy charges PoolGuardV2 for it. The
   attacker pays its own `react` on Lasna (0.0133 lREACT measured for this shape, about 0.00013 ETH at the faucet's
-  rate); a callback cost PoolGuardV2 0.00000093 ETH when it marked, and a refused one stops earlier. A debt from it
+  rate); a callback cost PoolGuardV2 0.0000138 ETH when it marked, mostly the L1 data fee, which a refused one pays
+  too. A debt from it
   is at most one callback, and the next `depositTo` pays it first. Asking for a callback to
   `pay` does nothing: the proxy overwrites the first argument with the asker's address, so the amount is out of range
   (the same test).
