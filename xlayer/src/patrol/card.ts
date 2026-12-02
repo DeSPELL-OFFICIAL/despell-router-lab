@@ -262,8 +262,8 @@ export function unreadFields(live: PoolLiveReading): LiveField[] {
     code_hash: live.codeHash,
     token0_code_hash: live.tokenCodeHashes[0],
     token1_code_hash: live.tokenCodeHashes[1],
-    token0_implementation: live.tokenImplementations[0],
-    token1_implementation: live.tokenImplementations[1],
+    token0_implementation: live.tokenImplementations[0], // secret-scan: allow (an address read on chain)
+    token1_implementation: live.tokenImplementations[1], // secret-scan: allow (an address read on chain)
     token0_implementation_code_hash: live.tokenImplementationCodeHashes[0],
     token1_implementation_code_hash: live.tokenImplementationCodeHashes[1],
     implementation: live.implementation,
@@ -309,7 +309,7 @@ export function cardAfterReading(input: {
     origin: previous?.origin ?? "seeded",
     tokens: input.tokens,
     codeHash: live.codeHash!,
-    tokenCodeHashes: [live.tokenCodeHashes[0]!, live.tokenCodeHashes[1]!],
+    tokenCodeHashes: [live.tokenCodeHashes[0]!, live.tokenCodeHashes[1]!], // secret-scan: allow (code hashes read on chain)
     tokenImplementations: [cardValue(live.tokenImplementations[0]), cardValue(live.tokenImplementations[1])],
     tokenImplementationCodeHashes: [cardValue(live.tokenImplementationCodeHashes[0]), cardValue(live.tokenImplementationCodeHashes[1])],
     authority: {

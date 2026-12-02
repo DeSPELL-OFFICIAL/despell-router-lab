@@ -73,12 +73,13 @@ interface ISwapRouter02 {
 ///
 /// Key: PRIVATE_KEY in the environment (with-key.mjs hands it over and scrubs it from the output). Nothing else is read.
 contract BuyUsdt0Script is Script {
-    /// OKB to spend: 0.008 OKB (about 0.69 USD on 2026-12-02).
-    uint256 internal constant AMOUNT_IN = 0.008 ether;
+    /// OKB to spend: 0.013 OKB (about 1.12 USD on 2026-12-03, at the 2026-12-02 buy's 0.008 OKB for 0.693 USD₮0), so
+    /// that with what the wallet holds it reaches TARGET_USDT0.
+    uint256 internal constant AMOUNT_IN = 0.013 ether;
     /// OKB the wallet must still hold after the swap, for the test swaps' gas.
     uint256 internal constant GAS_ROOM = 0.002 ether;
-    /// Skip when the wallet already holds this much USD₮0 (0.5 USD₮0).
-    uint256 internal constant TARGET_USDT0 = 500_000;
+    /// Skip when the wallet already holds this much USD₮0: 1 USD₮0, the swap card's smallest amount.
+    uint256 internal constant TARGET_USDT0 = 1_000_000;
     uint256 internal constant SLIPPAGE_BPS = 50;
 
     function status() external {
@@ -117,8 +118,8 @@ contract BuyUsdt0Script is Script {
         else vm.startBroadcast(key);
         uint256 out = ISwapRouter02(XLayerUniswapV3.SWAP_ROUTER_02).exactInputSingle{value: AMOUNT_IN}(
             ISwapRouter02.ExactInputSingleParams({
-                tokenIn: XLayerUniswapV3.WOKB,
-                tokenOut: XLayerUniswapV3.USDT0,
+                tokenIn: XLayerUniswapV3.WOKB, // secret-scan: allow (a token address, not a key)
+                tokenOut: XLayerUniswapV3.USDT0, // secret-scan: allow (a token address, not a key)
                 fee: XLayerUniswapV3.FEE,
                 recipient: sender,
                 amountIn: AMOUNT_IN,
@@ -138,8 +139,8 @@ contract BuyUsdt0Script is Script {
         (amountOut,,,) = IQuoterV2(XLayerUniswapV3.QUOTER_V2)
             .quoteExactInputSingle(
                 IQuoterV2.QuoteExactInputSingleParams({
-                    tokenIn: XLayerUniswapV3.WOKB,
-                    tokenOut: XLayerUniswapV3.USDT0,
+                    tokenIn: XLayerUniswapV3.WOKB, // secret-scan: allow (a token address, not a key)
+                    tokenOut: XLayerUniswapV3.USDT0, // secret-scan: allow (a token address, not a key)
                     amountIn: AMOUNT_IN,
                     fee: XLayerUniswapV3.FEE,
                     sqrtPriceLimitX96: 0

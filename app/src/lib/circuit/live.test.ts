@@ -39,8 +39,8 @@ function liveAsCard(card: PoolCard): PoolLiveReading {
     block: card.checkedBlock + 3_600,
     codeHash: card.codeHash,
     tokenCodeHashes: card.tokenCodeHashes,
-    tokenImplementations: [card.tokenImplementations[0] ?? LIVE_NONE, card.tokenImplementations[1] ?? LIVE_NONE],
-    tokenImplementationCodeHashes: [card.tokenImplementationCodeHashes[0] ?? LIVE_NONE, card.tokenImplementationCodeHashes[1] ?? LIVE_NONE],
+    tokenImplementations: [card.tokenImplementations[0] ?? LIVE_NONE, card.tokenImplementations[1] ?? LIVE_NONE], // secret-scan: allow (card addresses)
+    tokenImplementationCodeHashes: [card.tokenImplementationCodeHashes[0] ?? LIVE_NONE, card.tokenImplementationCodeHashes[1] ?? LIVE_NONE], // secret-scan: allow (card code hashes)
     owner: card.authority.owner ?? LIVE_NONE,
     paused: LIVE_NONE,
     feeRaw: card.authority.feeRaw ?? LIVE_NONE,
