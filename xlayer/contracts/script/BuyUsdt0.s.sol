@@ -135,25 +135,28 @@ contract BuyUsdt0Script is Script {
     }
 
     function quote() internal returns (uint256 amountOut) {
-        (amountOut,,,) = IQuoterV2(XLayerUniswapV3.QUOTER_V2).quoteExactInputSingle(
-            IQuoterV2.QuoteExactInputSingleParams({
-                tokenIn: XLayerUniswapV3.WOKB,
-                tokenOut: XLayerUniswapV3.USDT0,
-                amountIn: AMOUNT_IN,
-                fee: XLayerUniswapV3.FEE,
-                sqrtPriceLimitX96: 0
-            })
-        );
+        (amountOut,,,) = IQuoterV2(XLayerUniswapV3.QUOTER_V2)
+            .quoteExactInputSingle(
+                IQuoterV2.QuoteExactInputSingleParams({
+                    tokenIn: XLayerUniswapV3.WOKB,
+                    tokenOut: XLayerUniswapV3.USDT0,
+                    amountIn: AMOUNT_IN,
+                    fee: XLayerUniswapV3.FEE,
+                    sqrtPriceLimitX96: 0
+                })
+            );
     }
 
     function checkContracts() internal view {
-        require(IPeripheryImmutable(XLayerUniswapV3.SWAP_ROUTER_02).factory() == XLayerUniswapV3.FACTORY, "router factory");
+        require(
+            IPeripheryImmutable(XLayerUniswapV3.SWAP_ROUTER_02).factory() == XLayerUniswapV3.FACTORY, "router factory"
+        );
         require(IPeripheryImmutable(XLayerUniswapV3.SWAP_ROUTER_02).WETH9() == XLayerUniswapV3.WOKB, "router WETH9");
         require(IPeripheryImmutable(XLayerUniswapV3.QUOTER_V2).factory() == XLayerUniswapV3.FACTORY, "quoter factory");
         require(IPeripheryImmutable(XLayerUniswapV3.QUOTER_V2).WETH9() == XLayerUniswapV3.WOKB, "quoter WETH9");
         require(
-            IUniswapV3Factory(XLayerUniswapV3.FACTORY).getPool(XLayerUniswapV3.WOKB, XLayerUniswapV3.USDT0, XLayerUniswapV3.FEE)
-                == XLayerUniswapV3.POOL,
+            IUniswapV3Factory(XLayerUniswapV3.FACTORY)
+                .getPool(XLayerUniswapV3.WOKB, XLayerUniswapV3.USDT0, XLayerUniswapV3.FEE) == XLayerUniswapV3.POOL,
             "factory pool"
         );
     }
