@@ -10,7 +10,7 @@ import { useSwap } from "./use-swap";
 
 export type SwapCardProps = {
   chain: SwapChain;
-  /** USDC base units (6 decimals). */
+  /** Base units of the chain's token in (6 decimals: USDC, USD₮0). */
   amountIn: bigint;
   /** A contest's own rows, after the cost row (e.g. "Pools left out", "Circuit #7"). */
   extraRows?: ReactNode;
@@ -29,6 +29,11 @@ export type SwapCardProps = {
    * A plan through a pool it returns is not sent; a failed read stops signing.
    */
   recheckLeaveOut?: () => Promise<readonly Hex[]>;
+  /**
+   * The contest's check, run again right before each transaction (approval and swap) is simulated and sent. Anything
+   * but "ok", or a failed read, stops signing before the wallet is asked. `gate` must stay "ok" meanwhile too.
+   */
+  recheckGate?: () => Promise<ContestGate>;
   /** Cancel closes the card. Leave it out while another card is signing. */
   onCancel?: () => void;
   /** Told when this card starts and stops signing, so the page can keep other controls still. */
@@ -37,9 +42,9 @@ export type SwapCardProps = {
   checkLine?: ReactNode;
 };
 
-/** A live USDC -> ETH signing card on one test network. */
-export function SwapCard({ chain, amountIn, extraRows, gate, leaveOut = [], recheckLeaveOut, onCancel, onBusyChange, checkLine }: SwapCardProps) {
-  const swap = useSwap(chain, amountIn, gate, leaveOut, recheckLeaveOut);
+/** A live signing card: USDC -> ETH on a test network, or USD₮0 -> OKB on X Layer mainnet. */
+export function SwapCard({ chain, amountIn, extraRows, gate, leaveOut = [], recheckLeaveOut, recheckGate, onCancel, onBusyChange, checkLine }: SwapCardProps) {
+  const swap = useSwap(chain, amountIn, gate, leaveOut, recheckLeaveOut, recheckGate);
   const phaseKind = swap.state.phase.kind;
   useEffect(() => {
     onBusyChange?.(phaseKind === "signing" || phaseKind === "unconfirmed");

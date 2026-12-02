@@ -1,6 +1,6 @@
 import { isAddressEqual, type Address, type Hex } from "viem";
 import type { Amount, CardCheck, CostItem, SignGate } from "@/components/sign-card/sign-card";
-import { v4Pool, type SwapChain } from "./chains";
+import { isMainnet, nativeCoin, tokenIn, v4Pool, X_LAYER_ID, type SwapChain } from "./chains";
 import { decodePlan, decodeStep, type DecodedPlan, type DecodedStep } from "./decode";
 import { fmtEth, fmtFee, fmtTime, fmtUsdc, short } from "./format";
 import { minOutFor, type Quote, type SwapPlan } from "./plan";
@@ -90,6 +90,7 @@ export type CardView = {
  */
 function routeLabel(state: CardState, decoded: DecodedPlan | null): string | undefined {
   const { chain, quote, quoteError } = state;
+  if (chain.id === X_LAYER_ID) return `Uniswap v3 · WOKB/${chain.tokenIn.symbol}`;
   if (chain.dex === "uniswap-v3") return "Uniswap v3 · WETH/USDC (Mock)";
   const pool = v4Pool(chain, decoded ? decoded.swap.pool : quote?.pool);
   if (pool) return `Uniswap v4 · ETH/USDC ${pool.label}`;
@@ -97,7 +98,7 @@ function routeLabel(state: CardState, decoded: DecodedPlan | null): string | und
 }
 
 function contractName(chain: SwapChain, address: Address): string {
-  if (isAddressEqual(address, chain.usdc.address)) return "USDC";
+  if (isAddressEqual(address, tokenIn(chain).address)) return tokenIn(chain).symbol;
   if (chain.dex === "uniswap-v4") {
     if (isAddressEqual(address, chain.permit2)) return "Permit2";
     if (isAddressEqual(address, chain.universalRouter)) return "Universal Router";
@@ -107,14 +108,15 @@ function contractName(chain: SwapChain, address: Address): string {
 
 /** One line per signed transaction, in the order the wallet will ask. */
 export function describeStep(chain: SwapChain, step: DecodedStep, account: Address): string {
+  const t = tokenIn(chain).symbol;
   switch (step.kind) {
     case "approve":
-      return `USDC.approve: ${contractName(chain, step.spender)} ${short(step.spender)} may spend ${fmtUsdc(step.amount)} USDC`;
+      return `${t}.approve: ${contractName(chain, step.spender)} ${short(step.spender)} may spend ${fmtUsdc(step.amount)} ${t}`;
     case "permit2-approve":
-      return `Permit2.approve: ${contractName(chain, step.spender)} ${short(step.spender)} may pull ${fmtUsdc(step.amount)} USDC until ${fmtTime(step.expiration)}`;
+      return `Permit2.approve: ${contractName(chain, step.spender)} ${short(step.spender)} may pull ${fmtUsdc(step.amount)} ${t} until ${fmtTime(step.expiration)}`;
     case "swap": {
       const to = isAddressEqual(step.recipient, account) ? `your address ${short(step.recipient)}` : `${short(step.recipient)} (not you)`;
-      return `${contractName(chain, step.to)} ${short(step.to)}: ${fmtUsdc(step.amountIn)} USDC → at least ${fmtEth(step.minOut)} ETH to ${to}, by ${fmtTime(step.deadline)}`;
+      return `${contractName(chain, step.to)} ${short(step.to)}: ${fmtUsdc(step.amountIn)} ${t} → at least ${fmtEth(step.minOut)} ${nativeCoin(chain).symbol} to ${to}, by ${fmtTime(step.deadline)}`;
     }
   }
 }
@@ -141,6 +143,8 @@ function simulationState(state: CardState): SignGate["simulation"] {
 
 function check(state: CardState, decoded: DecodedPlan | null, decodeError: string | null, sim: SignGate["simulation"]): CardCheck {
   const { chain, plan, account, balances, phase, gate, quote, quoteError } = state;
+  const token = tokenIn(chain);
+  const coin = nativeCoin(chain).symbol;
   // What already happened to a sent transaction outranks a contest's hold: the user must still see it.
   if (phase.kind === "unconfirmed") {
     return {
@@ -161,7 +165,7 @@ function check(state: CardState, decoded: DecodedPlan | null, decodeError: strin
   if (!account) return { tone: "plain", title: "Connect a wallet to simulate this swap", items: "· nothing is sent until you sign" };
   if (state.prepError && !plan) return { tone: "stop", title: "Could not prepare the transactions", items: `· ${state.prepError}` };
   if (balances && balances.usdc < state.amountIn) {
-    return { tone: "stop", title: `Not enough ${chain.usdc.label}`, items: `· you have ${fmtUsdc(balances.usdc)}, the swap needs ${fmtUsdc(state.amountIn)}` };
+    return { tone: "stop", title: `Not enough ${token.label}`, items: `· you have ${fmtUsdc(balances.usdc)}, the swap needs ${fmtUsdc(state.amountIn)}` };
   }
   if (!plan || !decoded) return { tone: "plain", title: "Reading your wallet…" };
 
@@ -170,22 +174,22 @@ function check(state: CardState, decoded: DecodedPlan | null, decodeError: strin
     ["Wallet", short(plan.account)],
     ["Chain", `${chain.name} · ${chain.id}`],
     ...decoded.steps.map((s, i): [string, string] => [`Sign ${i + 1}/${decoded.steps.length}`, describeStep(chain, s, plan.account)]),
-    ["Value", decoded.steps.every((s) => s.value === 0n) ? "0 ETH in every transaction" : "sends ETH"],
+    ["Value", decoded.steps.every((s) => s.value === 0n) ? `0 ${coin} in every transaction` : `sends ${coin}`],
   ];
   if (simResult?.ok && simResult.planId === plan.id) {
-    detail.push(["Simulated", `−${fmtUsdc(-simResult.usdcDelta)} USDC · +${fmtEth(simResult.ethDelta)} ETH · block ${simResult.block}`]);
+    detail.push(["Simulated", `−${fmtUsdc(-simResult.usdcDelta)} ${token.symbol} · +${fmtEth(simResult.ethDelta)} ${coin} · block ${simResult.block}`]);
   }
   if (gate.state === "pending") return { tone: "plain", title: `Waiting for ${gate.label}`, detail };
   if (sim === "pending") return { tone: "plain", title: "Simulating your transactions…", detail };
   if (sim === "failed" && simResult && !simResult.ok) return { tone: "stop", title: "Simulation failed", items: `· ${simResult.reason}`, detail };
   if (simResult?.ok && balances && balances.eth < simResult.gas * simResult.gasPrice) {
-    return { tone: "stop", title: "Not enough ETH for gas", items: `· you have ${fmtEth(balances.eth)} ETH`, detail };
+    return { tone: "stop", title: `Not enough ${coin} for gas`, items: `· you have ${fmtEth(balances.eth)} ${coin}`, detail };
   }
   const approvals = decoded.steps.filter((s) => s.kind !== "swap").length;
   const items = [
     "· min received",
     isAddressEqual(decoded.swap.recipient, plan.account) ? "· goes to your address" : "· goes to ANOTHER address",
-    approvals > 0 ? `· approves ${fmtUsdc(decoded.swap.amountIn)} USDC only` : "· no new approval",
+    approvals > 0 ? `· approves ${fmtUsdc(decoded.swap.amountIn)} ${token.symbol} only` : "· no new approval",
   ].join(" ");
   const title = phase.kind === "signing" ? `Signing ${phase.step + 1} of ${phase.total}` : phase.kind === "done" ? "Signed and confirmed" : "Passed simulation";
   return { tone: "ok", title, items, detail };
@@ -208,20 +212,22 @@ export function cardView(state: CardState): CardView {
     }
   }
   const sim = simulationState(state);
+  const token = tokenIn(chain);
+  const coin = nativeCoin(chain).symbol;
 
   const amountIn = decoded ? decoded.swap.amountIn : state.amountIn;
   const sends: Amount = {
     amount: `−${fmtUsdc(amountIn)}`,
-    token: "USDC",
+    token: token.symbol,
     // After signing, the balance read before it is no longer true, so it is not shown.
-    note: balances && phase.kind !== "done" ? `you have ${fmtUsdc(balances.usdc)}` : chain.usdc.label !== "USDC" ? chain.usdc.label : undefined,
+    note: balances && phase.kind !== "done" ? `you have ${fmtUsdc(balances.usdc)}` : token.label !== token.symbol ? token.label : undefined,
   };
 
   let receives: Amount | undefined;
   if (decoded && plan) {
-    receives = { amount: `+${fmtEth(plan.expectedOut)}`, token: "ETH", note: `min ${fmtEth(decoded.swap.minOut)}` };
+    receives = { amount: `+${fmtEth(plan.expectedOut)}`, token: coin, note: `min ${fmtEth(decoded.swap.minOut)}` };
   } else if (quote && !plan) {
-    receives = { amount: `+${fmtEth(quote.expectedOut)}`, token: "ETH", note: `min ${fmtEth(minOutFor(quote.expectedOut))}` };
+    receives = { amount: `+${fmtEth(quote.expectedOut)}`, token: coin, note: `min ${fmtEth(minOutFor(quote.expectedOut))}` };
   } else if (state.quoteError && !plan) {
     // Nothing is coming: say so instead of leaving the row in its loading look.
     receives = { amount: "—", token: "" };
@@ -230,8 +236,8 @@ export function cardView(state: CardState): CardView {
   const items: CostItem[] = [];
   const simResult = state.simulation;
   const simOk = simResult?.ok && plan && simResult.planId === plan.id ? simResult : null;
-  if (simOk) items.push({ label: `Gas, ${plan!.steps.length} transaction${plan!.steps.length > 1 ? "s" : ""} (simulated)`, value: `${fmtEth(simOk.gas * simOk.gasPrice)} ETH` });
-  if (quote) items.push({ label: `Pool fee ${fmtFee(quote.lpFee)}`, value: `${fmtUsdc((amountIn * BigInt(quote.lpFee)) / 1_000_000n)} USDC` });
+  if (simOk) items.push({ label: `Gas, ${plan!.steps.length} transaction${plan!.steps.length > 1 ? "s" : ""} (simulated)`, value: `${fmtEth(simOk.gas * simOk.gasPrice)} ${coin}` });
+  if (quote) items.push({ label: `Pool fee ${fmtFee(quote.lpFee)}`, value: `${fmtUsdc((amountIn * BigInt(quote.lpFee)) / 1_000_000n)} ${token.symbol}` });
   items.push({ label: "DeSpell fee", value: "none" });
 
   const steps = plan?.steps.length ?? 0;
@@ -253,16 +259,16 @@ export function cardView(state: CardState): CardView {
         ? { text: "Received", accent: true }
         : phase.kind === "unconfirmed"
           ? { text: "Not confirmed", accent: false }
-          : { text: "Test network", accent: false };
+          : { text: isMainnet(chain) ? "Mainnet" : "Test network", accent: false };
 
   return {
-    title: "USDC → ETH",
+    title: `${token.symbol} → ${coin}`,
     scope: `· ${chain.name}`,
     status,
     sends,
     receives,
     route: { label: routeLabel(state, decoded), note: quote ? `fee ${fmtFee(quote.lpFee)}` : undefined },
-    cost: { total: simOk ? `${fmtEth(simOk.gas * simOk.gasPrice)} ETH gas` : "—", items },
+    cost: { total: simOk ? `${fmtEth(simOk.gas * simOk.gasPrice)} ${coin} gas` : "—", items },
     check: check(state, decoded, decodeError, sim),
     signLabel,
     simulation: sim === "passed" && state.stale ? "pending" : sim,

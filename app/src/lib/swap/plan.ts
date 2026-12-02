@@ -9,7 +9,7 @@ import {
   v4SwapInput,
   v4Take,
 } from "./abi";
-import { targets, v4Pool, type BaseSepoliaSwap, type GiwaSepoliaSwap, type SwapChain, type V4Pool } from "./chains";
+import { maxAmountIn, targets, tokenIn, v4Pool, wrappedNative, type BaseSepoliaSwap, type SwapChain, type V3Chain, type V4Pool } from "./chains";
 
 /*
   The quote object. One plan holds the quote the card shows and the exact
@@ -31,7 +31,7 @@ export type Step = { kind: StepKind; tx: Tx };
 export type Quote = {
   chainId: number;
   amountIn: bigint;
-  /** Expected ETH out (wei) for amountIn, from the quoter or a simulation of the swap. */
+  /** Expected native coin out (wei: ETH, or OKB on X Layer) for amountIn, from the quoter or a simulation of the swap. */
   expectedOut: bigint;
   /** Block the quote was read at. */
   block: bigint;
@@ -135,18 +135,19 @@ function v4Steps(chain: BaseSepoliaSwap, pool: V4Pool, wallet: WalletState, amou
   return steps;
 }
 
-function v3Steps(chain: GiwaSepoliaSwap, wallet: WalletState, amountIn: bigint, minOut: bigint, deadline: number): Step[] {
+function v3Steps(chain: V3Chain, wallet: WalletState, amountIn: bigint, minOut: bigint, deadline: number): Step[] {
   const steps: Step[] = [];
+  const token = tokenIn(chain).address;
   if (wallet.erc20Allowance < amountIn) {
-    steps.push({ kind: "approve", tx: approve(chain.usdc.address, chain.swapRouter02, amountIn) });
+    steps.push({ kind: "approve", tx: approve(token, chain.swapRouter02, amountIn) });
   }
   const swap = encodeFunctionData({
     abi: swapRouter02Abi,
     functionName: "exactInputSingle",
     args: [
       {
-        tokenIn: chain.usdc.address,
-        tokenOut: chain.weth,
+        tokenIn: token,
+        tokenOut: wrappedNative(chain),
         fee: chain.pool.fee,
         recipient: ROUTER_KEEPS_OUTPUT,
         amountIn,
@@ -155,7 +156,7 @@ function v3Steps(chain: GiwaSepoliaSwap, wallet: WalletState, amountIn: bigint, 
       },
     ],
   });
-  // The router holds the WETH for one call, then unwraps all of it to the signer's address.
+  // The router holds the wrapped coin (WETH, WOKB) for one call, then unwraps all of it to the signer's address.
   const unwrap = encodeFunctionData({ abi: swapRouter02Abi, functionName: "unwrapWETH9", args: [minOut, wallet.account] });
   steps.push({
     kind: "swap",
@@ -181,6 +182,8 @@ export function buildPlan({ chain, quote, wallet: given, nowSec, slippageBps = S
   const wallet = { ...given, account: getAddress(given.account) };
   if (quote.chainId !== chain.id) throw new Error("Quote is for another chain");
   if (quote.amountIn <= 0n || quote.expectedOut <= 0n) throw new Error("Empty quote");
+  const cap = maxAmountIn(chain);
+  if (cap !== null && quote.amountIn > cap) throw new Error(`Amount above the ${chain.name} limit of ${cap} ${tokenIn(chain).symbol} units`);
   const minOut = minOutFor(quote.expectedOut, slippageBps);
   if (minOut <= 0n) throw new Error("Minimum received rounds to zero");
   const deadline = nowSec + DEADLINE_SECONDS;
