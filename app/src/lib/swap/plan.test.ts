@@ -12,7 +12,7 @@ import {
   type Hex,
 } from "viem";
 import { describe, expect, it } from "vitest";
-import { BASE_SEPOLIA, GIWA_SEPOLIA, targets, type SwapChain } from "./chains";
+import { BASE_SEPOLIA, GIWA_SEPOLIA, targets, X_LAYER_ID, X_LAYER_SWAP, type SwapChain, type Token } from "./chains";
 import { fmtEth, fmtUsdc, short } from "./format";
 import { buildPlan, type Quote, type SwapPlan, type WalletState } from "./plan";
 import type { Simulation } from "./read";
@@ -41,6 +41,10 @@ const SR02 = parseAbi([
   "function unwrapWETH9(uint256 amountMinimum, address recipient)",
 ]);
 
+/** The token each chain sells and the coin it pays out, read from the chain records here rather than through the app's adapters. */
+const sold = (chain: SwapChain): Token => (chain.id === X_LAYER_ID ? chain.tokenIn : chain.usdc);
+const paidOut = (chain: SwapChain) => (chain.id === X_LAYER_ID ? { coin: "OKB", wrapped: chain.wrapped } : { coin: "ETH", wrapped: chain.dex === "uniswap-v3" ? chain.weth : null });
+
 type Signed = { approvals: { spender: Address; amount: bigint; via: "erc20" | "permit2"; expiration?: number }[]; amountIn: bigint; minOut: bigint; recipient: Address; deadline: bigint };
 
 function decodeIndependently(chain: SwapChain, plan: SwapPlan): Signed {
@@ -48,7 +52,7 @@ function decodeIndependently(chain: SwapChain, plan: SwapPlan): Signed {
   for (const { tx } of plan.steps) {
     expect(tx.value).toBe(0n);
     expect(targets(chain).some((t) => isAddressEqual(t, tx.to))).toBe(true);
-    if (isAddressEqual(tx.to, chain.usdc.address)) {
+    if (isAddressEqual(tx.to, sold(chain).address)) {
       const { args } = decodeFunctionData({ abi: ERC20, data: tx.data });
       out.approvals.push({ spender: args[0], amount: args[1], via: "erc20" });
     } else if (chain.dex === "uniswap-v4" && isAddressEqual(tx.to, chain.permit2)) {
@@ -79,7 +83,8 @@ function decodeIndependently(chain: SwapChain, plan: SwapPlan): Signed {
       expect(swap.functionName).toBe("exactInputSingle");
       expect(unwrap.functionName).toBe("unwrapWETH9");
       const p = (swap.args as unknown as [{ amountIn: bigint; amountOutMinimum: bigint; tokenIn: Address; tokenOut: Address }])[0];
-      expect(isAddressEqual(p.tokenIn, chain.usdc.address)).toBe(true);
+      expect(isAddressEqual(p.tokenIn, sold(chain).address)).toBe(true);
+      expect(isAddressEqual(p.tokenOut, paidOut(chain).wrapped!)).toBe(true);
       const [unwrapMin, recipient] = unwrap.args as unknown as [bigint, Address];
       out.amountIn = p.amountIn;
       out.minOut = unwrapMin;
@@ -97,7 +102,7 @@ const quoteFor = (chain: SwapChain, expectedOut: bigint, pool: Hex | undefined =
   expectedOut,
   block: 100n,
   at: NOW * 1000,
-  lpFee: chain.id === BASE_SEPOLIA.id ? 500 : 3000,
+  lpFee: chain.dex === "uniswap-v3" ? chain.pool.fee : 500,
   pool,
 });
 const freshWallet: WalletState = { account: ACCOUNT, usdcBalance: 20_000_000n, erc20Allowance: 0n, permit2: { amount: 0n, expiration: 0 } };
@@ -124,7 +129,10 @@ function stateFor(chain: SwapChain, plan: SwapPlan, simulation: Simulation | nul
 describe.each([
   ["Base Sepolia (Uniswap v4)", BASE_SEPOLIA, 6_045_433_325_479_375n],
   ["GIWA Sepolia (Uniswap v3)", GIWA_SEPOLIA, 3_835_057_891_295_149n],
+  ["X Layer (Uniswap v3, mainnet)", X_LAYER_SWAP, 115_572_857_227_209_930n],
 ] as const)("%s", (_name, chain, expectedOut) => {
+  const t = sold(chain).symbol;
+  const coin = paidOut(chain).coin;
   const plan = buildPlan({ chain, quote: quoteFor(chain, expectedOut), wallet: freshWallet, nowSec: NOW });
   const signed = decodeIndependently(chain, plan);
   const view = cardView(stateFor(chain, plan));
@@ -147,7 +155,7 @@ describe.each([
       expect(a.amount).toBe(AMOUNT);
       expect(a.amount).not.toBe(maxUint256);
     }
-    expect(view.check.items).toContain("approves 10 USDC only");
+    expect(view.check.items).toContain(`approves 10 ${t} only`);
   });
 
   it("lists every signed transaction in the check details, decoded from its bytes", () => {
@@ -157,11 +165,11 @@ describe.each([
     expect(signRows).toHaveLength(plan.steps.length);
     signed.approvals.forEach((a, i) => {
       expect(signRows[i][1]).toContain(short(a.spender));
-      expect(signRows[i][1]).toContain(`${fmtUsdc(a.amount)} USDC`);
+      expect(signRows[i][1]).toContain(`${fmtUsdc(a.amount)} ${t}`);
     });
     const swapRow = signRows[signRows.length - 1][1];
-    expect(swapRow).toContain(`${fmtUsdc(signed.amountIn)} USDC → at least ${fmtEth(signed.minOut)} ETH to your address ${short(signed.recipient)}`);
-    expect(rows["Value"]).toBe("0 ETH in every transaction");
+    expect(swapRow).toContain(`${fmtUsdc(signed.amountIn)} ${t} → at least ${fmtEth(signed.minOut)} ${coin} to your address ${short(signed.recipient)}`);
+    expect(rows["Value"]).toBe(`0 ${coin} in every transaction`);
   });
 
   it("opens the sign gate only for a passed simulation of this very plan", () => {
@@ -205,7 +213,7 @@ describe.each([
     expect(lines).toHaveLength(signed.approvals.length);
     signed.approvals.forEach((a, i) => {
       expect(lines[i]).toContain(short(a.spender));
-      expect(lines[i]).toContain(`${fmtUsdc(a.amount)} USDC`);
+      expect(lines[i]).toContain(`${fmtUsdc(a.amount)} ${t}`);
     });
     expect(confirmedApprovals(chain, plan, 0)).toEqual([]);
   });

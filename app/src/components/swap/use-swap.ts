@@ -6,8 +6,9 @@ import { isAddressEqual, TransactionReceiptNotFoundError, type Hex, type PublicC
 import { useConnection, usePublicClient, useSendTransaction, useSwitchChain } from "wagmi";
 import { useWalletPicker } from "@/components/wallet/providers";
 import type { Outcome, Prerequisite } from "@/components/sign-card/sign-card";
-import { txUrl, v4Pool, type SwapChain } from "@/lib/swap/chains";
+import { nativeCoin, txUrl, v4Pool, type SwapChain } from "@/lib/swap/chains";
 import { decodePlan } from "@/lib/swap/decode";
+import { freshCheckFor } from "@/lib/swap/fresh-check";
 import { fmtEth } from "@/lib/swap/format";
 import { buildPlan, type SwapPlan } from "@/lib/swap/plan";
 import { afterRecheck, afterSigning, firstLine, type CardUpdate } from "@/lib/swap/outcome";
@@ -36,6 +37,11 @@ import { effectivePhase as phaseOnScreen, gateStopReason, type CardState, type C
   them, and a plan whose swap goes through one of them is not signed, nor
   is its next transaction if the pool is left out mid-way. `null` means the
   page does not know yet, and no quote is read until it does.
+
+  A page may also pass `recheckGate`: its own check, run again right before
+  each transaction (approval and swap). Anything but "ok", or a failed read,
+  stops signing before the wallet is asked. The page's `gate` must stay "ok"
+  as well, the whole time.
 */
 
 const REFRESH_MS = 20_000;
@@ -54,6 +60,7 @@ export function useSwap(
   gate: ContestGate,
   leaveOut: readonly Hex[] | null = [],
   recheckLeaveOut?: () => Promise<readonly Hex[]>,
+  recheckGate?: () => Promise<ContestGate>,
 ) {
   const wagmiClient = usePublicClient({ chainId: chain.id });
   const client = wagmiClient as unknown as PublicClient | undefined;
@@ -91,6 +98,10 @@ export function useSwap(
   useEffect(() => {
     recheckRef.current = recheckLeaveOut;
   }, [recheckLeaveOut]);
+  const recheckGateRef = useRef(recheckGate);
+  useEffect(() => {
+    recheckGateRef.current = recheckGate;
+  }, [recheckGate]);
 
   /** Why this plan must not be signed now because its pool is left out (or unknown, or not readable), or null. */
   function poolStopReason(plan: SwapPlan): string | null {
@@ -205,7 +216,9 @@ export function useSwap(
         wait: (hash) => waitFor(hash),
         nonceOf: (hash) => client.getTransaction({ hash }).then((t) => t.nonce),
         stopReason: () => (!alive.current ? "the card was closed" : (gateStopReason(gateRef.current) ?? poolStopReason(plan))),
-        freshCheck: chain.dex === "uniswap-v4" && recheckRef.current ? () => freshPoolCheck(plan) : undefined,
+        // The page's check read again, then (Base Sepolia) the pools left out. The fresh gate does not replace `gate`:
+        // both must be "ok".
+        freshCheck: freshCheckFor(recheckGateRef.current, chain.dex === "uniswap-v4" && recheckRef.current ? () => freshPoolCheck(plan) : undefined),
         onPhase: (p) => {
           if (alive.current) setPhase(p);
         },
@@ -274,7 +287,7 @@ export function useSwap(
   if (effectivePhase.kind === "done") {
     const got = effectivePhase.received;
     outcome = {
-      received: { amount: got === null ? "see transaction" : `+${fmtEth(got)}`, token: got === null ? "" : "ETH", chain: chain.name, note: `block ${effectivePhase.block}` },
+      received: { amount: got === null ? "see transaction" : `+${fmtEth(got)}`, token: got === null ? "" : nativeCoin(chain).symbol, chain: chain.name, note: `block ${effectivePhase.block}` },
       tx: { hash: effectivePhase.hash, href: txUrl(chain, effectivePhase.hash) },
       again: { label: "New quote", onClick: reset },
     };

@@ -5,15 +5,22 @@ import { useState } from "react";
 import { encodeFunctionData, type Hex, type PublicClient } from "viem";
 import { useConnection, usePublicClient, useSendTransaction } from "wagmi";
 import { mockMintAbi } from "@/lib/swap/abi";
-import { txUrl, type SwapChain } from "@/lib/swap/chains";
+import { txUrl, X_LAYER_ID, type SwapChain } from "@/lib/swap/chains";
 import { fmtUsdc, short } from "@/lib/swap/format";
 
 /*
   Where test USDC comes from, shown under a card whose wallet has too little.
   Base Sepolia: Circle's faucet. GIWA Sepolia: the mock token's public mint,
   sent from the user's own wallet (it moves no funds; it costs gas only).
+  X Layer is mainnet: there is no test token, so nothing is shown (the card
+  itself says how much is missing).
 */
 export function TestUsdcHelp({ chain, amountIn, usdc }: { chain: SwapChain; amountIn: bigint; usdc: bigint | null }) {
+  if (chain.id === X_LAYER_ID) return null;
+  return <TestTokenHelp chain={chain} amountIn={amountIn} usdc={usdc} />;
+}
+
+function TestTokenHelp({ chain, amountIn, usdc }: { chain: Exclude<SwapChain, { id: typeof X_LAYER_ID }>; amountIn: bigint; usdc: bigint | null }) {
   const connection = useConnection();
   const client = usePublicClient({ chainId: chain.id }) as unknown as PublicClient | undefined;
   const send = useSendTransaction();

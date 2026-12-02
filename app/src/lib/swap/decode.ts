@@ -1,6 +1,7 @@
 import { decodeAbiParameters, decodeFunctionData, getAddress, isAddressEqual, numberToHex, type Address, type Hex } from "viem";
 import { erc20Abi, permit2Abi, swapRouter02Abi, universalRouterAbi, v4ExactInSingle, v4SettleAll, v4SwapInput, v4Take } from "./abi";
-import type { SwapChain } from "./chains";
+import { maxAmountIn, tokenIn, wrappedNative, type SwapChain, type V3Chain } from "./chains";
+import { fmtUnits } from "./format";
 import { ACTION, PERMIT2_EXPIRY_SECONDS, ROUTER_KEEPS_OUTPUT, V4_SWAP, type Step } from "./plan";
 
 /*
@@ -20,7 +21,7 @@ export type DecodedStep =
       pool?: Hex;
       tokenIn: Address;
       amountIn: bigint;
-      /** Native ETH. */
+      /** The native coin (ETH, or OKB on X Layer). */
       minOut: bigint;
       recipient: Address;
       deadline: number;
@@ -77,7 +78,7 @@ function decodeV4Swap(chain: Extract<SwapChain, { dex: "uniswap-v4" }>, step: St
   };
 }
 
-function decodeV3Swap(chain: Extract<SwapChain, { dex: "uniswap-v3" }>, step: Step): DecodedSwap {
+function decodeV3Swap(chain: V3Chain, step: Step): DecodedSwap {
   const call = decodeFunctionData({ abi: swapRouter02Abi, data: step.tx.data });
   if (call.functionName !== "multicall" || call.args.length !== 2) fail("not multicall(deadline, data)");
   const [deadline, data] = call.args as readonly [bigint, readonly Hex[]];
@@ -88,15 +89,15 @@ function decodeV3Swap(chain: Extract<SwapChain, { dex: "uniswap-v3" }>, step: St
   if (unwrap.functionName !== "unwrapWETH9") fail(`second call ${unwrap.functionName}`);
   const [p] = swap.args;
   const [unwrapMin, recipient] = unwrap.args;
-  same(p.tokenIn, chain.usdc.address, "token in");
-  same(p.tokenOut, chain.weth, "token out");
+  same(p.tokenIn, tokenIn(chain).address, "token in");
+  same(p.tokenOut, wrappedNative(chain), "token out");
   same(p.recipient, ROUTER_KEEPS_OUTPUT, "swap recipient");
   if (p.fee !== chain.pool.fee || p.sqrtPriceLimitX96 !== 0n) fail("pool fee or price limit");
   if (unwrapMin !== p.amountOutMinimum) fail("unwrap minimum differs from swap minimum");
   return {
     kind: "swap",
     to: step.tx.to,
-    tokenIn: chain.usdc.address,
+    tokenIn: tokenIn(chain).address,
     amountIn: p.amountIn,
     minOut: unwrapMin,
     recipient: getAddress(recipient),
@@ -112,7 +113,7 @@ export function decodeStep(chain: SwapChain, step: Step): DecodedStep {
       const call = decodeFunctionData({ abi: erc20Abi, data: step.tx.data });
       if (call.functionName !== "approve") fail(call.functionName);
       const [spender, amount] = call.args;
-      same(step.tx.to, chain.usdc.address, "approved token");
+      same(step.tx.to, tokenIn(chain).address, "approved token");
       return { kind: "approve", to: step.tx.to, token: step.tx.to, spender: getAddress(spender), amount, value: step.tx.value };
     }
     case "permit2-approve": {
@@ -136,6 +137,11 @@ export function decodePlan(chain: SwapChain, steps: readonly Step[]): DecodedPla
   const swaps = decoded.filter((d): d is DecodedSwap => d.kind === "swap");
   if (swaps.length !== 1 || decoded[decoded.length - 1].kind !== "swap") fail("a plan ends in exactly one swap");
   const swap = swaps[0];
+  const cap = maxAmountIn(chain);
+  if (cap !== null && swap.amountIn > cap) {
+    const t = tokenIn(chain);
+    fail(`swap of ${fmtUnits(swap.amountIn, t.decimals, 6)} ${t.symbol}, above the ${chain.name} limit of ${fmtUnits(cap, t.decimals, 6)} ${t.symbol}`);
+  }
   // Every approval is for this swap's token and amount, and goes to the contract the swap uses.
   for (const d of decoded) {
     if (d.kind === "approve") {

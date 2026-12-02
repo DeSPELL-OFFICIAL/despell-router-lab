@@ -44,6 +44,14 @@ export const swapRouter02Abi = parseAbi([
   "function unwrapWETH9(uint256 amountMinimum, address recipient) payable",
 ]);
 
+/**
+ * Uniswap v3 QuoterV2 (v3-periphery IQuoterV2): not a view; it runs the swap and reverts with the result, so it is
+ * read with eth_call.
+ */
+export const quoterV2Abi = parseAbi([
+  "function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)",
+]);
+
 /** Events read from a swap receipt to show what arrived. */
 export const v4PoolManagerSwapEvent = parseAbi([
   "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)",
