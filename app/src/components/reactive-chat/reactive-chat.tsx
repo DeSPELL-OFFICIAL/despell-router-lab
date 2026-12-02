@@ -15,6 +15,7 @@ import type { RunOutcome } from "@/lib/reactive/run";
 import type { ReactiveUIMessage } from "@/lib/reactive-chat/server";
 import type { Card, ToolName } from "@/lib/reactive-chat/tools";
 import { BUTTONS_PATH } from "./buttons-link";
+import { chatError } from "./chat-error";
 import { generalLine } from "./general-line";
 import { PoolSummary } from "./pool-summary";
 import styles from "./reactive-chat.module.css";
@@ -48,18 +49,6 @@ const TOOL_LABEL: Record<ToolName, string> = {
 };
 
 type ChatState = { open: boolean; scripted: boolean } | null;
-
-/** The server's words for a failed message, and the seconds to wait when there were too many. */
-function chatError(error: Error): { message: string; retryAfter: number | null } {
-  try {
-    const parsed = JSON.parse(error.message) as { message?: string; retryAfter?: unknown };
-    const retryAfter = typeof parsed.retryAfter === "number" && parsed.retryAfter > 0 ? parsed.retryAfter : null;
-    if (parsed.message) return { message: parsed.message, retryAfter };
-  } catch {
-    // not JSON
-  }
-  return { message: "The chat did not answer. Try again in a moment, or use the Buttons page.", retryAfter: null };
-}
 
 /** The swap card at the amount the chat named. The amount is set first, so the panel opens on it; the card holds the amount from then on. */
 function SwapCardAt({ amountIn, onOutcome }: { amountIn: bigint; onOutcome: (o: RunOutcome) => void }) {
@@ -233,7 +222,12 @@ export function ReactiveChat() {
           <p className={`${styles.line} ${styles.error}`} role="alert">
             {waitUntil === null ? (
               <>
-                {chatError(error).message} <Link href={BUTTONS_PATH}>Buttons page →</Link>
+                {chatError(error).message}
+                {chatError(error).buttons ? (
+                  <>
+                    {" "}Or use the <Link href={BUTTONS_PATH}>Buttons page</Link>.
+                  </>
+                ) : null}
               </>
             ) : waitLeft > 0 ? (
               `Too many messages just now. Try again in ${waitLeft} s.`

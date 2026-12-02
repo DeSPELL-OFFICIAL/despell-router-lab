@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fresh, OWNER, PLATFORM, pool, T } from "@/lib/reactive/fixture";
 import { UNISWAP } from "@/lib/reactive/platform";
 import { A, B, BOARD, CHANGE_TX, ctxWith, fakeReads, SWAP_TX } from "./test-kit";
-import { findNamed, isOurs, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool } from "./tools";
+import { DEFAULT_USDC, findNamed, isOurs, ownerTool, poolsTool, swapTool, whyPoolTool, whyTxTool } from "./tools";
 
 const text = (r: { say: string[] }) => r.say.join(" ");
 
@@ -29,6 +29,15 @@ describe("the chat's tools", () => {
     expect((await swapTool(ctxWith(), { amountUsdc: "10 USDC" })).card).toEqual({ kind: "swap", amountIn: "10000000" });
   });
 
+  it("quote 1 USDC when no amount is named, an amount the testnet pools can fill", async () => {
+    expect(DEFAULT_USDC).toBe(1_000_000n);
+    const asked: bigint[] = [];
+    const base = fakeReads();
+    const r = await poolsTool(ctxWith({ reads: { ...base, board: (amountIn) => (asked.push(amountIn), base.board(amountIn)) } }), {});
+    expect(asked).toEqual([1_000_000n]);
+    expect(r.ok).toBe(true);
+  });
+
   it("say when the chain does not answer, without a card", async () => {
     const r = await swapTool(ctxWith({ reads: fakeReads({ board: () => Promise.reject(new Error("down")) }) }), { amountUsdc: "10" });
     expect(r).toMatchObject({ ok: false });
@@ -39,7 +48,7 @@ describe("the chat's tools", () => {
     const r = await poolsTool(ctxWith(), {});
     expect(text(r)).toContain("Pool A: Narrowed · 3 s ago, fee 10%");
     expect(text(r)).toContain("left out of the route");
-    expect(text(r)).toContain("The best open pool for 10 USDC is Pool B, ≈ 0.0032 ETH.");
+    expect(text(r)).toContain("The best open pool for 1 USDC is Pool B, ≈ 0.0032 ETH.");
   });
 
   it("find a pool by its name or id", () => {

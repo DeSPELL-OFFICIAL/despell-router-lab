@@ -75,7 +75,8 @@ export type ToolContext = {
   recentTx: Hex | null;
 };
 
-export const DEFAULT_USDC = 10_000_000n;
+/** A quote with no amount named: an amount the testnet pools can fill, so the first answer is not "cannot fill". */
+export const DEFAULT_USDC = 1_000_000n;
 export const MAX_USDC = 100_000_000n;
 
 const NOT_DEPLOYED = words(

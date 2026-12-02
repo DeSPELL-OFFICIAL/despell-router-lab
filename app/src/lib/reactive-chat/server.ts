@@ -246,7 +246,7 @@ export async function handleReactiveChat(body: unknown, deps: ChatDeps): Promise
   const sentBytes = new TextEncoder().encode(JSON.stringify(modelMessages)).length;
   const perStep = { inputTokens: sentBytes + MAX_STEPS * (MAX_OUTPUT_TOKENS + 2_048) + ADDED_BYTES, outputTokens: MAX_OUTPUT_TOKENS };
   const settle = deps.reserve ? deps.reserve({ inputTokens: perStep.inputTokens * MAX_STEPS, outputTokens: perStep.outputTokens * MAX_STEPS }) : () => {};
-  if (!settle) return jsonError(503, "budget_spent", "Today's budget for the model is used up. Use the Buttons page, or try again tomorrow (UTC).");
+  if (!settle) return jsonError(503, "budget_spent", "Today's budget for the model is used up. Try again tomorrow (UTC).");
 
   const ran: ToolResult[] = [];
   const ctx: ToolContext = { ...deps.tools, account: (parsed.data.account as `0x${string}` | undefined) ?? null, recentTx: (parsed.data.recentTx as `0x${string}` | undefined) ?? null };
