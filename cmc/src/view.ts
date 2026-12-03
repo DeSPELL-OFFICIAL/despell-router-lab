@@ -36,6 +36,8 @@ export interface RowView {
   badges: Badge[];
   bestBlocked: BestBlocked | null;
   buy: BuyState;
+  /** CMC's logo for the token (Wrapper.logo); absent when there is none. */
+  logo?: string;
 }
 
 export interface FoldedRowView {
@@ -113,6 +115,7 @@ export function buildWrapperScreen(result: CompareResult, buyability: ReadonlyMa
       badges,
       bestBlocked: r.bestBlocked ?? null,
       buy: buyState(buyability.get(key)),
+      ...(w.logo ? { logo: w.logo } : {}),
     });
   }
 

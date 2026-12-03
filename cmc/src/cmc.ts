@@ -73,6 +73,8 @@ export interface CryptoInfo {
     token_address: string;
   } | null;
   contract_address?: CryptoContractAddress[];
+  /** CMC-hosted logo PNG (64 px by default); returned when `aux` includes "logo". */
+  logo?: string;
 }
 
 /** Requests by `id` are keyed by the cryptocurrency id as a string. */
@@ -142,7 +144,8 @@ export function createCmcClient(options: CmcClientOptions): CmcClient {
       if (ids.length === 0) throw new Error("cryptoInfo needs at least one id");
       return get<CryptoInfoData>("/v2/cryptocurrency/info", {
         id: ids.join(","),
-        aux: "platform",
+        // The logo costs nothing more: the call is charged per 250 ids returned.
+        aux: "platform,logo",
         skip_invalid: "true",
       });
     },

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { FoldedRowView, NoBestReason, RowView, WrapperScreen } from "@despell-lab/cmc";
 import { BuyButton } from "./buy-button";
+import { TokenMark } from "./token-mark";
 
 /*
   The wrapper list card (design: WrapperCompareCard). One row per wrapper,
@@ -61,7 +62,7 @@ function Row({ row, open }: { row: RowView; open: boolean }) {
   return (
     <details className="cmc-row" open={open} data-row={row.key}>
       <summary className="cmc-row-head">
-        <span className="ds-logo" aria-hidden="true">{row.symbol.slice(0, 3).toUpperCase()}</span>
+        <TokenMark symbol={row.symbol} logo={row.logo} chainId={row.chainId} size="row" />
         <span className="cmc-row-name">
           <b>{row.symbol}</b>
           <span className="cmc-row-sub">
@@ -94,6 +95,7 @@ function Row({ row, open }: { row: RowView; open: boolean }) {
           chainId={row.chainId}
           tokenAddress={row.address}
           symbol={row.symbol}
+          logo={row.logo}
           primary={primary}
           disabledReason={canBuy ? undefined : BUY_OFF[row.buy.kind === "disabled" ? row.buy.reason : "check_failed"]}
         />

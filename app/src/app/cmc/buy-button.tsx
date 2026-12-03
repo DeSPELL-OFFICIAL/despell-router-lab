@@ -22,6 +22,8 @@ type Props = {
   disabledReason?: string;
   /** The stock the list was measured for (its CMC symbol). The buy quote is refused if the list has moved on. */
   stock?: string;
+  /** CMC's logo for the token (RowView.logo), drawn on the buy card's amounts. */
+  logo?: string;
 };
 
 const timeUtc = (iso: string) => {
@@ -87,7 +89,7 @@ function DespellLink({ chainId, tokenAddress, disabledReason }: Pick<Props, "cha
   );
 }
 
-export function BuyButton({ chainId, tokenAddress, symbol, primary, disabledReason, stock }: Props) {
+export function BuyButton({ chainId, tokenAddress, symbol, primary, disabledReason, stock, logo }: Props) {
   const chain = buyChain(chainId);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -110,7 +112,7 @@ export function BuyButton({ chainId, tokenAddress, symbol, primary, disabledReas
   return (
     <div className="cmc-buy" data-buy={open ? "open" : "closed"}>
       {open ? (
-        <BuyCard chain={chain} tokenAddress={tokenAddress} symbol={symbol} stock={stock} onClose={() => setOpen(false)} onBusyChange={setBusy} />
+        <BuyCard chain={chain} tokenAddress={tokenAddress} symbol={symbol} stock={stock} logo={logo} onClose={() => setOpen(false)} onBusyChange={setBusy} />
       ) : (
         <button type="button" className={primary ? "ds-btn is-primary" : "ds-btn is-secondary"} onClick={() => setOpen(true)}>
           Buy {symbol}

@@ -17,14 +17,14 @@ test("RWA quotes call sends the key only as a header and the symbol as a query",
   assert.ok(!req.url.toString().includes(KEY), "key must not be in the URL");
 });
 
-test("crypto info asks by id with platform data", async () => {
+test("crypto info asks by id with platform data and the logo", async () => {
   const f = fakeFetch({ "/v2/cryptocurrency/info": { body: cryptoInfoNvda() } });
   const cmc = createCmcClient({ apiKey: KEY, fetch: f.fetch });
   const res = await cmc.cryptoInfo([36992, 38093]);
 
   assert.ok(res.data["36992"]);
   assert.equal(f.seen[0]!.url.searchParams.get("id"), "36992,38093");
-  assert.equal(f.seen[0]!.url.searchParams.get("aux"), "platform");
+  assert.equal(f.seen[0]!.url.searchParams.get("aux"), "platform,logo");
 });
 
 test("CMC error envelopes become CmcError without leaking the key", async () => {

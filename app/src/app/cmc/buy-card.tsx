@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { SignCard } from "@/components/sign-card/sign-card";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { SignCard, type Amount, type Outcome } from "@/components/sign-card/sign-card";
 import type { BuyChain } from "@/lib/cmc-buy/chains";
 import { BUY_AMOUNTS_USD, type BuyAmountUsd } from "@/lib/cmc-buy/limits";
-import { buyCardView } from "@/lib/cmc-buy/view";
+import { buyCardView, type BuyCardView } from "@/lib/cmc-buy/view";
+import { cmcUsdcLogo } from "@/lib/cmc-logos";
+import { LOGO_DATA } from "@/lib/hsk-logos/logo-data";
+import { TokenMark } from "./token-mark";
 import { useBuy } from "./use-buy";
 import "./buy-card.css";
 
@@ -21,6 +24,8 @@ export type BuyCardProps = {
   tokenAddress: string;
   symbol: string;
   stock?: string;
+  /** CMC's logo for the token (RowView.logo); without it the token's letters are drawn. */
+  logo?: string;
   onClose: () => void;
   /** Told when signing starts and stops, so the row can keep its other controls still. */
   onBusyChange?: (busy: boolean) => void;
@@ -38,9 +43,22 @@ function AmountChips({ value, onPick, disabled }: { value: BuyAmountUsd; onPick:
   );
 }
 
-function Card({ chain, tokenAddress, symbol, stock, amountUsd, onClose, onBusyChange }: Omit<BuyCardProps, "onClose"> & { amountUsd: BuyAmountUsd; onClose: () => void }) {
+/** The amounts with their token's and network's logos; a row without a token (no quote, amount unknown) keeps the empty mark. */
+export function buyCardMarks(chain: BuyChain, symbol: string, logo: string | undefined, view: Pick<BuyCardView, "sends" | "receives">, outcome: Outcome | undefined) {
+  const usdc = cmcUsdcLogo(chain.id, chain.usdc.address);
+  const tokenMark = <TokenMark symbol={symbol} logo={logo} chainId={chain.id} />;
+  const marked = (a: Amount | undefined, mark: ReactNode): Amount | undefined => (a && a.token ? { ...a, mark } : a);
+  return {
+    sends: marked(view.sends, <TokenMark symbol="USDC" logo={usdc ? LOGO_DATA[usdc] : null} chainId={chain.id} />),
+    receives: marked(view.receives, tokenMark),
+    outcome: outcome && { ...outcome, received: outcome.received.token ? { ...outcome.received, mark: tokenMark } : outcome.received },
+  };
+}
+
+function Card({ chain, tokenAddress, symbol, stock, logo, amountUsd, onClose, onBusyChange }: Omit<BuyCardProps, "onClose"> & { amountUsd: BuyAmountUsd; onClose: () => void }) {
   const buy = useBuy({ chain, tokenAddress, symbol, stock, amountUsd });
   const view = buyCardView(buy.state);
+  const marks = buyCardMarks(chain, symbol, logo, view, buy.outcome);
   const phase = buy.state.phase.kind;
   // Held until reload counts as busy for the row: no Cancel, no other amount, no DeSpell link beside it.
   const still = view.busy || view.held;
@@ -60,8 +78,8 @@ function Card({ chain, tokenAddress, symbol, stock, amountUsd, onClose, onBusyCh
             {view.status.text}
           </span>
         }
-        sends={view.sends}
-        receives={view.receives}
+        sends={marks.sends}
+        receives={marks.receives}
         route={view.route}
         cost={view.cost}
         check={view.check}
@@ -69,7 +87,7 @@ function Card({ chain, tokenAddress, symbol, stock, amountUsd, onClose, onBusyCh
         sign={{ simulation: view.simulation, busy: view.busy, onSign: () => void buy.sign() }}
         prerequisite={buy.prerequisite}
         onCancel={stuck ? buy.newQuote : still ? undefined : onClose}
-        outcome={buy.outcome}
+        outcome={marks.outcome}
         notice={
           buy.notice || buy.txLink ? (
             <span>
