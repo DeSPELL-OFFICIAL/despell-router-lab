@@ -142,6 +142,10 @@ export function ProofView({ file, report, hspLive }: { file: ProofFile; report: 
             </li>
           )}
           <li>Success means the receipt says so and its events show what the line says. Otherwise the line reads <q>does not match</q>.</li>
+          <li>
+            <q>No receipt served</q> means the transaction is in the block shown, but the nodes asked did not serve its receipt, so it has no verdict yet. <q>Not mined yet</q> is only for a transaction in no
+            block.
+          </li>
           <li>A verdict and its difference in bps appear only where a record on HashKey Chain carries them.</li>
         </ul>
         <p className={styles.back}>

@@ -3,9 +3,9 @@
   A read that fails is "not_read", never a success. A transaction in a block is
   never "pending": when its node serves no receipt, other public nodes of that
   chain are asked, and if none does either the line says so, without a verdict.
-  One report is reused for
-  a minute so page views do not become RPC calls one for one; a report with a
-  line still to be read, mined or found is reused for ten seconds only.
+  One report is reused for a minute so page views do not become RPC calls one
+  for one; a report with a line still to be read, mined or found is reused for
+  ten seconds only.
 */
 import { BASE_CHAIN_ID, DEFAULT_BASE_RPC_URL, DEFAULT_HSK_RPC_URL, HSK_CHAIN_ID, rpcCall, RpcError, type Fetch } from "@despell-lab/hsk";
 import { encodeEventTopics, getAddress, isAddress, type Address } from "viem";
@@ -56,6 +56,11 @@ const SETTLEMENT_RPC: Readonly<Record<number, string>> = { 11155111: "https://et
 const SECOND_RPC: Readonly<Record<number, readonly string[]>> = {
   11155111: ["https://ethereum-sepolia-rpc.publicnode.com", "https://sepolia.gateway.tenderly.co"],
 };
+/** The same node written another way (case, a trailing slash). */
+function sameNode(a: string, b: string | undefined): boolean {
+  const norm = (u: string) => u.trim().toLowerCase().replace(/\/+$/u, "");
+  return b !== undefined && norm(a) === norm(b);
+}
 const BLOCKSCOUT = "https://hsk.blockscout.com/api/v2/addresses";
 const RECORDED = encodeEventTopics({ abi: EVENTS, eventName: "Recorded" })[0];
 
@@ -100,19 +105,26 @@ export async function readProof(deps: { env?: Env; fetch?: Fetch; now?: () => Da
   };
   const onChain = (chainId: number): Promise<boolean> => nodeOn(urls[chainId], chainId);
 
-  /** The receipt from another node of the chain, with that node, or null when none serves it. */
-  async function receiptElsewhere(row: ProofRow): Promise<{ receipt: Receipt; url: string } | null> {
-    const others = (SECOND_RPC[row.chainId] ?? []).filter((u) => u !== urls[row.chainId]);
-    for (const url of others.length ? others : [urls[row.chainId]]) {
+  /**
+    The receipt of a transaction in block `inBlock` from another node of its chain, with that node.
+    "none": a node of this chain answered that it has none. Null: no node gave an answer to believe.
+  */
+  async function receiptElsewhere(row: ProofRow, inBlock: number): Promise<{ receipt: Receipt; url: string } | "none" | null> {
+    const own = urls[row.chainId];
+    const others = (SECOND_RPC[row.chainId] ?? []).filter((u) => !sameNode(u, own));
+    let none = false;
+    for (const url of others.length ? others : [own]) {
       try {
         if (!url || !(await nodeOn(url, row.chainId))) continue;
         const receipt = await callAt<Receipt | null>(url, "eth_getTransactionReceipt", [row.tx]);
-        if (receipt) return { receipt, url };
+        if (!receipt) none = true;
+        // Another transaction's receipt, or one in another block than the line's node said, is not this answer.
+        else if (receipt.transactionHash?.toLowerCase() === row.tx && Number(receipt.blockNumber) === inBlock) return { receipt, url };
       } catch {
         // This node did not answer; the next one may.
       }
     }
-    return null;
+    return none ? "none" : null;
   }
 
   async function readRow(row: ProofRow): Promise<RowReport> {
@@ -123,13 +135,15 @@ export async function readProof(deps: { env?: Env; fetch?: Fetch; now?: () => Da
       if (!receipt) {
         const tx = await callAt<{ hash?: unknown; blockNumber?: unknown; from?: unknown } | null>(url, "eth_getTransactionByHash", [row.tx]);
         if (!tx) return { ...NOT_READ, state: "not_found" };
-        if (typeof tx.hash !== "string" || tx.hash.toLowerCase() !== row.tx) return { ...NOT_READ, state: "mismatch", what: "The node answered with another transaction." };
+        if (typeof tx.hash !== "string" || !/^0x[0-9a-f]{64}$/iu.test(tx.hash)) return NOT_READ;
+        if (tx.hash.toLowerCase() !== row.tx) return { ...NOT_READ, state: "mismatch", what: "The node answered with another transaction." };
         const inBlock = typeof tx.blockNumber === "string" && /^0x[0-9a-f]+$/iu.test(tx.blockNumber) ? Number(tx.blockNumber) : null;
         if (inBlock === null) return { ...NOT_READ, state: "pending" };
-        const found = await receiptElsewhere(row);
-        if (!found) {
+        const found = await receiptElsewhere(row, inBlock);
+        if (found === null) return NOT_READ;
+        if (found === "none") {
           const from = typeof tx.from === "string" && isAddress(tx.from, { strict: false }) ? getAddress(tx.from) : null;
-          return { state: "no_receipt", what: "In a block, but no node asked served its receipt, so whether it succeeded is not read.", block: inBlock, at: null, from };
+          return { state: "no_receipt", what: "In a block, but the nodes asked served no receipt for it, so whether it succeeded is not read.", block: inBlock, at: null, from };
         }
         ({ receipt, url } = found);
       }
