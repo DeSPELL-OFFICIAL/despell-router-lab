@@ -1,0 +1,359 @@
+{
+  "schema": "despell-platform-latency/1",
+  "measuredAt": "2026-12-02T02:33:52.159Z",
+  "commit": "031e6d3567ec58c4c04c4c3d9b5f8c5c453eea0b",
+  "origin": {
+    "chainId": 84532,
+    "hook": "0x00eb66e1030562ca0825ec0208778b0cc2822000",
+    "poolId": "0x831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea70"
+  },
+  "reactive": {
+    "chainId": 5318007,
+    "poolReflexV2": "0xe12796f87eb19a575e90e77254ee487928afef8f"
+  },
+  "destination": {
+    "chainId": 84532,
+    "poolGuardV2": "0xb59b9cf900e7fbd693a78ef493f918f01837d368"
+  },
+  "method": "seconds = PoolGuardV2 Marked/MarkKept block timestamp - FeeUpdated block timestamp; reactive.seconds = PoolReflexV2 Reflex block timestamp on Lasna - FeeUpdated block timestamp; matched by the origin transaction",
+  "summary": {
+    "changes": 15,
+    "reported": 15,
+    "missing": 0,
+    "medianSeconds": 1,
+    "p90Seconds": 2,
+    "minSeconds": 1,
+    "maxSeconds": 2,
+    "medianBlocks": 6,
+    "medianReactiveSeconds": 0
+  },
+  "runs": [
+    {
+      "change": 1,
+      "oldFee": 0,
+      "newFee": 500,
+      "feeTx": "0xbb14e63b88b9166008fcdf05c1eece9a37169be4ef4056d43bf34f5d75b85131",
+      "feeBlock": 66281445,
+      "feeTime": 1796178157,
+      "result": "marked",
+      "reactive": {
+        "tx": "0xad503d3241e21736a531e4cbf86baa1f29adf53f8eaa413d6dc00f5e4f1f93e7",
+        "block": 9740954,
+        "time": 1796178156,
+        "seconds": -1
+      },
+      "status": 2,
+      "markTx": "0x976cd4b428f60798cdca808edd3a032b4f90e38095aae3c3caad300de3cf9e37",
+      "markBlock": 66281449,
+      "markTime": 1796178158,
+      "blocks": 4,
+      "seconds": 1
+    },
+    {
+      "change": 2,
+      "oldFee": 500,
+      "newFee": 100000,
+      "feeTx": "0xf94a105853e61766964ca6d37ac7a08873e42a4283eaccac1625da3c34fcfc01",
+      "feeBlock": 66282038,
+      "feeTime": 1796178276,
+      "result": "marked",
+      "reactive": {
+        "tx": "0x072912a4647abc6730dccb4f4e94cda1d1c56b56ff53f59034efbd48f9fde151",
+        "block": 9741064,
+        "time": 1796178275,
+        "seconds": -1
+      },
+      "status": 2,
+      "markTx": "0x84e794132cdceab88b2e59e0661ca52d1c9f68eb9b26ad1a89a7a8a872f993aa",
+      "markBlock": 66282042,
+      "markTime": 1796178277,
+      "blocks": 4,
+      "seconds": 1
+    },
+    {
+      "change": 3,
+      "oldFee": 100000,
+      "newFee": 500,
+      "feeTx": "0xc00cb7d672180d9cefaaa9526efdf097f012247f80eacafd55d3a5902aed9c73",
+      "feeBlock": 66282446,
+      "feeTime": 1796178358,
+      "result": "kept",
+      "reactive": {
+        "tx": "0xe1f987f6bfd0260caa57989917ecbfbf813e3c64de38247a7bc24c3cba93e5da",
+        "block": 9741139,
+        "time": 1796178357,
+        "seconds": -1
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0xec997b21ff06ef5e11f228445fb2879b7783e04d0b16b74ee43a1834c3de8025",
+      "markBlock": 66282454,
+      "markTime": 1796178359,
+      "blocks": 8,
+      "seconds": 1
+    },
+    {
+      "change": 4,
+      "oldFee": 500,
+      "newFee": 3000,
+      "feeTx": "0xea8fcffd7ebe75f373f941e45c5debee6acfff63aa573f3e8ed9c52fcc6c99ba",
+      "feeBlock": 66283029,
+      "feeTime": 1796178474,
+      "result": "marked",
+      "reactive": {
+        "tx": "0x6206cb242b15152a32ff2cbe5b7ee31d50f4ce36490dbe9910a34d3c35f9648e",
+        "block": 9741248,
+        "time": 1796178474,
+        "seconds": 0
+      },
+      "status": 2,
+      "markTx": "0x4476fb4ea2c94f14150bf8b6bbef9f16ddca4078a85719edf92ccabc4155e13e",
+      "markBlock": 66283037,
+      "markTime": 1796178476,
+      "blocks": 8,
+      "seconds": 2
+    },
+    {
+      "change": 5,
+      "oldFee": 3000,
+      "newFee": 500,
+      "feeTx": "0xa2314b3a75028310798e506c160027382aa5183b88f2368b1ba34d4918238685",
+      "feeBlock": 66283119,
+      "feeTime": 1796178492,
+      "result": "kept",
+      "reactive": {
+        "tx": "0x4d059225133a752dcad6cf0bb71c022e3a49757bcf1ec75a53ef6fb91bb4ad8c",
+        "block": 9741264,
+        "time": 1796178492,
+        "seconds": 0
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0xe0bb905f14898f84b2a6b6f4a70c52b37d4e699d1c6adf043a0e94907a96cde4",
+      "markBlock": 66283127,
+      "markTime": 1796178494,
+      "blocks": 8,
+      "seconds": 2
+    },
+    {
+      "change": 6,
+      "oldFee": 500,
+      "newFee": 3000,
+      "feeTx": "0x8f223332930a78f0e3f9f0de6ca2846d9976630ad44b54406e0a3342f91df7e7",
+      "feeBlock": 66283232,
+      "feeTime": 1796178515,
+      "result": "kept",
+      "reactive": {
+        "tx": "0xd25dc44f1d8f4a4372453e869df6f93b5ae615f27ce9e12155c7c8c095f6518a",
+        "block": 9741285,
+        "time": 1796178515,
+        "seconds": 0
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0xb79264d123994449328fad0ba6d38ab1d7c806c9b655eb26ef5c52a996c3f87f",
+      "markBlock": 66283239,
+      "markTime": 1796178516,
+      "blocks": 7,
+      "seconds": 1
+    },
+    {
+      "change": 7,
+      "oldFee": 3000,
+      "newFee": 500,
+      "feeTx": "0xda51e7cfd03914c7d5a28f0e14d039b52bfcdc42dd3d4d5b0cb233660ba23804",
+      "feeBlock": 66283335,
+      "feeTime": 1796178535,
+      "result": "kept",
+      "reactive": {
+        "tx": "0x98d8fbbbba9036d93768b102389c3a0b7959b9f238bb783c3a94767f2f05a6b3",
+        "block": 9741303,
+        "time": 1796178534,
+        "seconds": -1
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0x9bffa066719ad0bffa6ee97f43ee712b6e747620e987dd1780c82006c1484521",
+      "markBlock": 66283338,
+      "markTime": 1796178536,
+      "blocks": 3,
+      "seconds": 1
+    },
+    {
+      "change": 8,
+      "oldFee": 500,
+      "newFee": 3000,
+      "feeTx": "0x9e64c05f6392f40cc5c9c16161ca97545f904bec83fdafac33099ac09654f7a0",
+      "feeBlock": 66283405,
+      "feeTime": 1796178549,
+      "result": "kept",
+      "reactive": {
+        "tx": "0x646dcb722f7b2300228d15220ae34267b12c2095fbf3f030e6d6359c9ad863b6",
+        "block": 9741316,
+        "time": 1796178549,
+        "seconds": 0
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0x5e5eb412b4f89619c6ca26292461014cce7bedd31684b08187f61b98a1f9a19b",
+      "markBlock": 66283410,
+      "markTime": 1796178550,
+      "blocks": 5,
+      "seconds": 1
+    },
+    {
+      "change": 9,
+      "oldFee": 3000,
+      "newFee": 500,
+      "feeTx": "0x6b05ee9dccea33eb14cfb891c8d5069fba85fb85c543f84bae3e7817c4c2a940",
+      "feeBlock": 66283485,
+      "feeTime": 1796178565,
+      "result": "kept",
+      "reactive": {
+        "tx": "0xf1b4704eb020ec0d16cf14738ff9532659462dbd54277614d2cbf090d2de1d0f",
+        "block": 9741331,
+        "time": 1796178565,
+        "seconds": 0
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0xe420791b8f24a41cf0a76749eb02618bf7dff748eecd0965abd7f382b6aaa4d6",
+      "markBlock": 66283490,
+      "markTime": 1796178566,
+      "blocks": 5,
+      "seconds": 1
+    },
+    {
+      "change": 10,
+      "oldFee": 500,
+      "newFee": 3000,
+      "feeTx": "0x5e0bbdf2ad27f5e7bae02d6129c9e5371d76127d7c418a4b0c8cde1a5a9b9852",
+      "feeBlock": 66283580,
+      "feeTime": 1796178584,
+      "result": "kept",
+      "reactive": {
+        "tx": "0xb6e1afeb73327ec6ef2a07363dbe6d66bb5e68a24604c2212ae6db9de48bea5d",
+        "block": 9741349,
+        "time": 1796178584,
+        "seconds": 0
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0x6ca2b3f6604326bab8d5756a8764324371de3d0f89a59281db4c3b42ef9ae713",
+      "markBlock": 66283586,
+      "markTime": 1796178586,
+      "blocks": 6,
+      "seconds": 2
+    },
+    {
+      "change": 11,
+      "oldFee": 3000,
+      "newFee": 500,
+      "feeTx": "0xb24bd9d81227f933ef2f7a762bb9bfcb5e18a734a619f01fe0a443ab6bbffcab",
+      "feeBlock": 66283677,
+      "feeTime": 1796178604,
+      "result": "kept",
+      "reactive": {
+        "tx": "0x1e4a34936cea6ed66dd8ef0d402415e198bb50201d0f9d987ca8f0d23f696c9d",
+        "block": 9741367,
+        "time": 1796178603,
+        "seconds": -1
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0x9b21f1f447ae396ef2423e7f7aaa1a913edcda665e8b1b7a171f4d58e184e2a2",
+      "markBlock": 66283683,
+      "markTime": 1796178605,
+      "blocks": 6,
+      "seconds": 1
+    },
+    {
+      "change": 12,
+      "oldFee": 500,
+      "newFee": 3000,
+      "feeTx": "0x02e9f0c11e38c9c0ebce15ef11d61dfa4451d268c55ef2340e1e226678430a78",
+      "feeBlock": 66283763,
+      "feeTime": 1796178621,
+      "result": "kept",
+      "reactive": {
+        "tx": "0x7df555d48ad3604ee182c2c4dee365fa183bd1016c0245c66f03e7a4d684cb52",
+        "block": 9741383,
+        "time": 1796178621,
+        "seconds": 0
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0x800d66d39575dfac2b2c8d3c85138c644801850d43bc8d3553c57ce04efab41a",
+      "markBlock": 66283771,
+      "markTime": 1796178623,
+      "blocks": 8,
+      "seconds": 2
+    },
+    {
+      "change": 13,
+      "oldFee": 3000,
+      "newFee": 500,
+      "feeTx": "0xbd2cc7f77ccf7536145486e7011b4b27fde7bc409a3e7b992b53cdd74228e384",
+      "feeBlock": 66283843,
+      "feeTime": 1796178637,
+      "result": "kept",
+      "reactive": {
+        "tx": "0xca18fcb6d2d08421d4b0784778c7b6d06c83b5a235eac281fb2e7c4e70874cf3",
+        "block": 9741397,
+        "time": 1796178636,
+        "seconds": -1
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0xbb46b3c453e000dfe6066210691fe891a3f8414fa8a8b058043b504ccff84531",
+      "markBlock": 66283849,
+      "markTime": 1796178638,
+      "blocks": 6,
+      "seconds": 1
+    },
+    {
+      "change": 14,
+      "oldFee": 500,
+      "newFee": 3000,
+      "feeTx": "0x578772ff818d3deecbf6b0801b5c60403f1513f1b97414a36c1cd9650dda2653",
+      "feeBlock": 66283925,
+      "feeTime": 1796178653,
+      "result": "kept",
+      "reactive": {
+        "tx": "0xb805f8b7a39fde27188914d22af57e69c9aef99eccceba1c19d605f687a327c5",
+        "block": 9741412,
+        "time": 1796178653,
+        "seconds": 0
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0xd41d2dc927f9b019035acdcf47e2ce8371f7d4594e2f2d6812c935af8cc677d6",
+      "markBlock": 66283933,
+      "markTime": 1796178655,
+      "blocks": 8,
+      "seconds": 2
+    },
+    {
+      "change": 15,
+      "oldFee": 3000,
+      "newFee": 500,
+      "feeTx": "0xf019ca00a5b3634fcef534759b08161fcf7f6917bf40769f3e2904b5ff600994",
+      "feeBlock": 66284014,
+      "feeTime": 1796178671,
+      "result": "kept",
+      "reactive": {
+        "tx": "0x7302aa7006fe26e31871e88dd33fb408c2a9cfa430df5e7f2ac271a4d0d5afc0",
+        "block": 9741428,
+        "time": 1796178670,
+        "seconds": -1
+      },
+      "status": 2,
+      "requested": 2,
+      "markTx": "0x9f2724827de42a39e685e932e2af695bddbd6875f0b3ec407944ba7cc690ebc1",
+      "markBlock": 66284018,
+      "markTime": 1796178672,
+      "blocks": 4,
+      "seconds": 1
+    }
+  ]
+}

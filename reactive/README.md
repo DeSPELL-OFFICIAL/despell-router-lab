@@ -307,6 +307,27 @@ its deployed bytecode can be rebuilt.
 | `scripts/loop-demo.mjs` | The loop a step per signal, for a screen recording: a pool's fee to 10% (marked), back to 0.05% (mark kept), reopen. `STEPS` picks pool A, pool B or both (both marked: no route); each pool's three steps run in that order, so a finished run leaves both open. Each run replaces its record (`OUT`), by default the first video's | Base Sepolia |
 | `scripts/chain.mjs` | The JSON-RPC reads, forge runs, reaction lookup and mark wait the three scripts above share | — |
 | `scripts/report.mjs` | Turns a measurement into `deployments/reflex-page.json` and this README's latency table (no key) | — |
+| `scripts/platform.mjs` | The platform's record, read only: waits for a mark, records refused swaps and test previews by `eth_call`, writes `deployments/platform-*.json` | both |
+
+## The open platform (`src/platform/`, `reflex/src/platform/`)
+
+The same reflex for pools anyone opens. One hook, `OpenFeeHook`, opens ETH/USDC pools for whoever calls `openPool` and
+lets only that caller change the pool's fee. Every change is numbered and paid for with a watch fee. `PoolReflexV2` on
+Lasna watches every pool with one subscription; `PoolGuardV2` holds the marks; `GuardedSwap` refuses a pool whose
+newest change is not reported or is marked; `PoolTester` reopens a pool when a trial round trip on chain passes, and
+anyone may run it. The interface the app builds on, the cost of the watch, what Reactive adds and what it does not,
+and the remaining risks: [`platform-interface.md`](platform-interface.md).
+
+```sh
+cd reflex
+FOUNDRY_PROFILE=fork forge test --match-path 'test-fork/platform/*'
+# deploys with the same scripts on a Base Sepolia fork and runs a visitor: open → mark → refused swap → test → swap
+#   → 10% → refused → back to 0.05% → still refused → test → five watch fees reach the proxy and the faucet
+node scripts/platform.mjs refusal --swapper <GuardedSwap> --pool <poolId> --from <an address holding 0.0001 ETH> --out refusals.jsonl
+# eth_call of a 0.0001 ETH swap at a pinned block: PoolNotOpen(poolId, 2) while the pool is narrowed (no key)
+```
+
+Deployment and the record files: [`platform-interface.md` → Deployment](platform-interface.md#deployment).
 
 ## Build and test
 
@@ -317,8 +338,8 @@ FOUNDRY_PROFILE=fork forge test       # runs the scripts below against Uniswap's
 
 cd reflex
 forge test                            # PoolGuard and PoolReflex rules, and the whole loop with a stand-in system contract and proxy
-FOUNDRY_PROFILE=fork forge test       # the real hook on Base Sepolia, and Lasna's real system contract (needs network)
-node --test scripts/*.test.mjs        # the report builder
+FOUNDRY_PROFILE=fork forge test       # the real hook on Base Sepolia, Lasna's real system contract, and the platform on a Base Sepolia fork (needs network)
+node --test scripts/*.test.mjs        # the report builder and the platform record
 ```
 
 The root of this repository has no git submodules (other folders share it), so the dependency pins live in
