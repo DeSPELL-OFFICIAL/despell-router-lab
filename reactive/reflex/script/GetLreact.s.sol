@@ -11,7 +11,8 @@ interface ILreactFaucet {
 
 /// @notice Buys testnet lREACT on Lasna with Base Sepolia ETH through Reactive's faucet (1 transaction).
 /// @dev FAUCET_WEI=<wei> forge script script/GetLreact.s.sol --rpc-url base_sepolia --broadcast
-///      (run through ../scripts/with-key.mjs). The faucet takes at most 5 ETH per transaction.
+///      (run through ../scripts/with-key.mjs). The docs say the faucet takes at most 5 ETH per transaction; the Base
+///      Sepolia faucet itself keeps what is above 1 ETH.
 contract GetLreact is ReflexConfig {
     function run() external {
         _requireChain(BASE_SEPOLIA);

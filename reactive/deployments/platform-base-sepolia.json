@@ -1,0 +1,519 @@
+{
+  "schema": "despell-platform/1",
+  "recordedAt": "2026-12-02T02:33:52.159Z",
+  "commit": "031e6d3567ec58c4c04c4c3d9b5f8c5c453eea0b",
+  "chains": {
+    "base": {
+      "chainId": 84532,
+      "name": "Base Sepolia"
+    },
+    "lasna": {
+      "chainId": 5318007,
+      "name": "Reactive Lasna"
+    }
+  },
+  "contracts": {
+    "OpenFeeHook": {
+      "chainId": 84532,
+      "address": "0x00eb66e1030562ca0825ec0208778b0cc2822000",
+      "url": "https://sepolia.basescan.org/address/0x00eb66e1030562ca0825ec0208778b0cc2822000"
+    },
+    "WatchTank": {
+      "chainId": 84532,
+      "address": "0xdd58cbb0d0b65f5115f14d958e0838543a59f64f",
+      "url": "https://sepolia.basescan.org/address/0xdd58cbb0d0b65f5115f14d958e0838543a59f64f"
+    },
+    "PoolGuardV2": {
+      "chainId": 84532,
+      "address": "0xb59b9cf900e7fbd693a78ef493f918f01837d368",
+      "url": "https://sepolia.basescan.org/address/0xb59b9cf900e7fbd693a78ef493f918f01837d368"
+    },
+    "PoolTester": {
+      "chainId": 84532,
+      "address": "0x9f4f02cef2fd82754f4a3655b7b7092b5b1816c4",
+      "url": "https://sepolia.basescan.org/address/0x9f4f02cef2fd82754f4a3655b7b7092b5b1816c4"
+    },
+    "GuardedSwap": {
+      "chainId": 84532,
+      "address": "0x7857fb081df93fb59c62e8bc782d75362760eb46",
+      "url": "https://sepolia.basescan.org/address/0x7857fb081df93fb59c62e8bc782d75362760eb46"
+    },
+    "PoolReflexV2": {
+      "chainId": 5318007,
+      "address": "0xe12796f87eb19a575e90e77254ee487928afef8f",
+      "url": "https://lasna.reactscan.net/address/0xe12796f87eb19a575e90e77254ee487928afef8f"
+    }
+  },
+  "settings": {
+    "watchFeeWei": "200000000000000",
+    "stableSeconds": 60,
+    "maxFee": 10000,
+    "trialUsdc": "1000000",
+    "maxLossBps": 250,
+    "unreportedAfterSeconds": 120,
+    "refillAtWei": "1000000000000000",
+    "callbackGasLimit": 400000
+  },
+  "wiring": {
+    "guard.tester() == tester": true,
+    "guard._CALLBACK_SENDER() == reflex": true,
+    "tank.guard() == guard": true,
+    "tank.reflex() == reflex": true,
+    "hook.tank() == tank": true,
+    "tester.hook() == hook": true,
+    "tester.guard() == guard": true,
+    "swapper.hook() == hook": true,
+    "swapper.guard() == guard": true,
+    "reflex.hook() == hook (Lasna)": true,
+    "reflex.guard() == guard (Lasna)": true
+  },
+  "deployment": [
+    {
+      "chainId": 84532,
+      "step": "deploy 1/4:WatchTank",
+      "hash": "0x013c425add81ce0a1c412ad6764cd658df91257ade08d69289b360bd65025a75",
+      "block": 66281047,
+      "contract": "0xdd58cbb0d0b65f5115f14d958e0838543a59f64f",
+      "url": "https://sepolia.basescan.org/tx/0x013c425add81ce0a1c412ad6764cd658df91257ade08d69289b360bd65025a75"
+    },
+    {
+      "chainId": 84532,
+      "step": "deploy 1/4:OpenFeeHook",
+      "hash": "0x81bb2133d97354bcde90b9056614278994920aebcee989372c738da7ee50ccdd",
+      "block": 66281055,
+      "url": "https://sepolia.basescan.org/tx/0x81bb2133d97354bcde90b9056614278994920aebcee989372c738da7ee50ccdd"
+    },
+    {
+      "chainId": 5318007,
+      "step": "deploy 2/4",
+      "hash": "0x182e4701edbb28004ab98a1e0cc972f171f3e508c433a2b05d4bf0dfe2bea1c6",
+      "block": 9740902,
+      "contract": "0xe12796f87eb19a575e90e77254ee487928afef8f",
+      "url": "https://lasna.reactscan.net/tx/0x182e4701edbb28004ab98a1e0cc972f171f3e508c433a2b05d4bf0dfe2bea1c6"
+    },
+    {
+      "chainId": 84532,
+      "step": "deploy 3/4:PoolGuardV2",
+      "hash": "0xcdbe48cf26bb7ff0662e6d3df5f50dfd38567d451c0df14a36fa7216e7d3b046",
+      "block": 66281239,
+      "contract": "0xb59b9cf900e7fbd693a78ef493f918f01837d368",
+      "url": "https://sepolia.basescan.org/tx/0xcdbe48cf26bb7ff0662e6d3df5f50dfd38567d451c0df14a36fa7216e7d3b046"
+    },
+    {
+      "chainId": 84532,
+      "step": "deploy 3/4:PoolTester",
+      "hash": "0xa978cf998156a948b5ec166e4925cb9da8557b32f7b3b98c023d8091bdab0f42",
+      "block": 66281243,
+      "contract": "0x9f4f02cef2fd82754f4a3655b7b7092b5b1816c4",
+      "url": "https://sepolia.basescan.org/tx/0xa978cf998156a948b5ec166e4925cb9da8557b32f7b3b98c023d8091bdab0f42"
+    },
+    {
+      "chainId": 84532,
+      "step": "deploy 3/4:GuardedSwap",
+      "hash": "0x03091fd401f7693e3cbb64f3c254863f48a0bc38e51b23e5008cf961c5a61c6a",
+      "block": 66281248,
+      "contract": "0x7857fb081df93fb59c62e8bc782d75362760eb46",
+      "url": "https://sepolia.basescan.org/tx/0x03091fd401f7693e3cbb64f3c254863f48a0bc38e51b23e5008cf961c5a61c6a"
+    },
+    {
+      "chainId": 84532,
+      "step": "deploy 3/4:setTester",
+      "hash": "0x9237d116832d72de255c1eb0df4e46e97a74ed6848896f47874b050483b52a27",
+      "block": 66281252,
+      "url": "https://sepolia.basescan.org/tx/0x9237d116832d72de255c1eb0df4e46e97a74ed6848896f47874b050483b52a27"
+    },
+    {
+      "chainId": 84532,
+      "step": "deploy 3/4:setTargets",
+      "hash": "0x1f306f9642a163670ab2f684049e18ce6354251105c83be3d8fa2b6d16901bd1",
+      "block": 66281256,
+      "url": "https://sepolia.basescan.org/tx/0x1f306f9642a163670ab2f684049e18ce6354251105c83be3d8fa2b6d16901bd1"
+    },
+    {
+      "chainId": 5318007,
+      "step": "deploy 4/4",
+      "hash": "0x792921db590401aa3aa35f9dbe7ceb55827fa0b35dcc34e6ee981d642c6cf1fc",
+      "block": 9740939,
+      "url": "https://lasna.reactscan.net/tx/0x792921db590401aa3aa35f9dbe7ceb55827fa0b35dcc34e6ee981d642c6cf1fc"
+    }
+  ],
+  "visit": {
+    "visitor": "0xaa1ad3e8d3529356ac58e28fed9080ff530f07ee",
+    "poolId": "0x831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea70",
+    "position": "34558",
+    "transactions": [
+      {
+        "chainId": 84532,
+        "step": "open:openPool",
+        "hash": "0xbb14e63b88b9166008fcdf05c1eece9a37169be4ef4056d43bf34f5d75b85131",
+        "block": 66281445,
+        "url": "https://sepolia.basescan.org/tx/0xbb14e63b88b9166008fcdf05c1eece9a37169be4ef4056d43bf34f5d75b85131"
+      },
+      {
+        "chainId": 84532,
+        "step": "open:modifyLiquidities",
+        "hash": "0x1a276e5b6fb47cc3ca2ed78541f49a082f54c95c82b6b864230fbebc3ec43a67",
+        "block": 66281449,
+        "url": "https://sepolia.basescan.org/tx/0x1a276e5b6fb47cc3ca2ed78541f49a082f54c95c82b6b864230fbebc3ec43a67"
+      },
+      {
+        "chainId": 84532,
+        "step": "reopen after change 1",
+        "hash": "0x78ec6a861f93b2e7d648fcdb3d46cba2dee60c8ac8c4f141662d71c0356fe394",
+        "block": 66281903,
+        "url": "https://sepolia.basescan.org/tx/0x78ec6a861f93b2e7d648fcdb3d46cba2dee60c8ac8c4f141662d71c0356fe394"
+      },
+      {
+        "chainId": 84532,
+        "step": "swap:approve",
+        "hash": "0xe6db5e9b28b844a67a33f75ad0af4338567dac879516656da6e9c113d23e45db",
+        "block": 66281975,
+        "url": "https://sepolia.basescan.org/tx/0xe6db5e9b28b844a67a33f75ad0af4338567dac879516656da6e9c113d23e45db"
+      },
+      {
+        "chainId": 84532,
+        "step": "swap:swapExactIn",
+        "hash": "0xfca2f87bec36bcec2b8bb1bfb58682067c133a8e793f2e24487cde230c649e33",
+        "block": 66281980,
+        "url": "https://sepolia.basescan.org/tx/0xfca2f87bec36bcec2b8bb1bfb58682067c133a8e793f2e24487cde230c649e33"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 2",
+        "hash": "0xf94a105853e61766964ca6d37ac7a08873e42a4283eaccac1625da3c34fcfc01",
+        "block": 66282038,
+        "url": "https://sepolia.basescan.org/tx/0xf94a105853e61766964ca6d37ac7a08873e42a4283eaccac1625da3c34fcfc01"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 3",
+        "hash": "0xc00cb7d672180d9cefaaa9526efdf097f012247f80eacafd55d3a5902aed9c73",
+        "block": 66282446,
+        "url": "https://sepolia.basescan.org/tx/0xc00cb7d672180d9cefaaa9526efdf097f012247f80eacafd55d3a5902aed9c73"
+      },
+      {
+        "chainId": 84532,
+        "step": "reopen after change 3",
+        "hash": "0x2d0eae1aff002b6eab7c59f5b6367f93d2ae12549e394e8bfabd7dd8b305cb9d",
+        "block": 66282923,
+        "url": "https://sepolia.basescan.org/tx/0x2d0eae1aff002b6eab7c59f5b6367f93d2ae12549e394e8bfabd7dd8b305cb9d"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 4",
+        "hash": "0xea8fcffd7ebe75f373f941e45c5debee6acfff63aa573f3e8ed9c52fcc6c99ba",
+        "block": 66283029,
+        "url": "https://sepolia.basescan.org/tx/0xea8fcffd7ebe75f373f941e45c5debee6acfff63aa573f3e8ed9c52fcc6c99ba"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 5",
+        "hash": "0xa2314b3a75028310798e506c160027382aa5183b88f2368b1ba34d4918238685",
+        "block": 66283119,
+        "url": "https://sepolia.basescan.org/tx/0xa2314b3a75028310798e506c160027382aa5183b88f2368b1ba34d4918238685"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 6",
+        "hash": "0x8f223332930a78f0e3f9f0de6ca2846d9976630ad44b54406e0a3342f91df7e7",
+        "block": 66283232,
+        "url": "https://sepolia.basescan.org/tx/0x8f223332930a78f0e3f9f0de6ca2846d9976630ad44b54406e0a3342f91df7e7"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 7",
+        "hash": "0xda51e7cfd03914c7d5a28f0e14d039b52bfcdc42dd3d4d5b0cb233660ba23804",
+        "block": 66283335,
+        "url": "https://sepolia.basescan.org/tx/0xda51e7cfd03914c7d5a28f0e14d039b52bfcdc42dd3d4d5b0cb233660ba23804"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 8",
+        "hash": "0x9e64c05f6392f40cc5c9c16161ca97545f904bec83fdafac33099ac09654f7a0",
+        "block": 66283405,
+        "url": "https://sepolia.basescan.org/tx/0x9e64c05f6392f40cc5c9c16161ca97545f904bec83fdafac33099ac09654f7a0"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 9",
+        "hash": "0x6b05ee9dccea33eb14cfb891c8d5069fba85fb85c543f84bae3e7817c4c2a940",
+        "block": 66283485,
+        "url": "https://sepolia.basescan.org/tx/0x6b05ee9dccea33eb14cfb891c8d5069fba85fb85c543f84bae3e7817c4c2a940"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 10",
+        "hash": "0x5e0bbdf2ad27f5e7bae02d6129c9e5371d76127d7c418a4b0c8cde1a5a9b9852",
+        "block": 66283580,
+        "url": "https://sepolia.basescan.org/tx/0x5e0bbdf2ad27f5e7bae02d6129c9e5371d76127d7c418a4b0c8cde1a5a9b9852"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 11",
+        "hash": "0xb24bd9d81227f933ef2f7a762bb9bfcb5e18a734a619f01fe0a443ab6bbffcab",
+        "block": 66283677,
+        "url": "https://sepolia.basescan.org/tx/0xb24bd9d81227f933ef2f7a762bb9bfcb5e18a734a619f01fe0a443ab6bbffcab"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 12",
+        "hash": "0x02e9f0c11e38c9c0ebce15ef11d61dfa4451d268c55ef2340e1e226678430a78",
+        "block": 66283763,
+        "url": "https://sepolia.basescan.org/tx/0x02e9f0c11e38c9c0ebce15ef11d61dfa4451d268c55ef2340e1e226678430a78"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 13",
+        "hash": "0xbd2cc7f77ccf7536145486e7011b4b27fde7bc409a3e7b992b53cdd74228e384",
+        "block": 66283843,
+        "url": "https://sepolia.basescan.org/tx/0xbd2cc7f77ccf7536145486e7011b4b27fde7bc409a3e7b992b53cdd74228e384"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 14",
+        "hash": "0x578772ff818d3deecbf6b0801b5c60403f1513f1b97414a36c1cd9650dda2653",
+        "block": 66283925,
+        "url": "https://sepolia.basescan.org/tx/0x578772ff818d3deecbf6b0801b5c60403f1513f1b97414a36c1cd9650dda2653"
+      },
+      {
+        "chainId": 84532,
+        "step": "change 15",
+        "hash": "0xf019ca00a5b3634fcef534759b08161fcf7f6917bf40769f3e2904b5ff600994",
+        "block": 66284014,
+        "url": "https://sepolia.basescan.org/tx/0xf019ca00a5b3634fcef534759b08161fcf7f6917bf40769f3e2904b5ff600994"
+      },
+      {
+        "chainId": 84532,
+        "step": "reopen after change 15",
+        "hash": "0x1a8809789e819570d510b14783369fa66ee31cf1e1e76f318d8f7d2f5731a858",
+        "block": 66284429,
+        "url": "https://sepolia.basescan.org/tx/0x1a8809789e819570d510b14783369fa66ee31cf1e1e76f318d8f7d2f5731a858"
+      }
+    ],
+    "refusals": [
+      {
+        "kind": "refusal",
+        "chainId": 84532,
+        "block": 66281458,
+        "blockTime": 1796178160,
+        "contract": "0x7857fb081df93fb59c62e8bc782d75362760eb46",
+        "call": "swapExactIn: 0.0001 ETH in, minOut 1",
+        "from": "0xaa1ad3e8d3529356ac58e28fed9080ff530f07ee",
+        "poolId": "0x831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea70",
+        "refused": true,
+        "error": {
+          "name": "PoolNotOpen",
+          "selector": "0x5b61d5ec",
+          "args": [
+            "0x831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea70",
+            2
+          ]
+        },
+        "revertData": "0x5b61d5ec831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea700000000000000000000000000000000000000000000000000000000000000002",
+        "changeAtBlock": 1,
+        "markAtBlock": {
+          "status": 2,
+          "markedAt": 1796178158,
+          "lastChangeAt": 1796178158,
+          "change": 1,
+          "originBlock": 66281445,
+          "reason": "fee_changed",
+          "originTx": "0xbb14e63b88b9166008fcdf05c1eece9a37169be4ef4056d43bf34f5d75b85131"
+        }
+      },
+      {
+        "kind": "refusal",
+        "chainId": 84532,
+        "block": 66282049,
+        "blockTime": 1796178278,
+        "contract": "0x7857fb081df93fb59c62e8bc782d75362760eb46",
+        "call": "swapExactIn: 0.0001 ETH in, minOut 1",
+        "from": "0xaa1ad3e8d3529356ac58e28fed9080ff530f07ee",
+        "poolId": "0x831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea70",
+        "refused": true,
+        "error": {
+          "name": "PoolNotOpen",
+          "selector": "0x5b61d5ec",
+          "args": [
+            "0x831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea70",
+            2
+          ]
+        },
+        "revertData": "0x5b61d5ec831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea700000000000000000000000000000000000000000000000000000000000000002",
+        "changeAtBlock": 2,
+        "markAtBlock": {
+          "status": 2,
+          "markedAt": 1796178277,
+          "lastChangeAt": 1796178277,
+          "change": 2,
+          "originBlock": 66282038,
+          "reason": "fee_changed",
+          "originTx": "0xf94a105853e61766964ca6d37ac7a08873e42a4283eaccac1625da3c34fcfc01"
+        }
+      },
+      {
+        "kind": "refusal",
+        "chainId": 84532,
+        "block": 66282457,
+        "blockTime": 1796178360,
+        "contract": "0x7857fb081df93fb59c62e8bc782d75362760eb46",
+        "call": "swapExactIn: 0.0001 ETH in, minOut 1",
+        "from": "0xaa1ad3e8d3529356ac58e28fed9080ff530f07ee",
+        "poolId": "0x831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea70",
+        "refused": true,
+        "error": {
+          "name": "PoolNotOpen",
+          "selector": "0x5b61d5ec",
+          "args": [
+            "0x831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea70",
+            2
+          ]
+        },
+        "revertData": "0x5b61d5ec831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea700000000000000000000000000000000000000000000000000000000000000002",
+        "changeAtBlock": 3,
+        "markAtBlock": {
+          "status": 2,
+          "markedAt": 1796178277,
+          "lastChangeAt": 1796178359,
+          "change": 3,
+          "originBlock": 66282038,
+          "reason": "fee_changed",
+          "originTx": "0xf94a105853e61766964ca6d37ac7a08873e42a4283eaccac1625da3c34fcfc01"
+        }
+      }
+    ],
+    "previews": [
+      {
+        "kind": "preview",
+        "chainId": 84532,
+        "block": 66282384,
+        "blockTime": 1796178345,
+        "contract": "0x9f4f02cef2fd82754f4a3655b7b7092b5b1816c4",
+        "poolId": "0x831513a0668acf1d2827f89638ce1dcfe84a22e4a1b38edb2ac1fcb95265ea70",
+        "report": {
+          "outcome": "FeeTooHigh",
+          "retryAt": 0,
+          "status": 2,
+          "fee": 100000,
+          "change": 2,
+          "reported": 2,
+          "ethOut": "0",
+          "usdcBack": "0",
+          "lossBps": 0
+        }
+      }
+    ],
+    "reopens": [
+      {
+        "tx": "0x78ec6a861f93b2e7d648fcdb3d46cba2dee60c8ac8c4f141662d71c0356fe394",
+        "block": 66281903,
+        "url": "https://sepolia.basescan.org/tx/0x78ec6a861f93b2e7d648fcdb3d46cba2dee60c8ac8c4f141662d71c0356fe394",
+        "oldStatus": 2,
+        "change": 1,
+        "tested": true,
+        "by": "0x009f4f02cef2fd82754f4a3655b7b7092b5b1816c4",
+        "originTx": "0xbb14e63b88b9166008fcdf05c1eece9a37169be4ef4056d43bf34f5d75b85131"
+      },
+      {
+        "tx": "0x2d0eae1aff002b6eab7c59f5b6367f93d2ae12549e394e8bfabd7dd8b305cb9d",
+        "block": 66282923,
+        "url": "https://sepolia.basescan.org/tx/0x2d0eae1aff002b6eab7c59f5b6367f93d2ae12549e394e8bfabd7dd8b305cb9d",
+        "oldStatus": 2,
+        "change": 3,
+        "tested": true,
+        "by": "0x009f4f02cef2fd82754f4a3655b7b7092b5b1816c4",
+        "originTx": "0xf94a105853e61766964ca6d37ac7a08873e42a4283eaccac1625da3c34fcfc01"
+      },
+      {
+        "tx": "0x1a8809789e819570d510b14783369fa66ee31cf1e1e76f318d8f7d2f5731a858",
+        "block": 66284429,
+        "url": "https://sepolia.basescan.org/tx/0x1a8809789e819570d510b14783369fa66ee31cf1e1e76f318d8f7d2f5731a858",
+        "oldStatus": 2,
+        "change": 15,
+        "tested": true,
+        "by": "0x009f4f02cef2fd82754f4a3655b7b7092b5b1816c4",
+        "originTx": "0xea8fcffd7ebe75f373f941e45c5debee6acfff63aa573f3e8ed9c52fcc6c99ba"
+      }
+    ],
+    "tests": [
+      {
+        "tx": "0x78ec6a861f93b2e7d648fcdb3d46cba2dee60c8ac8c4f141662d71c0356fe394",
+        "block": 66281903,
+        "url": "https://sepolia.basescan.org/tx/0x78ec6a861f93b2e7d648fcdb3d46cba2dee60c8ac8c4f141662d71c0356fe394",
+        "change": 1,
+        "fee": 500,
+        "ethOut": "593060402100425",
+        "usdcBack": "999009",
+        "lossBps": 10
+      },
+      {
+        "tx": "0x2d0eae1aff002b6eab7c59f5b6367f93d2ae12549e394e8bfabd7dd8b305cb9d",
+        "block": 66282923,
+        "url": "https://sepolia.basescan.org/tx/0x2d0eae1aff002b6eab7c59f5b6367f93d2ae12549e394e8bfabd7dd8b305cb9d",
+        "change": 3,
+        "fee": 500,
+        "ethOut": "582710748320217",
+        "usdcBack": "999008",
+        "lossBps": 10
+      },
+      {
+        "tx": "0x1a8809789e819570d510b14783369fa66ee31cf1e1e76f318d8f7d2f5731a858",
+        "block": 66284429,
+        "url": "https://sepolia.basescan.org/tx/0x1a8809789e819570d510b14783369fa66ee31cf1e1e76f318d8f7d2f5731a858",
+        "change": 15,
+        "fee": 500,
+        "ethOut": "582710748320217",
+        "usdcBack": "999008",
+        "lossBps": 10
+      }
+    ],
+    "swaps": [
+      {
+        "tx": "0xfca2f87bec36bcec2b8bb1bfb58682067c133a8e793f2e24487cde230c649e33",
+        "block": 66281980,
+        "url": "https://sepolia.basescan.org/tx/0xfca2f87bec36bcec2b8bb1bfb58682067c133a8e793f2e24487cde230c649e33",
+        "trader": "0x00aa1ad3e8d3529356ac58e28fed9080ff530f07ee",
+        "zeroForOne": false,
+        "amountIn": "500000",
+        "amountOut": "299151775833553"
+      }
+    ],
+    "topUps": [
+      {
+        "tx": "0xa2314b3a75028310798e506c160027382aa5183b88f2368b1ba34d4918238685",
+        "block": 66283119,
+        "url": "https://sepolia.basescan.org/tx/0xa2314b3a75028310798e506c160027382aa5183b88f2368b1ba34d4918238685",
+        "toGuardWei": "50000000000000",
+        "toReflexWei": "950000000000000"
+      },
+      {
+        "tx": "0x5e0bbdf2ad27f5e7bae02d6129c9e5371d76127d7c418a4b0c8cde1a5a9b9852",
+        "block": 66283580,
+        "url": "https://sepolia.basescan.org/tx/0x5e0bbdf2ad27f5e7bae02d6129c9e5371d76127d7c418a4b0c8cde1a5a9b9852",
+        "toGuardWei": "50000000000000",
+        "toReflexWei": "950000000000000"
+      },
+      {
+        "tx": "0xf019ca00a5b3634fcef534759b08161fcf7f6917bf40769f3e2904b5ff600994",
+        "block": 66284014,
+        "url": "https://sepolia.basescan.org/tx/0xf019ca00a5b3634fcef534759b08161fcf7f6917bf40769f3e2904b5ff600994",
+        "toGuardWei": "50000000000000",
+        "toReflexWei": "950000000000000"
+      }
+    ],
+    "now": {
+      "block": 66284480,
+      "fee": 500,
+      "change": 15,
+      "mark": {
+        "status": 0,
+        "markedAt": 0,
+        "lastChangeAt": 1796178672,
+        "change": 15,
+        "originBlock": 0,
+        "reason": "",
+        "originTx": "0x0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  }
+}

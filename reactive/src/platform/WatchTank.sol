@@ -21,7 +21,8 @@ interface ILreactFaucet {
 /// @notice Collects the watch fees pool owners pay and turns them into what the watch runs on: callback reserves for
 ///         PoolGuard on this chain and lREACT for PoolReflex on Lasna. Nobody can take the money out any other way.
 /// @dev A deposit that finds enough in the tank tops both up in the same transaction. If the proxy or the faucet
-///      refuses, the deposit still goes through, the money waits here, and anyone can call `topUp` later.
+///      refuses, the deposit still goes through, the money waits here for that target, and anyone can call `topUp`
+///      later. Nobody can move it anywhere else.
 contract WatchTank is IWatchTank {
     /// @notice Share of the tank that goes to PoolGuard's callbacks, in basis points. The rest goes to PoolReflex.
     uint256 public constant GUARD_BPS = 500;
@@ -29,8 +30,13 @@ contract WatchTank is IWatchTank {
     uint256 public immutable refillAt;
     /// @notice Gas each of the two targets gets in a top-up.
     uint256 public constant TARGET_GAS = 125_000;
-    /// @notice Gas a deposit must have left when a top-up is due, so a low gas limit cannot make it fail quietly.
-    uint256 public constant TOP_UP_GAS = 320_000;
+    /// @notice Gas every deposit must have left, whether or not it tops up, so that the gas a wallet estimated does not
+    ///         depend on what other people deposited first, and a low gas limit cannot make a top-up fail quietly.
+    uint256 public constant TOP_UP_GAS = 420_000;
+    /// @notice Most ETH one faucet request may carry. The Base Sepolia faucet keeps what is above its cap without giving
+    ///         lREACT; the cap it holds is 1 ETH (its owner may change it), lower than the 5 ETH in Reactive's docs
+    ///         (https://dev.reactive.network/reactive-mainnet).
+    uint256 public constant MAX_FAUCET_REQUEST = 1 ether;
 
     ICallbackProxy public immutable callbackProxy;
     ILreactFaucet public immutable faucet;
@@ -39,6 +45,11 @@ contract WatchTank is IWatchTank {
 
     address public guard;
     address public reflex;
+    /// @notice ETH a refusal (or the faucet's cap) left here for each target. It goes to that target only.
+    uint256 public heldForGuard;
+    uint256 public heldForReflex;
+    /// @dev 1 while free, 2 while a top-up is sending.
+    uint256 private _lock = 1;
 
     event TargetsSet(address indexed guard, address indexed reflex);
     event Deposited(address indexed from, uint256 amount);
@@ -52,6 +63,7 @@ contract WatchTank is IWatchTank {
     error ZeroAddress();
     error NothingToSend();
     error NeedMoreGas();
+    error TopUpInProgress();
 
     constructor(ICallbackProxy callbackProxy_, ILreactFaucet faucet_, address owner_, uint256 refillAt_) {
         if (address(callbackProxy_) == address(0) || address(faucet_) == address(0) || owner_ == address(0)) {
@@ -80,15 +92,16 @@ contract WatchTank is IWatchTank {
 
     /// @inheritdoc IWatchTank
     function deposit() external payable {
-        emit Deposited(msg.sender, msg.value);
-        if (guard == address(0) || address(this).balance < refillAt) return;
         if (gasleft() < TOP_UP_GAS) revert NeedMoreGas();
+        emit Deposited(msg.sender, msg.value);
+        if (_lock == 2 || guard == address(0) || address(this).balance < refillAt) return;
         _topUp();
     }
 
     /// @notice Sends what is in the tank on. Anyone may call it at any time.
     function topUp() external returns (uint256 toGuard, uint256 toReflex) {
         if (guard == address(0)) revert TargetsNotSet();
+        if (_lock == 2) revert TopUpInProgress();
         if (address(this).balance == 0) revert NothingToSend();
         return _topUp();
     }
@@ -109,19 +122,28 @@ contract WatchTank is IWatchTank {
         guardDebt = callbackProxy.debt(guard);
     }
 
+    /// @dev Only new money is split. What a target was refused, or the faucet's cap held back, stays apart for it.
     function _topUp() private returns (uint256 toGuard, uint256 toReflex) {
-        uint256 balance = address(this).balance;
-        toGuard = balance * GUARD_BPS / 10_000;
-        toReflex = balance - toGuard;
+        _lock = 2;
+        uint256 fresh = address(this).balance - heldForGuard - heldForReflex;
+        uint256 freshToGuard = fresh * GUARD_BPS / 10_000;
+        uint256 owedReflex = heldForReflex + fresh - freshToGuard;
+        toGuard = heldForGuard + freshToGuard;
+        toReflex = owedReflex > MAX_FAUCET_REQUEST ? MAX_FAUCET_REQUEST : owedReflex;
+        heldForGuard = 0;
+        heldForReflex = owedReflex - toReflex;
         if (!_send(address(callbackProxy), toGuard, abi.encodeCall(ICallbackProxy.depositTo, (guard)))) {
+            heldForGuard = toGuard;
             emit TopUpRefused(guard, toGuard);
             toGuard = 0;
         }
         if (!_send(address(faucet), toReflex, abi.encodeCall(ILreactFaucet.request, (reflex)))) {
+            heldForReflex += toReflex;
             emit TopUpRefused(reflex, toReflex);
             toReflex = 0;
         }
         emit ToppedUp(toGuard, toReflex);
+        _lock = 1;
     }
 
     /// @dev Never reverts: a target that refuses, or runs out of `TARGET_GAS`, leaves its share in the tank.

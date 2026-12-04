@@ -2,13 +2,14 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import type { Hex } from "viem";
 import { SignCard, type Outcome } from "@/components/sign-card/sign-card";
-import { holdsOwnPools, ownPool, poolName, poolsOf, type Pool, type Quote } from "@/lib/reactive/board";
+import { holdsOwnPools, poolName, poolsOf, shownOwnPool, type JustOpened, type Pool, type Quote } from "@/lib/reactive/board";
 import { revertedBox } from "@/lib/reactive/card";
 import { logClient, readClient } from "@/lib/reactive/clients";
-import { lateReasons, MARK_LATE_SECONDS, markWaitLine, ownerNow, readingProblem, STEP_TITLE, STEP_WHAT, STEPS, stepStates, type Now, type OwnerFacts, type StepId } from "@/lib/reactive/owner";
+import { lateReasons, MARK_LATE_SECONDS, markWaitLine, ownerNow, readingProblem, STEP_TITLE, STEP_WHAT, STEPS, stepStates, unknownWhat, type Now, type OwnerFacts, type StepId } from "@/lib/reactive/owner";
 import { openedPoolOf } from "@/lib/reactive/owner-plan";
-import { actionFor, actionOfFacts, buildOwnerPlan, chainNow, ownerCard, ownerGate, ownerLacks, refusalSeen, type OwnerAction } from "@/lib/reactive/owner-view";
+import { actionFor, actionOfFacts, buildOwnerPlan, chainNow, finishedLine, ownerCard, ownerGate, ownerLacks, refusalHash, refusalRecord, refusalSeen, type OwnerAction } from "@/lib/reactive/owner-view";
 import { txUrl } from "@/lib/reactive/platform";
 import { passedOnce } from "@/lib/reactive/pool-trace";
 import { readOwnPositions, readPositionRanges } from "@/lib/reactive/reads";
@@ -47,10 +48,13 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
   const [chosen, setChosen] = useStored(account ? `pool:${account.toLowerCase()}` : null);
   const [another, setAnother] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
+  const [opened, setOpened] = useState<JustOpened | null>(null);
 
   const mine = poolsOf(board, account);
-  // Only one of the visitor's own pools, whatever this browser stored.
-  const pool = another ? null : ownPool(mine, chosen);
+  // Only one of the visitor's own pools, whatever this browser stored; none while the pool they just opened is not on
+  // the board yet (the path waits on "Reading" instead of going back to an older pool of theirs).
+  const own = shownOwnPool(mine, chosen, opened, account);
+  const pool = another ? null : own.pool;
   // With more pools than the board reads at once, "no pool here" is only true once the visitor's own are on it: before
   // that the path does not offer to open (and pay the watch fee for) another.
   const ownPools = board !== null && holdsOwnPools(board, live.ownPositions);
@@ -69,7 +73,7 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
   const facts: OwnerFacts = {
     account,
     rightNetwork,
-    ready: board !== null && params !== null && wallet !== null && ownPools,
+    ready: board !== null && params !== null && wallet !== null && ownPools && !own.waiting,
     pool,
     fillsTrial: pool ? (owner.data?.fillsTrial ?? null) : null,
     feeCap: params?.maxFee ?? 0,
@@ -80,6 +84,16 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
   };
   const at = ownerNow(facts);
   const states = stepStates(facts);
+  // The finished card says the swap was refused only once the chain says so: its receipt, read again here.
+  const refusal = refusalHash(pool, params?.maxFee ?? 0, seenAt);
+  const refusalReceipt = useQuery({
+    queryKey: ["reactive-refusal", refusal],
+    queryFn: async () => (await readClient.getTransactionReceipt({ hash: refusal! })).status,
+    enabled: refusal !== null && at.kind === "finished",
+    staleTime: Infinity,
+    refetchInterval: (q) => (q.state.data ? false : 10_000),
+    retry: 1,
+  });
   const held = positions.data ?? [];
   const positionIds = held.map((p) => p.id);
   const action: OwnerAction | null = withdrawing && positionIds.length > 0 ? { do: "withdraw", tokenIds: positionIds } : actionFor(at);
@@ -103,10 +117,9 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
         if (ph.kind !== "done" || !account) return;
         if (p.plan.facts.action === "open") {
           const id = openedPoolOf(platform, ph.receipt, account);
-          if (id) {
-            setChosen(id);
-            setAnother(false);
-          }
+          if (id) setChosen(id);
+          setOpened({ account, id, had: mine.length });
+          setAnother(false);
         }
         if (p.plan.facts.action === "withdraw") setWithdrawing(false);
       },
@@ -157,14 +170,14 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
               ))}
             </ul>
           ) : null}
-          <ChangeTrace platform={platform} poolId={pool.id} originTx={null} />
+          <ChangeTrace platform={platform} poolId={pool.id} originTx={null} boardChange={pool.change} />
         </section>
       ) : null}
       {at.kind === "step" && at.step === "refuse" && pool ? <Refuse
           pool={pool}
           run={refuseRun}
-          onSeen={() => {
-            setSeenAt(String(pool.change));
+          onSeen={(hash) => {
+            setSeenAt(refusalRecord(pool.change, hash));
             refuseRun.reset();
           }}
         /> : null}
@@ -209,8 +222,16 @@ export function OwnerPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void 
       {at.kind === "finished" && pool ? (
         <section className={styles.panel} data-tone="ok" data-row="finished">
           <h3>{poolName(pool.index)} went all the way round</h3>
-          <p>It was marked when its fee jumped, refused a swap, stayed marked when the fee went back, and opened again only after the test passed.</p>
-          <ChangeTrace platform={platform} poolId={pool.id} originTx={null} title="Its newest change" />
+          <p>{finishedLine(facts.refusalSeen, refusal, refusalReceipt.data ?? null)}</p>
+          {refusal ? (
+            <p className={styles.dim}>
+              The swap:{" "}
+              <a href={txUrl(refusal)} target="_blank" rel="noreferrer">
+                {refusal.slice(0, 10)}…{refusal.slice(-4)} ↗
+              </a>
+            </p>
+          ) : null}
+          <ChangeTrace platform={platform} poolId={pool.id} originTx={null} title="Its newest change" boardChange={pool.change} />
         </section>
       ) : null}
       <div className={styles.actions}>
@@ -246,7 +267,7 @@ function Steps({ states, at, pool, boardTime }: { states: ReturnType<typeof step
           <li key={id} className={styles.step} data-state={states[id]} data-step={id} aria-current={at.kind === "step" && at.step === id ? "step" : undefined}>
             <b>{STEP_TITLE[id]}</b>
             {states[id] === "now" ? <span className={styles.stepWhat}>{STEP_WHAT[id]}</span> : null}
-            {states[id] === "unknown" ? <span className={styles.stepWhat}>Not confirmed from the chain&apos;s recent logs.</span> : null}
+            {states[id] === "unknown" ? <span className={styles.stepWhat}>{unknownWhat(id)}</span> : null}
           </li>
         ))}
       </ol>
@@ -282,7 +303,7 @@ function NowPanel({ at, pool, clock, stuck }: { at: Now; pool: Pool | null; cloc
   is sent. The visitor may then send it anyway to see the chain refuse it
   (network fee only), or go on.
 */
-function Refuse({ pool, run, onSeen }: { pool: Pool; run: ReturnType<typeof useRun>; onSeen: () => void }) {
+function Refuse({ pool, run, onSeen }: { pool: Pool; run: ReturnType<typeof useRun>; onSeen: (sent: Hex | null) => void }) {
   const live = useLive();
   const { platform, board, params, wallet, account, rightNetwork } = live;
   const owner = useOwnerRead(platform, { id: pool.id, key: pool.key }, params?.trialUsdc ?? null, false);
@@ -332,14 +353,14 @@ function Refuse({ pool, run, onSeen }: { pool: Pool; run: ReturnType<typeof useR
           <button type="button" className="ds-btn is-secondary" onClick={() => void run.sendAnyway(prepared, prep.stale)}>
             Send it anyway (network fee only)
           </button>
-          <button type="button" className="ds-btn" onClick={onSeen}>
+          <button type="button" className="ds-btn" onClick={() => onSeen(null)}>
             Skip: the simulation is enough
           </button>
         </div>
       ) : null}
       {phase.kind === "reverted" || phase.kind === "done" ? (
         <div className={styles.actions}>
-          <button type="button" className="ds-btn is-primary" onClick={onSeen}>
+          <button type="button" className="ds-btn is-primary" onClick={() => onSeen(phase.hash)}>
             Next: set the fee back
           </button>
         </div>

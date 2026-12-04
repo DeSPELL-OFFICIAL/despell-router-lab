@@ -210,7 +210,7 @@ describe("proof.json", () => {
 
 // ------------------------------------------------------------------ reading
 
-type Answers = { chainId?: (url: string) => string; receipt?: (hash: string) => unknown; verified?: unknown; logs?: unknown };
+type Answers = { chainId?: (url: string) => string; receipt?: (hash: string, url: string) => unknown; tx?: (hash: string, url: string) => unknown; verified?: unknown; logs?: unknown };
 
 function fakeFetch(a: Answers = {}) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -220,8 +220,8 @@ function fakeFetch(a: Answers = {}) {
     const { method, params } = JSON.parse(String(init?.body)) as { method: string; params: string[] };
     const result: Record<string, () => unknown> = {
       eth_chainId: () => a.chainId?.(url) ?? (url.includes("hsk") ? "0xb1" : url.includes("sepolia") ? "0xaa36a7" : "0x2105"),
-      eth_getTransactionReceipt: () => (a.receipt ? a.receipt(params[0]) : real[params[0]]),
-      eth_getTransactionByHash: () => null,
+      eth_getTransactionReceipt: () => (a.receipt ? a.receipt(params[0], url) : real[params[0]]),
+      eth_getTransactionByHash: () => (a.tx ? a.tx(params[0], url) : null),
       eth_getBlockByNumber: () => ({ timestamp: "0x692c0000" }),
       eth_getCode: () => "0x6080",
     };
@@ -265,6 +265,89 @@ describe("reading the chains", () => {
     const r = await read(fakeFetch({ receipt: () => null }));
     expect(stateOf(r, swap1)).toBe("not_found");
     expect(r.complete).toBe(false);
+  });
+
+  describe("a transaction the node knows but whose receipt it does not serve", () => {
+    const PRIMARY = "https://ethereum-sepolia-rpc.publicnode.com";
+    const sepolia = proof.rows.filter((r) => r.chainId === 11155111);
+    const mined = (hash: string) => ({ hash, blockNumber: "0xbae6fc", from: "0xaa1ad3e8000000000000000000000000000f07ee" });
+
+    it("asks another public node for the receipt when the transaction is in a block", async () => {
+      const asked: string[] = [];
+      const r = await read(
+        fakeFetch({
+          receipt: (hash, url) => (asked.push(url), url === PRIMARY && sepolia.some((row) => row.tx === hash) ? null : real[hash]),
+          tx: (hash) => ({ ...mined(hash), blockNumber: real[hash].blockNumber }),
+        }),
+      );
+      expect(proof.rows.map((row) => stateOf(r, row))).toEqual(proof.rows.map(() => "success"));
+      expect(new Set(asked.filter((u) => u.includes("sepolia") && u !== PRIMARY)).size).toBe(1);
+      expect(r.complete).toBe(true);
+    });
+
+    it("says it is in a block without a receipt, never success, when no node serves one", async () => {
+      const r = await read(fakeFetch({ receipt: (hash) => (sepolia.some((row) => row.tx === hash) ? null : real[hash]), tx: (hash) => mined(hash) }));
+      for (const row of sepolia) expect(r.rows[rowKey(row)]).toMatchObject({ state: "no_receipt", block: 0xbae6fc, at: null });
+      expect(r.complete).toBe(false);
+      const html = renderToStaticMarkup(<ProofView hspLive file={proof} report={r} />);
+      expect(html).not.toMatch(/data-state="pending"/u);
+      expect(html.match(/>Success</gu)).toHaveLength(proof.rows.length - sepolia.length);
+      expect(html.match(/data-state="no_receipt"/gu)).toHaveLength(sepolia.length);
+      expect(html.split('data-state="no_receipt"').slice(1).every((l) => l.split("</li>")[0].includes(">No receipt served<"))).toBe(true);
+      expect(html).toContain("block 12,248,828");
+    });
+
+    it("does not believe a second node on another chain, nor call that an answer", async () => {
+      const r = await read(
+        fakeFetch({
+          chainId: (url) => (url.includes("hsk") ? "0xb1" : url === PRIMARY ? "0xaa36a7" : url.includes("sepolia") ? "0x1" : "0x2105"),
+          receipt: (hash, url) => (url === PRIMARY && sepolia.some((row) => row.tx === hash) ? null : real[hash]),
+          tx: (hash) => mined(hash),
+        }),
+      );
+      for (const row of sepolia) expect(stateOf(r, row)).toBe("not_read");
+    });
+
+    it("gives not read when the second node does not answer", async () => {
+      const f = fakeFetch({ receipt: (hash, url) => (url === PRIMARY && sepolia.some((row) => row.tx === hash) ? null : real[hash]), tx: (hash) => mined(hash) });
+      const down = (async (input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).includes("sepolia") && String(input) !== PRIMARY ? new Response("no", { status: 503 }) : f(input, init)) as typeof fetch;
+      const r = await readProof({ env: {}, fetch: down, retryWaitsMs: [0, 0] });
+      for (const row of sepolia) expect(stateOf(r, row)).toBe("not_read");
+    });
+
+    it("passes over another transaction's receipt, or one in another block, to the next node", async () => {
+      const OWN = "https://sepolia.example.org";
+      const asked = (bad: (hash: string) => unknown) =>
+        readProof({
+          env: { HSK_SETTLEMENT_RPC_URL: OWN },
+          fetch: fakeFetch({
+            receipt: (hash, url) => (url === OWN ? null : url === PRIMARY ? bad(hash) : real[hash]),
+            tx: (hash) => ({ ...mined(hash), blockNumber: real[hash]?.blockNumber ?? "0x1" }),
+          }) as unknown as typeof fetch,
+          retryWaitsMs: [0, 0],
+        });
+      const other = await asked(() => real[swap1.tx]);
+      for (const row of sepolia) expect(stateOf(other, row)).toBe("success");
+      const moved = await asked((hash) => ({ ...real[hash], blockNumber: "0x2" }));
+      for (const row of sepolia) expect(stateOf(moved, row)).toBe("success");
+    });
+
+    it("gives not read for an answer that is not a transaction", async () => {
+      const r = await read(fakeFetch({ receipt: () => null, tx: () => ({ blockNumber: "0x1" }) }));
+      expect(proof.rows.map((row) => stateOf(r, row))).toEqual(proof.rows.map(() => "not_read"));
+    });
+
+    it("is pending only while the transaction is in no block", async () => {
+      const r = await read(fakeFetch({ receipt: () => null, tx: (hash) => ({ hash, blockNumber: null }) }));
+      expect(proof.rows.map((row) => stateOf(r, row))).toEqual(proof.rows.map(() => "pending"));
+      expect(renderToStaticMarkup(<ProofView hspLive file={proof} report={r} />)).toMatch(/data-state="pending"[^]*?>Not mined yet</u);
+    });
+
+    it("does not take another transaction's answer", async () => {
+      const r = await read(fakeFetch({ receipt: () => null, tx: () => mined(H(7)) }));
+      expect(proof.rows.map((row) => stateOf(r, row))).toEqual(proof.rows.map(() => "mismatch"));
+    });
   });
 
   it("retries a rate-limited answer, and stops at the deadline", async () => {

@@ -1,4 +1,4 @@
-import { encodeErrorResult } from "viem";
+import { encodeErrorResult, type TransactionReceipt } from "viem";
 import { describe, expect, it } from "vitest";
 import { guardedSwapAbi, positionManagerAbi, tankAbi, testerAbi } from "./abi";
 import { bestQuote } from "./board";
@@ -7,7 +7,7 @@ import { cancelledLine, errorText } from "./error-text";
 import { board, fresh, narrowed, OWNER, PLATFORM, pool, START_PRICE, T } from "./fixture";
 import { LIQUIDITY_ETH, withdrawMin } from "./owner-plan";
 import { actionOfStep, buildOwnerPlan, FIRST_START, ownerCard, ownerLacks, priceSource } from "./owner-view";
-import { passedOnce, type PoolTrace } from "./pool-trace";
+import { passedOnce, traceBehind, type PoolTrace } from "./pool-trace";
 import type { Params } from "./reads";
 import { decodeRevert, type Simulated } from "./simulate";
 import { buildSwapPlan } from "./swap-plan";
@@ -119,6 +119,20 @@ describe("the owner's cards", () => {
     expect(card.route?.note).toBe("trial 1 USDC");
     expect(JSON.stringify(card.check)).toContain("loses at most 2.5%, and the fee is at most 1%");
   });
+  it("a signed card keeps the name of the pool it was signed for when another pool is chosen", () => {
+    const test = buildOwnerPlan(PLATFORM, OWNER, { do: "test" }, A, { board: b, params: PARAMS }, T);
+    const hash = `0x${"ab".repeat(32)}` as const;
+    const done = { kind: "done", hash, receipt: { status: "success", transactionHash: hash } as TransactionReceipt } as const;
+    const card = ownerCard({ platform: PLATFORM, board: b, params: PARAMS, action: { do: "test" }, pool: B, phase: done, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan: test, sim: passed(test) }, prepError: null, stale: false });
+    expect(card.title).toBe("Test Pool A");
+    expect(card.route?.label).toMatch(/^Pool A · /u);
+    expect(JSON.stringify(card.check)).toContain(`Pool A ${A.id}`);
+    expect(JSON.stringify(card)).not.toContain("Pool B");
+    // A plan's pool not on the board: no name rather than another pool's.
+    const gone = ownerCard({ platform: PLATFORM, board: board([B]), params: PARAMS, action: { do: "test" }, pool: B, phase: done, gate: { state: "ok" }, connected: true, lacks: null, prepared: { plan: test, sim: passed(test) }, prepError: null, stale: false });
+    expect(gone.title).toBe("Test your pool");
+    expect(JSON.stringify(gone)).not.toContain("Pool B");
+  });
   it("open: the first pool starts at the platform's first price; a later one copies it, or waits for it", () => {
     const first = buildOwnerPlan(PLATFORM, OWNER, { do: "open" }, null, { board: board([]), params: PARAMS }, T);
     expect(first.facts).toMatchObject({ action: "open", sqrtPriceX96: FIRST_START });
@@ -204,6 +218,24 @@ describe("whether a pool has passed the test", () => {
     expect(passedOnce(trace(50n, false), 10n)).toBeNull();
     expect(passedOnce(null, 10n)).toBeNull();
     expect(fresh(3).mark.status).toBe(2);
+  });
+});
+
+describe("a trace that trails the board", () => {
+  const change = (n: number) => ({ change: { change: n } }) as never;
+  const trace = (...numbers: number[]): PoolTrace => ({ poolId: A.id, changes: numbers.map(change), reopens: [], from: 0n, head: 100n, lasna: true });
+  it("never puts an older change in the newest one's place", () => {
+    // The fee was just raised (change 2); the logs were read before it and hold only the opening.
+    expect(traceBehind(trace(1), null, 2)).toBe(true);
+    expect(traceBehind(trace(2, 1), null, 2)).toBe(false);
+    // Logs read after the board's own read are not behind.
+    expect(traceBehind(trace(3, 2, 1), null, 2)).toBe(false);
+  });
+  it("leaves a change asked for by its transaction, an unknown board, and an empty read alone", () => {
+    expect(traceBehind(trace(1), "0x01", 2)).toBe(false);
+    expect(traceBehind(trace(1), null, null)).toBe(false);
+    expect(traceBehind(trace(), null, 2)).toBe(false);
+    expect(traceBehind(null, null, 2)).toBe(false);
   });
 });
 

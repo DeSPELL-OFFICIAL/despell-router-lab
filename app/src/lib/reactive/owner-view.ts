@@ -1,3 +1,4 @@
+import { isHash, type Hex } from "viem";
 import type { SignCardProps } from "@/components/sign-card/sign-card";
 import { fmtEth, fmtFee, fmtUsdc } from "@/lib/swap/format";
 import type { ContestGate } from "@/lib/swap/view";
@@ -142,11 +143,22 @@ const price = (sqrtPriceX96: bigint) => {
   return p === null ? "—" : `${p.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC per ETH`;
 };
 
+/**
+ * The pool the card is about: the plan's, once there is one. A signed card (done, reverted) stays on screen while the
+ * visitor may choose another pool, and it still names the pool it was signed for. Before a plan, the chosen pool.
+ */
+function cardPool(s: Pick<OwnerState, "board" | "pool" | "prepared">): Pool | null {
+  const facts = s.prepared?.plan.facts;
+  if (!facts || !("poolId" in facts)) return s.pool;
+  if (s.pool?.id === facts.poolId) return s.pool;
+  return s.board?.pools.find((p) => p.id === facts.poolId) ?? null;
+}
+
 type Words = { title: string; sign: string; ok: string; sends: SignCardProps["sends"]; receives: SignCardProps["receives"]; routeNote?: string };
 
-function wordsFor(s: OwnerState): Words {
+function wordsFor(s: OwnerState, pool: Pool | null): Words {
   const { action, params } = s;
-  const name = s.pool ? poolName(s.pool.index) : "your pool";
+  const name = pool ? poolName(pool.index) : "your pool";
   const fee = params ? fmtEth(params.watchFee) : "…";
   const watch: SignCardProps["sends"] = { amount: `-${fee}`, token: "ETH", note: "watch fee, to WatchTank" };
   switch (action.do) {
@@ -163,7 +175,7 @@ function wordsFor(s: OwnerState): Words {
         sign: `Set the fee to ${fmtFee(action.fee)}`,
         ok: `· OpenFeeHook · ${name} · watch fee ${fee} ETH`,
         sends: watch,
-        receives: { amount: `Fee ${fmtFee(action.fee)}`, token: "", note: s.pool ? `now ${fmtFee(s.pool.lpFee)}` : undefined },
+        receives: { amount: `Fee ${fmtFee(action.fee)}`, token: "", note: pool ? `now ${fmtFee(pool.lpFee)}` : undefined },
       };
     case "liquidity":
       return {
@@ -199,12 +211,13 @@ function wordsFor(s: OwnerState): Words {
 }
 
 export function ownerCard(s: OwnerState): OwnerCardModel {
-  const w = wordsFor(s);
+  const on = cardPool(s);
+  const w = wordsFor(s, on);
   const parts = (): CheckParts => {
     const prepared = s.prepared!;
     const d = decodeOwnerPlan(s.platform, prepared.plan);
     const { facts } = prepared.plan;
-    const pool = "poolId" in facts ? ([["Pool", `${s.pool ? `${poolName(s.pool.index)} ` : ""}${facts.poolId}`]] as const) : ([] as const);
+    const pool = "poolId" in facts ? ([["Pool", `${on ? `${poolName(on.index)} ` : ""}${facts.poolId}`]] as const) : ([] as const);
     return {
       ok: { title: "Checked", items: w.ok },
       detail: [
@@ -237,7 +250,7 @@ export function ownerCard(s: OwnerState): OwnerCardModel {
     status: statusPill(s.phase, "Ready to check"),
     sends: w.sends,
     receives: w.receives,
-    route: { label: s.pool ? `${poolName(s.pool.index)} · ${isOpenPool(s.pool) ? "Open" : "Narrowed"}` : "New pool on OpenFeeHook", note: w.routeNote },
+    route: { label: on ? `${poolName(on.index)} · ${isOpenPool(on) ? "Open" : "Narrowed"}` : "New pool on OpenFeeHook", note: w.routeNote },
     cost: costOf(s.prepared),
     check: checkFor(s, parts),
     signLabel: w.sign,
@@ -256,12 +269,52 @@ export function ownerGate(board: Board | null, failing: boolean, nowMs: number, 
 export const chainNow = (board: Board | null, nowMs: number) => (board ? board.timestamp + Math.max(0, Math.floor((nowMs - board.receivedAt) / 1000)) : 0);
 
 /**
- * Whether the visitor has seen a swap refused through the mark of the raise they are on. `seenAt` is the hook's change
- * number stored when they saw it; while the fee is still high the raise is the newest change, after the restore the one
- * before it.
+ * What this browser stores when the visitor moves past the refused swap: the hook's change number then, and the hash of
+ * the swap when they sent it ("<change>" or "<change> <hash>"). A record without a hash: they stopped at the simulation.
+ */
+export function refusalRecord(change: number, hash: Hex | null): string {
+  return hash ? `${change} ${hash}` : String(change);
+}
+
+function readRecord(seenAt: string | null): { change: number; hash: Hex | null } | null {
+  if (seenAt === null) return null;
+  const [change, hash] = seenAt.split(" ");
+  const n = Number(change);
+  if (!change || !Number.isFinite(n)) return null;
+  return { change: n, hash: hash && isHash(hash) ? hash : null };
+}
+
+/**
+ * Whether the visitor has seen a swap refused through the mark of the raise they are on. `seenAt` is the record stored
+ * when they saw it; while the fee is still high the raise is the newest change, after the restore the one before it.
  */
 export function refusalSeen(pool: Pool | null, feeCap: number, seenAt: string | null): boolean {
-  if (!pool || seenAt === null) return false;
+  const r = readRecord(seenAt);
+  if (!pool || !r) return false;
   const raise = pool.lpFee > feeCap ? pool.change : pool.change - 1;
-  return Number(seenAt) >= raise;
+  return r.change >= raise;
+}
+
+/** The swap the visitor sent to be refused through that raise's mark, when this browser stored one. */
+export function refusalHash(pool: Pool | null, feeCap: number, seenAt: string | null): Hex | null {
+  return refusalSeen(pool, feeCap, seenAt) ? (readRecord(seenAt)?.hash ?? null) : null;
+}
+
+/**
+ * The finished card's sentence, saying of the refused swap only what the chain showed: refused once the swap's receipt
+ * reads reverted, "sent, not confirmed" while it has not been read, refused in simulation when nothing was sent. With
+ * no record in this browser the swap is left out: a reverted swap leaves no log to find it by.
+ * `receipt`: the status read from the chain for the stored hash; null while not read.
+ */
+export function finishedLine(seen: boolean, hash: Hex | null, receipt: "success" | "reverted" | null): string {
+  const swap = !seen
+    ? null
+    : hash === null
+      ? "refused a swap in simulation (nothing was sent)"
+      : receipt === "reverted"
+        ? "refused a swap on chain"
+        : receipt === "success"
+          ? "let through a swap sent to it"
+          : "had a swap sent to it (sent, not confirmed: its receipt has not been read)";
+  return `It was marked when its fee jumped, ${swap ? `${swap}, ` : ""}stayed marked when the fee went back, and opened again only after the test passed.`;
 }

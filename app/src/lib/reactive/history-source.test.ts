@@ -1,9 +1,9 @@
 import { encodeAbiParameters, encodeEventTopics, pad, parseAbiParameters, type Hex } from "viem";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { hookAbi } from "./abi";
-import { indexLogs, loadHistory, type Fetch } from "./history-source";
+import { indexLogs, loadHistory, msOf, msWindows, readAll, sharedHistory, type Fetch } from "./history-source";
 import { HOOK, PLATFORM } from "./fixture";
-import { LASNA_LOG_WINDOW, LASNA_RPCS } from "./rpc";
+import { LASNA_LOG_WINDOW, LASNA_RPCS, LOG_WINDOW } from "./rpc";
 
 const POOL = pad("0x01");
 const feeTopics = (change: bigint) => encodeEventTopics({ abi: hookAbi, eventName: "FeeUpdated", args: { poolId: POOL, change } }) as Hex[];
@@ -73,5 +73,148 @@ describe("the history read", () => {
     expect(asked.length).toBeLessThanOrEqual(49);
     expect(answer.history.read.reactions).toBe(true);
     expect(answer.history.gaps).toEqual([`reactions on Reactive Lasna before block ${start} (not read)`]);
+  });
+});
+
+/** A Base Sepolia that answers with no logs, and a Lasna whose node answers as `lasna` says, call by call. */
+function chain(lasna: (call: number) => "answers" | "times out") {
+  const asked = { lasna: 0 };
+  const lasnaHead = PLATFORM.lasnaFromBlock + 10n;
+  const fetcher: Fetch = async (url, init) => {
+    if (!init?.body) return reply({}, 429);
+    const { method } = JSON.parse(String(init.body)) as { method: string };
+    if (LASNA_RPCS.includes(url)) {
+      if (lasna(asked.lasna++) === "times out") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      return reply({ jsonrpc: "2.0", id: 1, result: method === "eth_blockNumber" ? `0x${lasnaHead.toString(16)}` : [] });
+    }
+    return reply({ jsonrpc: "2.0", id: 1, result: method === "eth_blockNumber" ? "0x64" : [] });
+  };
+  return { fetcher, asked };
+}
+
+describe("Lasna's one node", () => {
+  it("is asked a second time when its first answer does not come", async () => {
+    const { fetcher, asked } = chain((call) => (call % 2 === 0 ? "times out" : "answers"));
+    const answer = await loadHistory(PLATFORM, fetcher, () => 7);
+    if (!answer.ok) throw new Error(answer.why);
+    expect(asked.lasna).toBe(4);
+    expect(answer.history.read.reactions).toBe(true);
+    expect(answer.history.gaps).toEqual([]);
+    expect(readAll(answer)).toBe(true);
+  });
+  it("is not read after two tries, and the rest of the history still is", async () => {
+    const { fetcher, asked } = chain(() => "times out");
+    const answer = await loadHistory(PLATFORM, fetcher, () => 7);
+    if (!answer.ok) throw new Error(answer.why);
+    expect(asked.lasna).toBe(2);
+    expect(answer.history.read).toEqual({ fees: true, marks: true, tests: true, reactions: false });
+    expect(answer.history.gaps).toEqual(["reactions on Reactive Lasna (The operation was aborted due to timeout)"]);
+    expect(readAll(answer)).toBe(false);
+  });
+});
+
+describe("the shared read", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("keeps a read without Lasna for 10 s and a whole read for 30 s", async () => {
+    let lasna: "answers" | "times out" = "times out";
+    const { fetcher } = chain(() => lasna);
+    vi.stubGlobal("fetch", fetcher);
+    let now = 1_000_000;
+    const at = { ...PLATFORM, fromBlock: 2n };
+    const first = await sharedHistory(at, () => now);
+    expect(readAll(first)).toBe(false);
+    lasna = "answers";
+    now += 9_000;
+    expect(await sharedHistory(at, () => now)).toBe(first);
+    now += 2_000;
+    const second = await sharedHistory(at, () => now);
+    expect(readAll(second)).toBe(true);
+    lasna = "times out";
+    now += 29_000;
+    expect(await sharedHistory(at, () => now)).toBe(second);
+  });
+});
+
+describe("the history a render draws", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const fresh = async () => {
+    vi.resetModules();
+    return (await import("./history-source")).historyToDraw;
+  };
+
+  it("on a first render, draws a read without Lasna with its gap and read time", async () => {
+    const historyToDraw = await fresh();
+    vi.stubGlobal("fetch", chain(() => "times out").fetcher);
+    const answer = await historyToDraw({ ...PLATFORM, fromBlock: 3n }, () => 2_000_000);
+    if (!answer.ok) throw new Error(answer.why);
+    expect(answer.readAt).toBe(2_000_000);
+    expect(answer.history.read.reactions).toBe(false);
+    expect(answer.history.gaps).toEqual(["reactions on Reactive Lasna (The operation was aborted due to timeout)"]);
+  });
+
+  it("after a whole history, throws on a read that lacks part of it, so the page drawn stays", async () => {
+    const historyToDraw = await fresh();
+    let lasna: "answers" | "times out" = "answers";
+    let base = true;
+    const { fetcher } = chain(() => lasna);
+    vi.stubGlobal("fetch", (async (url, init) => (base || LASNA_RPCS.includes(url) ? fetcher(url, init) : reply({}, 503))) as Fetch);
+    let now = 3_000_000;
+    const at = { ...PLATFORM, fromBlock: 4n };
+    expect(readAll(await historyToDraw(at, () => now))).toBe(true);
+    lasna = "times out";
+    now += 31_000;
+    await expect(historyToDraw(at, () => now)).rejects.toThrow("proof history kept as last drawn; this read lacks reactions on Reactive Lasna (The operation was aborted due to timeout)");
+    lasna = "answers";
+    base = false;
+    now += 11_000;
+    await expect(historyToDraw(at, () => now)).rejects.toThrow("proof history kept as last drawn; this read lacks HTTP 503");
+    base = true;
+    now += 11_000;
+    expect(readAll(await historyToDraw(at, () => now))).toBe(true);
+  });
+});
+
+describe("block milliseconds", () => {
+  it("are asked in windows that hold the changes and marks, newest first, four at most, none wider than the node takes", () => {
+    const ws = msWindows([300_000n, 299_990n, 250_000n, 249_000n, 150_000n, 100_000n, 60_000n, 10n]);
+    expect(ws).toEqual([
+      [300_000n - LOG_WINDOW + 1n, 300_000n],
+      [250_000n - LOG_WINDOW + 1n, 250_000n],
+      [150_000n - LOG_WINDOW + 1n, 150_000n],
+      [100_000n - LOG_WINDOW + 1n, 100_000n],
+    ]);
+    expect(ws.every(([from, to]) => to - from + 1n === LOG_WINDOW)).toBe(true);
+    expect(msWindows([10n])).toEqual([[0n, 10n]]);
+    expect(msWindows([])).toEqual([]);
+  });
+
+  it("are kept from the windows that answered when another fails", async () => {
+    const fetcher: Fetch = async (_url, init) => {
+      const { params } = JSON.parse(String(init?.body)) as { params: [{ toBlock: Hex }] };
+      if (BigInt(params[0].toBlock) === 100_000n) return reply({}, 429);
+      return reply({ jsonrpc: "2.0", id: 1, result: [{ transactionHash: H(1), logIndex: "0x2", blockTimestampMs: "0x1f4" }, { transactionHash: H(2), logIndex: "0x0" }] });
+    };
+    const ms = await msOf(fetcher, [HOOK], [200_000n, 100_000n]);
+    expect([...ms]).toEqual([[`${H(1)}:2`, "0x1f4"]]);
+  });
+
+  it("reach a change older than the node's last window", async () => {
+    const fee = { address: HOOK, topics: feeTopics(1n), data: feeData, blockNumber: "0x64", transactionHash: H(9), transactionIndex: "0x0", logIndex: "0x0", blockTimestamp: "0x10" };
+    const msAsked: [bigint, bigint][] = [];
+    const fetcher: Fetch = async (url, init) => {
+      if (!init?.body) return reply({}, 429);
+      const { method, params } = JSON.parse(String(init.body)) as { method: string; params: [{ address: string | string[]; fromBlock: Hex; toBlock: Hex }] };
+      if (method === "eth_blockNumber") return reply({ jsonrpc: "2.0", id: 1, result: LASNA_RPCS.includes(url) ? "0x1" : `0x${(200_000).toString(16)}` });
+      const { address, fromBlock, toBlock } = params[0];
+      if (Array.isArray(address)) {
+        msAsked.push([BigInt(fromBlock), BigInt(toBlock)]);
+        return reply({ jsonrpc: "2.0", id: 1, result: [{ ...fee, blockTimestampMs: "0x3e8" }] });
+      }
+      return reply({ jsonrpc: "2.0", id: 1, result: address === HOOK ? [fee] : [] });
+    };
+    const answer = await loadHistory(PLATFORM, fetcher, () => 7);
+    if (!answer.ok) throw new Error(answer.why);
+    expect(msAsked).toEqual([[0n, 100n]]);
+    expect(answer.history.changes[0].change.atMs).toBe(1000);
   });
 });
