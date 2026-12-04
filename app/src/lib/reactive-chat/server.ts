@@ -121,7 +121,7 @@ export function buildTools(ctx: ToolContext, ran: ToolResult[], said: string, to
   return {
     pools: tool({
       description: "Read every pool on the watched hook: its state (Open, Narrowed, ...), fee and what it pays for an amount of USDC, and the best open pool.",
-      inputSchema: z.object({ amountUsdc: z.string().max(20).optional().describe("USDC amount as a decimal string; 10 when not given") }),
+      inputSchema: z.object({ amountUsdc: z.string().max(20).optional().describe("USDC amount as a decimal string; 1 when not given") }),
       execute: (input) => keep("pools", () => poolsTool(ctx, input)),
       toModelOutput: seen,
     }),
