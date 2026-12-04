@@ -429,7 +429,7 @@ PoolReflexV2 received 0.15 + 3 × 0.095 lREACT and holds 0.2398, so a change cos
 guard's balance at each mark's block: 0.00000063 for 12 of them, 0.00000091 for changes 2 and 4, 0.00000102 for the
 first. That is the size the first version counted (0.00000093). The first four came out of the guard's own balance
 (0.0002 ETH at deployment, 0.000197 left), the rest out of its reserve at the proxy, which received 3 × 0.00005 ETH
-and holds 0.000143. The callback transaction's L1 data fee (0.000016 to 0.00002 ETH in its receipts) is paid by
+and holds 0.000143. The callback transaction's L1 data fee (0.000014 to 0.00002 ETH in its receipts) is paid by
 Reactive's sender and not charged to the guard.
 
 | Per change | In | Out | Margin |
