@@ -36,7 +36,6 @@ const digestOf = async (page: AnyPage) => {
 };
 
 const PAGES: Record<string, () => Promise<{ default: AnyPage; metadata?: unknown }>> = {
-  "/reactive": () => import("./reactive/page"),
   "/xlayer": () => import("./xlayer/page"),
   "/xlayer/pools/[pool]": () => import("./xlayer/pools/[pool]/page"),
   "/cmc": () => import("./cmc/page"),
@@ -65,6 +64,12 @@ describe("open pages", () => {
     const { default: RootLayout } = await import("./layout");
     return renderToStaticMarkup(<RootLayout params={Promise.resolve({})}>{node}</RootLayout>);
   }
+
+  it("/reactive is open, with its own title", async () => {
+    const page = await import("./reactive/page");
+    expect(page.metadata.title).toBe("On-chain reflex · Reactive Omni");
+    expect(await digestOf(page.default)).toBe("rendered");
+  }, 60_000);
 
   it("/hsk and its metadata name no other track", async () => {
     const page = await import("./hsk/page");

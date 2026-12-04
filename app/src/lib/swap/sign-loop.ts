@@ -1,6 +1,5 @@
 import { isAddressEqual, type Address, type Hex, type TransactionReceipt } from "viem";
-import type { SwapPlan, Tx } from "./plan";
-import type { Simulation } from "./read";
+import type { Tx } from "./plan";
 import type { Phase } from "./view";
 
 /*
@@ -23,12 +22,17 @@ import type { Phase } from "./view";
   browser.
 */
 
+/** What the loop needs of a plan: its transactions, the last of them a "swap" (the one the others are for). */
+export type SigningPlan = { steps: readonly { kind: string; tx: Tx }[]; deadline: number };
+/** What it needs of a simulation. */
+export type SigningSimulation = { ok: true } | { ok: false; reason: string };
+
 /** What the wallet's transaction was replaced with, as seen by the receipt wait (viem `onReplaced`). */
 export type Replacement = { reason: "cancelled" | "replaced" | "repriced"; to: Address | null; data: Hex; value: bigint };
 export type WaitResult = { receipt: TransactionReceipt; replacement: Replacement | null };
 
 export type SignDeps = {
-  simulate: (from: number, minBlock: bigint | undefined) => Promise<Simulation>;
+  simulate: (from: number, minBlock: bigint | undefined) => Promise<SigningSimulation>;
   send: (tx: Tx) => Promise<Hex>;
   wait: (hash: Hex) => Promise<WaitResult>;
   /** The nonce of a sent transaction, or null if the RPC cannot find it. Read only when its receipt cannot be. */
@@ -58,7 +62,7 @@ export type SignResult =
 export type Settled = { kind: "confirmed"; hash: Hex; receipt: TransactionReceipt } | { kind: "reverted"; hash: Hex } | { kind: "stopped"; reason: string };
 
 /** Judges the receipt the wait returned for transaction `step`, sent as `sentHash`. */
-export function settle(plan: SwapPlan, step: number, sentHash: Hex, { receipt, replacement }: WaitResult): Settled {
+export function settle(plan: SigningPlan, step: number, sentHash: Hex, { receipt, replacement }: WaitResult): Settled {
   const tx = plan.steps[step].tx;
   let hash = sentHash;
   if (receipt.transactionHash.toLowerCase() !== sentHash.toLowerCase()) {
@@ -83,7 +87,7 @@ export function settle(plan: SwapPlan, step: number, sentHash: Hex, { receipt, r
 export const LAG_RETRIES = 3;
 export const LAG_RETRY_MS = 1500;
 
-export async function runSigning(plan: SwapPlan, deps: SignDeps): Promise<SignResult> {
+export async function runSigning(plan: SigningPlan, deps: SignDeps): Promise<SignResult> {
   const total = plan.steps.length;
   let minBlock: bigint | undefined;
   for (let step = 0; step < total; step++) {
@@ -159,7 +163,7 @@ export type Rechecked =
  * it only when every direct receipt read says "no such receipt" and the account has already used
  * its nonce at the latest block. Any read that fails for another reason keeps it pending.
  */
-export async function recheckUnconfirmed(plan: SwapPlan, step: number, hash: Hex, knownNonce: number | null, deps: RecheckDeps): Promise<Rechecked> {
+export async function recheckUnconfirmed(plan: SigningPlan, step: number, hash: Hex, knownNonce: number | null, deps: RecheckDeps): Promise<Rechecked> {
   const firstLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0];
   try {
     return settle(plan, step, hash, await deps.wait(hash));
