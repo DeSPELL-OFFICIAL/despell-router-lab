@@ -22,9 +22,11 @@ import styles from "./reactive.module.css";
   GuardedSwap. The quote follows the board every 2 seconds; a pool whose mark
   is up, or whose newest change is not reported yet, is left out and named.
   Right before each signature the board is read again, and inside the
-  transaction GuardedSwap checks the same thing once more.
+  transaction GuardedSwap checks the same thing once more. The chat opens it
+  at the amount the person named, with the amount inside the card
+  (`amountInCard`); the button page keeps its own line above the card.
 */
-export function SwapPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void } = {}) {
+export function SwapPanel({ onOutcome, amountInCard = false }: { onOutcome?: (o: RunOutcome) => void; amountInCard?: boolean } = {}) {
   const live = useLive();
   const { platform, board, amountIn, wallet, account, rightNetwork } = live;
   const run = useRun(platform, onOutcome);
@@ -107,24 +109,30 @@ export function SwapPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void }
     ? Math.max(verdict?.kind === "pool-changed" ? verdict.change : 0, board?.pools.find((p) => p.id.toLowerCase() === cancelledPool.toLowerCase())?.change ?? 0)
     : 0;
 
+  const amountField = (
+    <input
+      inputMode="decimal"
+      value={text}
+      aria-invalid={parseUsdc(text) === null}
+      disabled={run.busy || run.frozen !== null}
+      onChange={(e) => {
+        setText(e.target.value);
+        const units = parseUsdc(e.target.value);
+        if (units !== null) live.setAmountIn(units);
+      }}
+      aria-label="USDC to swap"
+    />
+  );
+
   return (
     <div className={styles.col} data-panel="swap" data-phase={phase.kind} data-simulation={model.simulation}>
-      <label className={styles.amount}>
-        Swap
-        <input
-          inputMode="decimal"
-          value={text}
-          aria-invalid={parseUsdc(text) === null}
-          disabled={run.busy || run.frozen !== null}
-          onChange={(e) => {
-            setText(e.target.value);
-            const units = parseUsdc(e.target.value);
-            if (units !== null) live.setAmountIn(units);
-          }}
-          aria-label="USDC to swap"
-        />
-        USDC for ETH
-      </label>
+      {amountInCard ? null : (
+        <label className={styles.amount}>
+          Swap
+          {amountField}
+          USDC for ETH
+        </label>
+      )}
       <SignCard
         title={model.title}
         scope={model.scope}
@@ -140,6 +148,17 @@ export function SwapPanel({ onOutcome }: { onOutcome?: (o: RunOutcome) => void }
         cost={model.cost}
         extraRows={
           <>
+            {amountInCard ? (
+              <SignCardRow
+                k="Amount"
+                value={
+                  <span className={styles.amount}>
+                    {amountField}
+                    USDC
+                  </span>
+                }
+              />
+            ) : null}
             {out.length > 0 ? (
               <SignCardRow
                 k="Left out"
