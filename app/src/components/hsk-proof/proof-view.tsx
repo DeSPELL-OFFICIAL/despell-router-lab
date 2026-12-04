@@ -9,6 +9,7 @@ const STATE: Record<RowState, { label: string; tone: string }> = {
   failed: { label: "Reverted", tone: styles.isBad },
   mismatch: { label: "Does not match", tone: styles.isBad },
   pending: { label: "Not mined yet", tone: styles.isWarn },
+  no_receipt: { label: "No receipt served", tone: styles.isWarn },
   not_found: { label: "Not found", tone: styles.isBad },
   not_read: { label: "Not read", tone: styles.isWarn },
 };
