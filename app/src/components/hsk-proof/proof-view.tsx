@@ -9,6 +9,7 @@ const STATE: Record<RowState, { label: string; tone: string }> = {
   failed: { label: "Reverted", tone: styles.isBad },
   mismatch: { label: "Does not match", tone: styles.isBad },
   pending: { label: "Not mined yet", tone: styles.isWarn },
+  no_receipt: { label: "No receipt served", tone: styles.isWarn },
   not_found: { label: "Not found", tone: styles.isBad },
   not_read: { label: "Not read", tone: styles.isWarn },
 };
@@ -141,6 +142,10 @@ export function ProofView({ file, report, hspLive }: { file: ProofFile; report: 
             </li>
           )}
           <li>Success means the receipt says so and its events show what the line says. Otherwise the line reads <q>does not match</q>.</li>
+          <li>
+            <q>No receipt served</q> means the transaction is in the block shown, but the nodes asked did not serve its receipt, so it has no verdict yet. <q>Not mined yet</q> is only for a transaction in no
+            block.
+          </li>
           <li>A verdict and its difference in bps appear only where a record on HashKey Chain carries them.</li>
         </ul>
         <p className={styles.back}>
