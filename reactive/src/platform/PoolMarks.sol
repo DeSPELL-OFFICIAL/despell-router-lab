@@ -54,7 +54,8 @@ abstract contract PoolMarks is IPoolGuardV2 {
         uint256 originBlock,
         bytes32 indexed originTx
     );
-    /// @notice A callback asked for a status no tighter than the current one: only the clock moved.
+    /// @notice A callback asked for a status no tighter than the current one: the status stays and the clock moved. A
+    ///         mark made because a change went unreported takes this report's reason and origin.
     event MarkKept(
         bytes32 indexed poolId,
         uint8 status,
@@ -123,7 +124,7 @@ abstract contract PoolMarks is IPoolGuardV2 {
     function markUnreported(bytes32 poolId) external onlyTester {
         Stored storage m = _marks[poolId];
         m.lastChangeAt = uint40(block.timestamp);
-        _tighten(poolId, m, NARROWED, UNREPORTED_CHANGE, m.change, block.number, bytes32(0));
+        _tighten(poolId, m, NARROWED, UNREPORTED_CHANGE, m.change, block.number, bytes32(0), false);
     }
 
     /// @inheritdoc IPoolGuardV2
@@ -182,8 +183,10 @@ abstract contract PoolMarks is IPoolGuardV2 {
     {
         Stored storage m = _marks[poolId];
         m.lastChangeAt = uint40(block.timestamp);
+        // Only a report of a change newer than the last reported one can be the change that went unreported.
+        bool current = change > m.change;
         if (change > m.change) m.change = change;
-        _tighten(poolId, m, status, reason, change, originBlock, originTx);
+        _tighten(poolId, m, status, reason, change, originBlock, originTx, current);
     }
 
     function _tighten(
@@ -193,11 +196,14 @@ abstract contract PoolMarks is IPoolGuardV2 {
         bytes32 reason,
         uint64 change,
         uint256 originBlock,
-        bytes32 originTx
+        bytes32 originTx,
+        bool learn
     ) private {
         if (status > BLOCKED) status = BLOCKED;
         uint8 oldStatus = m.known ? m.status : NARROWED;
         if (m.known && status <= oldStatus) {
+            // A mark made because a change went unreported learns what the report says, once it comes.
+            if (learn && m.reason == UNREPORTED_CHANGE) _setOrigin(m, reason, originBlock, originTx);
             emit MarkKept(poolId, oldStatus, status, reason, change, originBlock, originTx);
             return;
         }
@@ -205,10 +211,14 @@ abstract contract PoolMarks is IPoolGuardV2 {
         m.known = true;
         m.status = status;
         m.markedAt = uint40(block.timestamp);
+        _setOrigin(m, reason, originBlock, originTx);
+        emit Marked(poolId, oldStatus, status, reason, change, originBlock, originTx);
+    }
+
+    function _setOrigin(Stored storage m, bytes32 reason, uint256 originBlock, bytes32 originTx) private {
         m.originBlock = originBlock > type(uint64).max ? type(uint64).max : uint64(originBlock);
         m.reason = reason;
         m.originTx = originTx;
-        emit Marked(poolId, oldStatus, status, reason, change, originBlock, originTx);
     }
 
     function _reopen(bytes32 poolId, Stored storage m, bool tested) private {
