@@ -30,6 +30,7 @@ import {
   freshProbeAddress,
   newProbeNonce,
   openingRoundTripFrom,
+  PROBE_CALL_GAS,
   PROBE_GAS_PRICE_WEI,
   probeFromResult,
   ROUND_TRIP_SELECTOR,
@@ -304,6 +305,9 @@ test("the probe runs as one eth_call per size, with the probe code, a balance an
   assert.equal(call.to, probeAddress);
   assert.equal(call.from, from);
   assert.equal(BigInt(call.gasPrice!), PROBE_GAS_PRICE_WEI);
+  // Both legs share this limit; a buy that walks empty ticks to the highest price uses about 2.7M (contracts/test-fork).
+  assert.equal(BigInt(call.gas!), PROBE_CALL_GAS);
+  assert.equal(PROBE_CALL_GAS, 10_000_000n);
   assert.equal(call.data!.slice(0, 10), ROUND_TRIP_SELECTOR);
   assert.equal(overrides[probeAddress]!.code, ROUND_TRIP_PROBE_RUNTIME);
   assert.equal(BigInt(overrides[probeAddress]!.balance), 10n ** 18n + 10n ** 18n);
