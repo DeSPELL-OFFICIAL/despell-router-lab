@@ -312,6 +312,8 @@ One judgment is one patrol step, run in the visitor's browser against X Layer's 
 
 1. **Read the pool at one block** (`src/patrol/read.ts`, head − 2): the code of the pool and both tokens, their EIP-1967 implementation and beacon slots and the implementations' code, the factory and its owner, the fee, both reserves. A reverted call leaves that field not read; any other failure stops the step.
 2. **Run the round trips** (`src/patrol/probe.ts`): buy the pool's token with OKB and sell it straight back, at 0.1%, 1% and 5% of the WOKB the pool holds. X Layer's own RPCs refuse `eth_simulateV1`, so each size is one `eth_call` that places `RoundTripProbe` (`contracts/src/RoundTripProbe.sol`) at a fresh address with a state override. Nothing is sent.
+   The call has 10,000,000 gas for both legs. A buy that takes all of the pool's liquidity on one side walks the empty ticks to the highest price: on 2026-12-07 (block 77852449) the 5% buy did and used 2.72M gas, and under the 3M first used here the sell ran out of gas, read as a reverted sell, and closed the lane.
+   The server gives each of its simulated calls 3M, so a leg that needs between 3M and about 7M gas passes here and reads as reverted there.
 3. **Compare with the committed card** (`cards/196/<pool>.json`, `src/patrol/diff.ts`): the ten changes, as the server's change detector finds them.
 4. **Build the 27 pins** (`src/patrol/live.ts`) and ask both the rule function and `eval` of circuit 1 on the DeSpell processor.
 

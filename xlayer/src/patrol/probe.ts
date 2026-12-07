@@ -28,9 +28,16 @@ export const ROUND_TRIP_SIZES: readonly RoundTripSize[] = ["small", "mid", "larg
 
 /** Native coin given to the probe on top of the amount, and to the caller for gas (1 OKB). */
 export const PROBE_HEADROOM_WEI = 10n ** 18n;
-/** The call's gas price (1 gwei) and gas limit. */
+/** The call's gas price (1 gwei). */
 export const PROBE_GAS_PRICE_WEI = 1_000_000_000n;
-export const PROBE_CALL_GAS = 3_000_000n;
+/**
+ * The call's gas limit, shared by the buy, the approval and the sell. A buy that takes all of the pool's liquidity on
+ * one side walks the empty ticks to the highest price: on 2026-12-07 (block 77852449) the 5% buy used 2.72M gas, and
+ * under the 3M first used here the sell then ran out of gas, which the probe's `catch` reads as a reverted sell. The
+ * server gives each of its simulated calls 3M instead (`PROBE_CALL_GAS`), so a leg needing between 3M and about 7M
+ * passes here and reads as reverted there.
+ */
+export const PROBE_CALL_GAS = 10_000_000n;
 
 /** RoundTripProbe's status codes. */
 export const PROBE_STATUSES = ["ok", "buy_reverted", "nothing_arrived", "approve_failed", "sell_reverted"] as const;
