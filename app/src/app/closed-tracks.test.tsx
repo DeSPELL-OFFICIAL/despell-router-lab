@@ -36,8 +36,6 @@ const digestOf = async (page: AnyPage) => {
 };
 
 const PAGES: Record<string, () => Promise<{ default: AnyPage; metadata?: unknown }>> = {
-  "/xlayer": () => import("./xlayer/page"),
-  "/xlayer/pools/[pool]": () => import("./xlayer/pools/[pool]/page"),
   "/cmc": () => import("./cmc/page"),
   "/ethglobal": () => import("./ethglobal/page"),
   "/swap": () => import("./swap/page"),
@@ -69,6 +67,20 @@ describe("open pages", () => {
     const page = await import("./reactive/page");
     expect(page.metadata.title).toBe("On-chain reflex · Reactive Omni");
     expect(await digestOf(page.default)).toBe("rendered");
+  }, 60_000);
+
+  it("/xlayer and its pool page are open, with their own titles, and read nothing outside on the server", async () => {
+    const page = await import("./xlayer/page");
+    expect(page.metadata.title).toBe("X Layer TapeOut");
+    expect(await digestOf(page.default)).toBe("rendered");
+    const pool = await import("./xlayer/pools/[pool]/page");
+    expect(pool.metadata.title).toBe("Live pool judgment · X Layer TapeOut");
+    const { SEEDED_POOL } = await import("@/lib/circuit/live-judgment");
+    const seeded = { params: Promise.resolve({ pool: SEEDED_POOL.card.pool }), searchParams: Promise.resolve({}) } as never;
+    expect(await Promise.resolve(pool.default(seeded)).then(() => "rendered")).toBe("rendered");
+    // a pool with no X Layer card (the Giwa Sepolia one) is still not found
+    expect(await digestOf(pool.default)).toBe("NEXT_HTTP_ERROR_FALLBACK;404");
+    expect(fetchSpy).not.toHaveBeenCalled();
   }, 60_000);
 
   it("/hsk and its metadata name no other track", async () => {

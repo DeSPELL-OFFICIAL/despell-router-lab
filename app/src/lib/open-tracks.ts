@@ -1,5 +1,5 @@
 /*
-  Which parts of the site are open: /hsk and /reactive for now; the rest of
+  Which parts of the site are open: /hsk, /reactive and /xlayer for now; the rest of
   the code stays in the repository and answers 404 (proxy.ts, and the first
   line of each closed page and server action).
 
@@ -21,7 +21,7 @@ export const TRACK_PATHS = {
 
 export type Track = keyof typeof TRACK_PATHS;
 
-export const OPEN_TRACKS: readonly Track[] = ["hsk", "reactive"];
+export const OPEN_TRACKS: readonly Track[] = ["hsk", "reactive", "xlayer"];
 
 /** Where / goes while "home" is closed. */
 export const START = "/hsk";
