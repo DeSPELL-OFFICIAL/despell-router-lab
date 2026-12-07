@@ -1,0 +1,36 @@
+/* The proof page's history. Tokens only. */
+.col { display: grid; gap: 12px; min-width: 0; }
+.mono { font-family: var(--ds-font-mono); font-size: 12.5px; }
+.note { margin: 0; font-size: 13px; color: var(--ds-fg-dim); }
+.h3 { margin: 8px 0 0; font-size: 16px; font-weight: 600; color: var(--ds-fg-bright); }
+.col a { color: var(--ds-accent-ink); text-decoration: none; }
+.col a:hover { text-decoration: underline; }
+.fail { display: grid; gap: 4px; padding: 12px 14px; border-radius: var(--ds-r-lg); border: 1px solid color-mix(in srgb, var(--ds-danger) 50%, transparent); background: color-mix(in srgb, var(--ds-danger) 7%, transparent); font-size: 13.5px; }
+.fail b { color: var(--ds-fg-bright); }
+.fail a { color: var(--ds-accent-ink); }
+.sim { margin: 0; padding: 8px 12px; border-radius: var(--ds-r-lg); border: 1px dashed var(--ds-warn); font-size: 13px; }
+.sim b { color: var(--ds-warn); margin-right: 6px; }
+/* Beside a number that was not measured, so a cropped picture of the number still says so. */
+.simTag { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: var(--ds-r-sm); border: 1px dashed var(--ds-warn); color: var(--ds-warn); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+
+.stats { margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.stats > div { padding: 14px 16px; border-radius: var(--ds-r-lg); border: 1px solid var(--ds-line-2); background: var(--ds-tint-1); min-width: 0; }
+.stats dt { font-size: 12.5px; color: var(--ds-fg-dim); }
+.stats dd { margin: 6px 0 0; font-size: 26px; font-weight: 600; line-height: 1.15; color: var(--ds-fg-bright); font-variant-numeric: tabular-nums; }
+.stats dd small { display: block; margin-top: 6px; font-size: 12px; font-weight: 400; line-height: 1.4; color: var(--ds-fg-dim); }
+
+.list { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.row { border: 1px solid var(--ds-line-2); border-radius: var(--ds-r-lg); background: var(--ds-tint-1); }
+.rowHead { display: grid; grid-template-columns: 170px 170px minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; padding: 10px 14px; font-size: 13.5px; }
+li.rowHead { border: 1px solid var(--ds-line-2); border-radius: var(--ds-r-lg); background: var(--ds-tint-1); }
+.when { color: var(--ds-fg-dim); font-variant-numeric: tabular-nums; }
+.took { color: var(--ds-fg-bright); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lines { margin: 0; padding: 4px 14px 12px; list-style: none; display: grid; gap: 6px; border-top: 1px solid var(--ds-line-2); }
+.lines li { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 12px; padding-top: 6px; font-size: 13px; }
+.who { color: var(--ds-fg-dim); }
+
+@media (max-width: 860px) {
+  .stats { grid-template-columns: minmax(0, 1fr); }
+  .rowHead { grid-template-columns: minmax(0, 1fr) auto; }
+  .lines li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
