@@ -1,10 +1,11 @@
 import { getAddress, type Address, type Hex } from "viem";
 
 /*
-  The two test-network swaps the lab card runs, with every address it may
-  send a transaction to. All values are public: contract addresses from
-  Uniswap's deployment list and the explorers, and the test pools and
-  PoolGuard recorded in reactive/deployments/.
+  The swaps the lab card runs, with every address it may send a transaction
+  to: two on test networks, and one on X Layer mainnet (the visitor's own
+  funds). All values are public: contract addresses from Uniswap's deployment
+  lists and the explorers, and the test pools and PoolGuard recorded in
+  reactive/deployments/.
 
   A plan may only target the addresses listed under `targets`, and on Base
   Sepolia only swap through a pool listed under `pools`; the plan builder,
@@ -13,8 +14,9 @@ import { getAddress, type Address, type Hex } from "viem";
 
 export const BASE_SEPOLIA_ID = 84532;
 export const GIWA_SEPOLIA_ID = 91342;
+export const X_LAYER_ID = 196;
 
-export type SwapChainId = typeof BASE_SEPOLIA_ID | typeof GIWA_SEPOLIA_ID;
+export type SwapChainId = typeof BASE_SEPOLIA_ID | typeof GIWA_SEPOLIA_ID | typeof X_LAYER_ID;
 
 export type Token = { address: Address; symbol: string; decimals: number; label: string };
 
@@ -57,7 +59,37 @@ export type GiwaSepoliaSwap = Common & {
   pool: { address: Address; fee: number };
 };
 
-export type SwapChain = BaseSepoliaSwap | GiwaSepoliaSwap;
+/** A chain's native coin, which the swap pays out (the router unwraps the wrapped token to it). */
+export type NativeCoin = { symbol: string; decimals: 18 };
+
+/**
+ * X Layer mainnet: USD₮0 -> OKB through one Uniswap v3 pool, quoted by QuoterV2. Real funds, so every swap is capped
+ * (`maxAmountIn`) and the page offers only `amounts`.
+ */
+export type XLayerSwap = {
+  id: typeof X_LAYER_ID;
+  name: string;
+  explorer: string;
+  dex: "uniswap-v3";
+  /** Token the user sends. */
+  tokenIn: Token;
+  /** Coin the user receives. */
+  native: NativeCoin;
+  /** The pool's wrapped native token; SwapRouter02's WETH9(). */
+  wrapped: Address;
+  factory: Address;
+  swapRouter02: Address;
+  quoterV2: Address;
+  pool: { address: Address; fee: number };
+  /** Amounts the page offers, in tokenIn base units. The first is the default. */
+  amounts: readonly bigint[];
+  /** No plan swaps more than this (tokenIn base units). */
+  maxAmountIn: bigint;
+};
+
+export type SwapChain = BaseSepoliaSwap | GiwaSepoliaSwap | XLayerSwap;
+/** The chains that swap through SwapRouter02 into one Uniswap v3 pool. */
+export type V3Chain = GiwaSepoliaSwap | XLayerSwap;
 
 const ETH = "0x0000000000000000000000000000000000000000" as const;
 const BASE_SEPOLIA_USDC = getAddress("0x036CbD53842c5426634e7929541eC2318f3dCF7e");
@@ -112,7 +144,58 @@ export const GIWA_SEPOLIA: GiwaSepoliaSwap = {
   pool: { address: getAddress("0xCd82487fE9943C063E3850fCEC41B9775c1017Bf"), fee: 3000 },
 };
 
-export const SWAP_CHAINS: readonly SwapChain[] = [BASE_SEPOLIA, GIWA_SEPOLIA];
+// X Layer mainnet. Uniswap v3: https://developers.uniswap.org/docs/protocols/v3/deployments/v3-xlayer-deployments
+// (Factory, QuoterV2, SwapRouter02 from swap-router-contracts 1.1.0, and WOKB as X Layer's wrapped native token).
+// USD₮0: https://www.okx.com/help/usdt0-faq ("New USDT0 address on X Layer"). Read on chain 2026-12-02: the router's
+// and the quoter's factory() and WETH9() are this Factory and WOKB, Factory.getPool(WOKB, USD₮0, 500) is the pool,
+// whose token0 is USD₮0 (6 decimals) and token1 WOKB. xlayer.test.ts pins these values; it does not read the chain.
+const USDT0 = getAddress("0x779Ded0c9e1022225f8E0630b35a9b54bE713736");
+
+export const X_LAYER_SWAP: XLayerSwap = {
+  id: X_LAYER_ID,
+  name: "X Layer",
+  explorer: "https://www.oklink.com/x-layer",
+  dex: "uniswap-v3",
+  tokenIn: { address: USDT0, symbol: "USD₮0", decimals: 6, label: "USD₮0" },
+  native: { symbol: "OKB", decimals: 18 },
+  wrapped: getAddress("0xe538905cf8410324e03A5A23C1c177a474D59b2b"),
+  factory: getAddress("0x4B2ab38DBF28D31D467aA8993f6c2585981D6804"),
+  swapRouter02: getAddress("0x4f0c28f5926afda16bf2506d5d9e57ea190f9bca"),
+  quoterV2: getAddress("0xd1b797d92d87b688193a2b976efc8d577d204343"),
+  // WOKB/USD₮0 0.05%, the deepest WOKB/USD₮0 pool on 2026-12-02 (about 1,062 WOKB / 55,486 USD₮0).
+  pool: { address: getAddress("0xe3BE6A0137f1b0602Fc1a4841686f43B340a5082"), fee: 500 },
+  amounts: [1_000_000n, 5_000_000n, 20_000_000n],
+  maxAmountIn: 20_000_000n,
+};
+
+export const SWAP_CHAINS: readonly SwapChain[] = [BASE_SEPOLIA, GIWA_SEPOLIA, X_LAYER_SWAP];
+
+const ETH_COIN: NativeCoin = { symbol: "ETH", decimals: 18 };
+
+/** The token a swap on this chain sells: USDC on the test networks, USD₮0 on X Layer. */
+export function tokenIn(chain: SwapChain): Token {
+  return chain.id === X_LAYER_ID ? chain.tokenIn : chain.usdc;
+}
+
+/** The coin a swap on this chain pays out: ETH on the test networks, OKB on X Layer. */
+export function nativeCoin(chain: SwapChain): NativeCoin {
+  return chain.id === X_LAYER_ID ? chain.native : ETH_COIN;
+}
+
+/** The wrapped native token a v3 swap buys before the router unwraps it to the signer. */
+export function wrappedNative(chain: V3Chain): Address {
+  return chain.id === X_LAYER_ID ? chain.wrapped : chain.weth;
+}
+
+/** The most one plan may swap on this chain (tokenIn base units), or null for no cap. */
+export function maxAmountIn(chain: SwapChain): bigint | null {
+  return chain.id === X_LAYER_ID ? chain.maxAmountIn : null;
+}
+
+/** The chain runs on real funds (the card says so instead of "Test network"). */
+export function isMainnet(chain: SwapChain): boolean {
+  return chain.id === X_LAYER_ID;
+}
 
 export function swapChain(id: number): SwapChain {
   const chain = SWAP_CHAINS.find((c) => c.id === id);
@@ -124,7 +207,7 @@ export function swapChain(id: number): SwapChain {
 export function targets(chain: SwapChain): readonly Address[] {
   return chain.dex === "uniswap-v4"
     ? [chain.usdc.address, chain.permit2, chain.universalRouter]
-    : [chain.usdc.address, chain.swapRouter02];
+    : [tokenIn(chain).address, chain.swapRouter02];
 }
 
 /** The listed Base Sepolia pool with this id, if any. */

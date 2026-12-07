@@ -4,16 +4,15 @@ import { closedPath, isOpen, OPEN_TRACKS, TRACK_PATHS, type Track } from "./open
 const EVERY = Object.keys(TRACK_PATHS) as Track[];
 
 describe("open tracks", () => {
-  it("has two tracks open: hsk and reactive", () => {
-    expect(OPEN_TRACKS).toEqual(["hsk", "reactive"]);
-    expect(EVERY.filter((t) => isOpen(t))).toEqual(["hsk", "reactive"]);
+  it("has three tracks open: hsk, reactive and xlayer", () => {
+    expect(OPEN_TRACKS).toEqual(["hsk", "reactive", "xlayer"]);
+    expect(EVERY.filter((t) => isOpen(t))).toEqual(["hsk", "reactive", "xlayer"]);
   });
 
   it("closes each other track's paths and everything under them", () => {
-    for (const p of ["/xlayer", "/cmc", "/ethglobal", "/swap", "/card"]) {
+    for (const p of ["/cmc", "/ethglobal", "/swap", "/card"]) {
       for (const path of [p, `${p}/`, `${p}/anything/below`, `${p}.rsc`, `${p}.segments/_tree.segment.rsc`]) expect(closedPath(path), path).toBe(true);
     }
-    expect(closedPath("/xlayer/pools/0x0000000000000000000000000000000000000001")).toBe(true);
   });
 
   it("closes the same path written another way", () => {
@@ -21,7 +20,7 @@ describe("open tracks", () => {
   });
 
   it("leaves the open paths and unrelated ones alone", () => {
-    for (const path of ["/hsk", "/hsk/proof", "/reactive", "/reactive/proof", "/api/reactive/chat", "/api/hsk/chat", "/api/hsk/tools/seller_offers", "/icon.svg", "/", "/cards", "/swapper", "/hsk/cmc", "/nope", "/%E0%A4%A"]) {
+    for (const path of ["/hsk", "/hsk/proof", "/reactive", "/reactive/proof", "/api/reactive/chat", "/xlayer", "/xlayer/pools/0x0000000000000000000000000000000000000001", "/api/hsk/chat", "/api/hsk/tools/seller_offers", "/icon.svg", "/", "/cards", "/swapper", "/hsk/cmc", "/nope", "/%E0%A4%A"]) {
       expect(closedPath(path), path).toBe(false);
     }
   });

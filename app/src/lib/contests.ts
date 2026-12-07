@@ -27,7 +27,7 @@ export const CONTESTS: readonly Contest[] = [
     slug: "xlayer",
     folder: "xlayer/",
     hackathon: "X Layer TapeOut",
-    pitch: "The router's pool judgment rules as a TapeOut NAND circuit on X Layer, so anyone can reproduce each judgment.",
+    pitch: "Swap on X Layer with your own wallet, judged first by the router's pool rules taped out as a NAND circuit, on what the pool reads like right now.",
     from: "2026-11-26",
   },
   {

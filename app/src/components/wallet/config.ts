@@ -1,5 +1,5 @@
 import { createConfig, fallback, http } from "wagmi";
-import { base, baseSepolia, giwaSepolia, hashkey, sepolia } from "wagmi/chains";
+import { base, baseSepolia, giwaSepolia, hashkey, sepolia, xLayer } from "wagmi/chains";
 import { injected } from "wagmi/connectors";
 
 /*
@@ -8,19 +8,32 @@ import { injected } from "wagmi/connectors";
   SDKs, so the app ships no third-party wallet code and needs no project id.
 
   Reads (quotes, balances, simulations, receipts) go to each chain's public
-  RPC; transactions go through the user's wallet.
+  RPC, except X Layer's simulations (lib/swap/simulation-rpcs.ts);
+  transactions go through the user's wallet.
 */
 
 /*
   Base, HashKey Chain and Ethereum Sepolia are for /hsk: the swap card on Base,
   the verdict record on HashKey Chain (177), and the HSP payment's signature
-  and settlement on Sepolia, HSP QA's network.
+  and settlement on Sepolia, HSP QA's network. LAB_CHAINS is also the list
+  /hsk's chat cards may send on and move a wallet to (hsk-chat/cards.tsx), so
+  X Layer is not in it.
 */
 export const LAB_CHAINS = [baseSepolia, giwaSepolia, base, hashkey, sepolia] as const;
 
+/** Every chain the wallet connection knows: LAB_CHAINS, and X Layer (196) for /xlayer's mainnet swap card. */
+export const WALLET_CHAINS = [...LAB_CHAINS, xLayer] as const;
+
+/**
+ * X Layer reads the page makes itself: quotes, balances, allowance, receipts, nonces. X Layer's own RPCs. They refuse
+ * eth_simulateV1 ("rpc method is not whitelisted", 2026-12-02), so the swap card simulates elsewhere
+ * (lib/swap/simulation-rpcs.ts); keeping this polling off those public RPCs leaves their rate limits to the simulations.
+ */
+export const X_LAYER_RPCS = ["https://rpc.xlayer.tech", "https://xlayerrpc.okx.com"] as const;
+
 export function makeWagmiConfig() {
   return createConfig({
-    chains: LAB_CHAINS,
+    chains: WALLET_CHAINS,
     connectors: [injected()],
     multiInjectedProviderDiscovery: true,
     ssr: true,
@@ -30,6 +43,7 @@ export function makeWagmiConfig() {
       [base.id]: http(),
       [hashkey.id]: http(),
       [sepolia.id]: fallback([http("https://ethereum-sepolia-rpc.publicnode.com"), http()]),
+      [xLayer.id]: fallback(X_LAYER_RPCS.map((url) => http(url))),
     },
   });
 }

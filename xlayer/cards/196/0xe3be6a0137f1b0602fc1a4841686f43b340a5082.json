@@ -1,0 +1,47 @@
+{
+  "chainId": 196,
+  "pool": "0xe3be6a0137f1b0602fc1a4841686f43b340a5082",
+  "family": "uniswap_v3",
+  "origin": "seeded",
+  "tokens": [
+    "0x779ded0c9e1022225f8e0630b35a9b54be713736",
+    "0xe538905cf8410324e03a5a23c1c177a474d59b2b"
+  ],
+  "codeHash": "0xfb3b9ef48f736aa02393a8b43aa4676b3ef34eb33a48643f4050e1835910a9db",
+  "tokenCodeHashes": [
+    "0x4d9be648c5bf39973670d9f8b481d5d0b971e6a2db2deccc6b98cde21c5dd83e",
+    "0xde187307e119db7066ef4d8d154ba1617313e4c9a410c70378abe475cd2cffd2"
+  ],
+  "tokenImplementations": [
+    "0x1ec7df9e74be05cb5a456aca2dc1ac2cec9ab6a3",
+    null
+  ],
+  "tokenImplementationCodeHashes": [
+    "0x61466328a9d17e782f4a37d32db189f981ce32e45de6a4668c3f7bb1cd8d49ae",
+    null
+  ],
+  "authority": {
+    "owner": "0x6a88ef2e6511caffe2d006e260e7a5d1e7d4d7d7",
+    "paused": null,
+    "feeRaw": "500",
+    "implementation": null,
+    "implementationCodeHash": null
+  },
+  "baseline": {
+    "lastReservesRaw": [
+      "55736568894",
+      "1059699181492041501982"
+    ],
+    "reservePeakRaw": [
+      "55736568894",
+      "1059699181492041501982"
+    ],
+    "reserveLowRaw": null,
+    "roundTripLossBps": 9,
+    "samples": 1
+  },
+  "trust": "unknown",
+  "capMultiplier": 0,
+  "checkedAtMs": 1796222399976,
+  "checkedBlock": 77453361
+}

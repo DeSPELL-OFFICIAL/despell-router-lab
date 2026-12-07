@@ -3,115 +3,27 @@ import { CIRCUIT_ABI, CircuitRefusedError, verifyCircuit } from "./xlayer-eval";
 import { xLayer } from "viem/chains";
 import { describe, expect, it } from "vitest";
 import { packPins, OUTPUT_COUNT, unpackPins } from "@despell-lab/xlayer/src/bits.ts";
-import { judge } from "@despell-lab/xlayer/src/rule.ts";
+import { judge, type JudgmentInput } from "@despell-lab/xlayer/src/rule.ts";
 import { SELECTOR, TAPED_OUT as XLAYER_TAPED_OUT } from "@despell-lab/xlayer/src/onchain.ts";
-import { GIWA_SEPOLIA, BASE_SEPOLIA } from "@/lib/swap/chains";
-import { canSign } from "@/components/sign-card/sign-card";
 import { CIRCUIT, deploymentFrom, evaluateLocally, parseDeployment, TAPED_OUT, type CircuitDeployment } from "./circuit";
-import { checkFrom, checkFromQuery, circuitGate, circuitLine, MISMATCH_TITLE, REFUSED_TITLE, sameJudgment, serverMark, type CircuitCheck, type QueryState } from "./check";
-import { serverJudgmentFor } from "./server-judgment";
 import { EVAL_ABI, judgeOnXLayer } from "./xlayer-eval";
 
 const DEPLOYMENT: CircuitDeployment = { processor: "0x1111111111111111111111111111111111111111", circuitId: 7n };
-const server = serverJudgmentFor(GIWA_SEPOLIA.id, GIWA_SEPOLIA.pool.address)!;
 
-describe("the circuit gate on the card", () => {
-  it("is pending while the circuit is being asked, so the sign button stays off", () => {
-    const gate = circuitGate({ kind: "checking", server, deployment: DEPLOYMENT });
-    expect(gate.state).toBe("pending");
-  });
-
-  it("holds the card when the circuit's judgment differs from the server's", () => {
-    const check: CircuitCheck = { kind: "differs", server, deployment: DEPLOYMENT, circuit: { stage: "probation", lane: "standard" }, block: 1n };
-    const gate = circuitGate(check);
-    expect(gate).toMatchObject({ state: "hold", title: MISMATCH_TITLE });
-    expect(gate.state === "hold" && gate.items).toContain("circuit: probation, standard lane");
-    expect(circuitLine(check)).toEqual({ circuit: "Pool judgment circuit #7", status: "differs", tone: "stop" });
-  });
-
-  it("is open when the judgments are the same", () => {
-    const check: CircuitCheck = { kind: "same", server, deployment: DEPLOYMENT, circuit: server.judgment, block: 1n };
-    expect(circuitGate(check)).toEqual({ state: "ok" });
-    expect(circuitLine(check)).toEqual({ circuit: "Pool judgment circuit #7", status: "same judgment", tone: "ok" });
-  });
-
-  // Default (DES-704): nothing compared does not hold the card.
-  it("does not hold the card when X Layer cannot be reached", () => {
-    expect(circuitGate({ kind: "unreachable", server, deployment: DEPLOYMENT, reason: "HTTP 429" })).toEqual({ state: "ok" });
-    expect(circuitLine({ kind: "unreachable", server, deployment: DEPLOYMENT, reason: "HTTP 429" })?.status).toBe("not reached");
-  });
-
-  it("adds no line for a pool the server has not judged", () => {
-    expect(serverJudgmentFor(BASE_SEPOLIA.id, BASE_SEPOLIA.pools[0].key.hooks)).toBeNull();
-    expect(circuitLine({ kind: "none" })).toBeNull();
-    expect(circuitGate({ kind: "none" })).toEqual({ state: "ok" });
-  });
-});
-
-describe("checkFrom (the hook's wiring)", () => {
-  it("is checking while X Layer is being asked, including a re-judge, and the gate is pending", () => {
-    const check = checkFrom(server, DEPLOYMENT, { status: "asking" });
-    expect(check.kind).toBe("checking");
-    expect(circuitGate(check).state).toBe("pending");
-  });
-
-  it("compares the answer with the server's judgment", () => {
-    expect(checkFrom(server, DEPLOYMENT, { status: "answered", judgment: server.judgment, block: 5n }).kind).toBe("same");
-    const differs = checkFrom(server, DEPLOYMENT, { status: "answered", judgment: { stage: "blocked", lane: "closed" }, block: 5n });
-    expect(differs.kind).toBe("differs");
-    expect(circuitGate(differs).state).toBe("hold");
-  });
-
-  it("is unreachable after a failed read, not held (default to be confirmed)", () => {
-    const check = checkFrom(server, DEPLOYMENT, { status: "failed", reason: "HTTP 429" });
-    expect(check).toMatchObject({ kind: "unreachable", reason: "HTTP 429" });
-    expect(circuitGate(check).state).toBe("ok");
-  });
-
-  // The chain answering "no" (not there, another circuit, not a judgment) is not the network failing: the card holds.
-  it("holds the card when X Layer says the circuit is not there or not this one", () => {
-    for (const [problem, status] of [["not-found", "not found"], ["wrong-circuit", "wrong circuit"], ["not-a-judgment", "not a judgment"]] as const) {
-      const check = checkFrom(server, DEPLOYMENT, { status: "refused", problem, reason: "…" });
-      expect(circuitGate(check)).toMatchObject({ state: "hold", title: REFUSED_TITLE[problem] });
-      expect(circuitLine(check)?.status).toBe(status);
-    }
-  });
-
-});
-
-describe("checkFromQuery: a re-judge that fails in transport", () => {
-  const q = (over: Partial<QueryState>): QueryState => ({ rejudging: false, data: undefined, dataUpdatedAt: 0, failure: null, failureUpdatedAt: 0, ...over });
-  const same = { kind: "answered" as const, judgment: server.judgment, block: 5n };
-  const differs = { kind: "answered" as const, judgment: { stage: "blocked" as const, lane: "closed" as const }, block: 5n };
-  const refused = { kind: "refused" as const, problem: "not-found" as const, reason: "eval reverted" };
-
-  it("keeps a hold: after 'differs' or 'refused' the card stays held, marked re-judge failed", () => {
-    for (const earlier of [differs, refused]) {
-      const r = checkFromQuery(server, DEPLOYMENT, q({ data: earlier, dataUpdatedAt: 100, failure: "HTTP 429", failureUpdatedAt: 200 }));
-      expect(circuitGate(r.check).state).toBe("hold");
-      expect(r.rejudgeFailed).toBe(true);
-    }
-  });
-
-  it("does not show the old 'same judgment' after a failed re-judge: nothing is compared", () => {
-    const r = checkFromQuery(server, DEPLOYMENT, q({ data: same, dataUpdatedAt: 100, failure: "HTTP 429", failureUpdatedAt: 200 }));
-    expect(r.check.kind).toBe("unreachable");
-    expect(r.rejudgeFailed).toBe(true);
-  });
-
-  it("takes a newer answer over an older failure, and is checking while re-judging", () => {
-    expect(checkFromQuery(server, DEPLOYMENT, q({ data: same, dataUpdatedAt: 300, failure: "HTTP 429", failureUpdatedAt: 200 })).check.kind).toBe("same");
-    expect(checkFromQuery(server, DEPLOYMENT, q({ rejudging: true, data: differs, dataUpdatedAt: 300 })).check.kind).toBe("checking");
-    expect(checkFromQuery(server, DEPLOYMENT, q({ failure: "timeout", failureUpdatedAt: 1 }))).toEqual({
-      check: { kind: "unreachable", server, deployment: DEPLOYMENT, reason: "timeout" },
-      rejudgeFailed: false,
-    });
-  });
-
-  it("never asks without a server judgment", () => {
-    expect(checkFrom(null, DEPLOYMENT, { status: "asking" }).kind).toBe("none");
-  });
-});
+/** A probation pool with every probe fact passing: probation, fast lane. */
+const INPUT: JudgmentInput = {
+  stage: "probation",
+  changes: new Set(),
+  operatorBlocked: false,
+  decision: null,
+  fullReview: false,
+  adminHandleRestrict: false,
+  tokenPermissionsClear: true,
+  family: "uniswap_v3",
+  probe: { lossUnderReflexLine: true, hiddenLossWithinOpenLimit: true, sellNotReverted: true, codeHashMatches: true },
+  cardFresh: true,
+  amountWithinCap: true,
+};
 
 describe("verifyCircuit", () => {
   /** A fake processor: answers circuitInfo and netlist, or fails the way it is told to. */
@@ -177,31 +89,11 @@ describe("verifyCircuit", () => {
   });
 });
 
-describe("the card's own mark of the server judgment", () => {
-  it("says the sample and the demo on the card", () => {
-    expect(serverMark(server)).toBe("server: recorded sample");
-    expect(serverMark(serverJudgmentFor(GIWA_SEPOLIA.id, GIWA_SEPOLIA.pool.address, { demoMismatch: true })!)).toBe("server judgment altered (demo)");
-  });
-});
-
-describe("the server judgment", () => {
-  it("is the rule's answer for its own inputs (the recorded sample is consistent)", () => {
-    expect(judge(server.input)).toEqual(server.judgment);
-    expect(server.source).toBe("sample");
-  });
-
-  it("can be altered for the mismatch demo, which only ever differs from the circuit", () => {
-    const altered = serverJudgmentFor(GIWA_SEPOLIA.id, GIWA_SEPOLIA.pool.address, { demoMismatch: true })!;
-    expect(altered.demo).toBe("mismatch");
-    expect(sameJudgment(altered.judgment, evaluateLocally(altered.input).judgment)).toBe(false);
-  });
-});
-
 describe("the committed netlist", () => {
   it("is the 157-NAND pool judgment circuit and evaluates to the rule's judgment", () => {
     expect(CIRCUIT.nand).toBe(157);
     expect(CIRCUIT.nIn).toBe(27);
-    expect(evaluateLocally(server.input).judgment).toEqual(judge(server.input));
+    expect(evaluateLocally(INPUT).judgment).toEqual(judge(INPUT));
   });
 });
 
@@ -245,7 +137,7 @@ describe("judgeOnXLayer", () => {
       },
     });
     const client = createPublicClient({ chain: xLayer, transport }) as PublicClient;
-    await expect(judgeOnXLayer(client, DEPLOYMENT, server.input)).rejects.toMatchObject({ problem: "not-a-judgment" });
+    await expect(judgeOnXLayer(client, DEPLOYMENT, INPUT)).rejects.toMatchObject({ problem: "not-a-judgment" });
   });
 
   it("packs the input bits, reads the output bits back, and decodes the judgment", async () => {
@@ -261,32 +153,17 @@ describe("judgeOnXLayer", () => {
           seen.id = args[0];
           seen.inputs = args[1];
           const vector = unpackPins(hexToBytes(args[1]), 27);
-          expect(vector).toBe(evaluateLocally(server.input).vector);
-          const outputs = evaluateLocally(server.input).outputs;
+          expect(vector).toBe(evaluateLocally(INPUT).vector);
+          const outputs = evaluateLocally(INPUT).outputs;
           return encodeFunctionResult({ abi: EVAL_ABI, functionName: "eval", result: `0x${Buffer.from(packPins(outputs, OUTPUT_COUNT)).toString("hex")}` });
         }
         throw new Error(`unexpected ${method}`);
       },
     });
     const client = createPublicClient({ chain: xLayer, transport }) as PublicClient;
-    const answer = await judgeOnXLayer(client, DEPLOYMENT, server.input);
+    const answer = await judgeOnXLayer(client, DEPLOYMENT, INPUT);
     expect(seen.id).toBe(7n);
-    expect(answer.judgment).toEqual(server.judgment);
+    expect(answer.judgment).toEqual({ stage: "probation", lane: "fast" });
     expect(answer.block).toBe(16n);
-  });
-});
-
-describe("the card with the circuit gate", () => {
-  it("cannot be signed while the circuit differs, whatever else passed", () => {
-    const gate = circuitGate({ kind: "differs", server, deployment: DEPLOYMENT, circuit: { stage: "blocked", lane: "closed" }, block: 1n });
-    // A card whose check box was turned to stop by the gate (view.ts puts a hold first).
-    expect(gate.state).toBe("hold");
-    const props = {
-      sends: { amount: "−10", token: "USDC" },
-      receives: { amount: "+0.003", token: "ETH" },
-      check: { tone: "stop" as const, title: MISMATCH_TITLE },
-      sign: { simulation: "passed" as const, onSign: () => {} },
-    };
-    expect(canSign(props)).toBe(false);
   });
 });

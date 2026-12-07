@@ -10,13 +10,17 @@ import {
   type TransactionReceipt,
 } from "viem";
 import { simulateCalls } from "viem/actions";
-import { erc20Abi, mockMintAbi, permit2Abi, stateViewAbi, swapRouter02Abi, v4PoolManagerSwapEvent, v4QuoterAbi, wethWithdrawalEvent } from "./abi";
-import type { BaseSepoliaSwap, SwapChain, V4Pool } from "./chains";
+import { erc20Abi, mockMintAbi, permit2Abi, quoterV2Abi, stateViewAbi, swapRouter02Abi, v4PoolManagerSwapEvent, v4QuoterAbi, wethWithdrawalEvent } from "./abi";
+import { nativeCoin, tokenIn, wrappedNative, X_LAYER_ID, type BaseSepoliaSwap, type SwapChain, type V4Pool } from "./chains";
+import { fmtUnits } from "./format";
 import { ROUTER_KEEPS_OUTPUT, type Quote, type Step, type SwapPlan, type WalletState } from "./plan";
+import { onSimulationRpcs } from "./simulation-rpcs";
 
 /*
   Everything the card reads from a chain. Reads only: nothing here signs or
-  sends. Quotes and simulations run on the chain's public RPC.
+  sends. Everything runs on the chain's public RPC, except X Layer's
+  simulations, which run on the RPCs that serve eth_simulateV1
+  (simulation-rpcs.ts). X Layer quotes stay on X Layer's own RPC.
 */
 
 /** Address that only ever appears in read-only simulations (no key exists for it). */
@@ -47,7 +51,8 @@ async function quotePool(client: PublicClient, chain: BaseSepoliaSwap, pool: V4P
 }
 
 /**
- * A quote for `amountIn` USDC -> ETH. On Base Sepolia it quotes every listed pool not in `leaveOut` at one block and
+ * A quote for `amountIn` of the chain's token in -> its native coin. On X Layer it is QuoterV2's answer for the one
+ * listed pool at one block. On Base Sepolia it quotes every listed pool not in `leaveOut` at one block and
  * keeps the one that pays the most; a pool the quoter cannot use (not initialized, too little liquidity) drops out,
  * and when none is left it throws NoRouteError. An RPC failure on any pool fails the whole quote rather than quietly
  * picking another pool.
@@ -70,6 +75,19 @@ export async function readQuote(client: PublicClient, chain: SwapChain, amountIn
     if (usable.length === 0) throw new NoRouteError(`no pool left can fill ${amountIn} USDC units (${candidates.map((p) => p.label).join(", ")})`);
     const best = usable.reduce((a, b) => (b.expectedOut > a.expectedOut ? b : a));
     return { chainId: chain.id, amountIn, expectedOut: best.expectedOut, block, at: Date.now(), lpFee: best.lpFee, pool: best.pool.id };
+  }
+  if (chain.id === X_LAYER_ID) {
+    const t = chain.tokenIn;
+    if (amountIn > chain.maxAmountIn) throw new Error(`${fmtUnits(amountIn, t.decimals, 6)} ${t.symbol} is above the ${chain.name} limit of ${fmtUnits(chain.maxAmountIn, t.decimals, 6)} ${t.symbol}`);
+    // QuoterV2 runs the swap through Factory.getPool(tokenIn, wrapped, fee), the listed pool, and reports what it pays.
+    const { result } = await client.simulateContract({
+      address: chain.quoterV2,
+      abi: quoterV2Abi,
+      functionName: "quoteExactInputSingle",
+      args: [{ tokenIn: chain.tokenIn.address, tokenOut: chain.wrapped, amountIn, fee: chain.pool.fee, sqrtPriceLimitX96: 0n }],
+      blockNumber: block,
+    });
+    return { chainId: chain.id, amountIn, expectedOut: result[0], block, at: Date.now(), lpFee: chain.pool.fee };
   }
   // No Uniswap quoter on GIWA Sepolia points at this factory, so the quote is the swap itself, simulated:
   // a probe address mints the mock USDC (anyone can), approves the router and swaps. Nothing is sent.
@@ -102,9 +120,10 @@ function decodeUint256(data: `0x${string}`): [bigint] {
 
 export async function readWallet(client: PublicClient, chain: SwapChain, account: Address): Promise<WalletState & { ethBalance: bigint }> {
   const spender = chain.dex === "uniswap-v4" ? chain.permit2 : chain.swapRouter02;
+  const token = tokenIn(chain).address;
   const [usdcBalance, erc20Allowance, ethBalance, permit2] = await Promise.all([
-    client.readContract({ address: chain.usdc.address, abi: erc20Abi, functionName: "balanceOf", args: [account] }),
-    client.readContract({ address: chain.usdc.address, abi: erc20Abi, functionName: "allowance", args: [account, spender] }),
+    client.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [account] }),
+    client.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [account, spender] }),
     client.getBalance({ address: account }),
     chain.dex === "uniswap-v4"
       ? client.readContract({ address: chain.permit2, abi: permit2Abi, functionName: "allowance", args: [account, chain.usdc.address, chain.universalRouter] })
@@ -126,7 +145,7 @@ export type Simulation =
       ok: true;
       planId: `0x${string}`;
       block: bigint;
-      /** ETH the account ends with minus what it started with (gas is not charged in a simulation). */
+      /** Native coin (ETH, OKB) the account ends with minus what it started with (gas is not charged in a simulation). */
       ethDelta: bigint;
       usdcDelta: bigint;
       gas: bigint;
@@ -141,46 +160,55 @@ export type Simulation =
  *
  * `minBlock`: simulate no earlier than this block (the block of the approval just confirmed). Public
  * RPCs sit behind load balancers, and a node a block behind would not see that approval yet.
+ *
+ * `rpcs`: one client, or the simulation RPCs to try in order (simulation-rpcs.ts). Each runs the whole
+ * simulation on its own; it only fails to run when every one of them failed. A rate-limited RPC is asked again
+ * after short waits, on every chain, so a single client also gets those waits (1.4 s at most).
  */
-export async function simulatePlan(client: PublicClient, chain: SwapChain, plan: SwapPlan, from = 0, minBlock?: bigint): Promise<Simulation> {
+export async function simulatePlan(rpcs: PublicClient | readonly PublicClient[], chain: SwapChain, plan: SwapPlan, from = 0, minBlock?: bigint): Promise<Simulation> {
   const steps: readonly Step[] = plan.steps.slice(from);
   let block: bigint | null = null;
   try {
-    const latest = await client.getBlockNumber({ cacheTime: 0 });
-    block = minBlock !== undefined && minBlock > latest ? minBlock : latest;
-    const [sim, gasPrice] = await Promise.all([
-      simulateCalls(client, {
-        account: plan.account,
-        blockNumber: block,
-        calls: steps.map((s) => ({ to: s.tx.to, data: s.tx.data, value: s.tx.value })),
-        traceAssetChanges: true,
-      }),
-      client.getGasPrice(),
-    ]);
-    const failed = sim.results.findIndex((r) => r.status !== "success");
-    if (failed !== -1) {
-      const step = steps[failed];
-      return { ok: false, planId: plan.id, block, reason: `Step ${from + failed + 1} of ${plan.steps.length} (${STEP_NAME[step.kind]}) would revert` };
-    }
-    const eth = sim.assetChanges.find((c) => isAddressEqual(c.token.address, "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"));
-    const usdc = sim.assetChanges.find((c) => isAddressEqual(c.token.address, chain.usdc.address));
-    const ethDelta = eth?.value.diff ?? 0n;
-    const usdcDelta = usdc?.value.diff ?? 0n;
-    if (usdcDelta !== -plan.amountIn) {
-      return { ok: false, planId: plan.id, block, reason: `Simulation moved ${usdcDelta} USDC units, the card says ${-plan.amountIn}` };
-    }
-    if (ethDelta < plan.minOut) {
-      return { ok: false, planId: plan.id, block, reason: "Simulation receives less ETH than the minimum on the card" };
-    }
-    const gas = sim.results.reduce((sum, r) => sum + r.gasUsed, 0n);
-    return { ok: true, planId: plan.id, block, ethDelta, usdcDelta, gas, gasPrice };
+    return await onSimulationRpcs((Array.isArray(rpcs) ? rpcs : [rpcs]) as readonly PublicClient[], async (client): Promise<Simulation> => {
+      const latest = await client.getBlockNumber({ cacheTime: 0 });
+      const at = minBlock !== undefined && minBlock > latest ? minBlock : latest;
+      block = at;
+      const [sim, gasPrice] = await Promise.all([
+        simulateCalls(client, {
+          account: plan.account,
+          blockNumber: at,
+          calls: steps.map((s) => ({ to: s.tx.to, data: s.tx.data, value: s.tx.value })),
+          traceAssetChanges: true,
+        }),
+        client.getGasPrice(),
+      ]);
+      const failed = sim.results.findIndex((r) => r.status !== "success");
+      if (failed !== -1) {
+        const step = steps[failed];
+        return { ok: false, planId: plan.id, block: at, reason: `Step ${from + failed + 1} of ${plan.steps.length} (${STEP_NAME[step.kind]}) would revert` };
+      }
+      // viem reports the native coin's change under this address on every chain.
+      const eth = sim.assetChanges.find((c) => isAddressEqual(c.token.address, "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"));
+      const token = tokenIn(chain);
+      const usdc = sim.assetChanges.find((c) => isAddressEqual(c.token.address, token.address));
+      const ethDelta = eth?.value.diff ?? 0n;
+      const usdcDelta = usdc?.value.diff ?? 0n;
+      if (usdcDelta !== -plan.amountIn) {
+        return { ok: false, planId: plan.id, block: at, reason: `Simulation moved ${usdcDelta} ${token.symbol} units, the card says ${-plan.amountIn}` };
+      }
+      if (ethDelta < plan.minOut) {
+        return { ok: false, planId: plan.id, block: at, reason: `Simulation receives less ${nativeCoin(chain).symbol} than the minimum on the card` };
+      }
+      const gas = sim.results.reduce((sum, r) => sum + r.gasUsed, 0n);
+      return { ok: true, planId: plan.id, block: at, ethDelta, usdcDelta, gas, gasPrice };
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
     return { ok: false, planId: plan.id, block, reason: `Simulation could not run: ${message}` };
   }
 }
 
-/** ETH the swap paid out, read from the swap transaction's own logs. */
+/** Native coin (ETH, OKB) the swap paid out, read from the swap transaction's own logs. */
 export function receivedFromReceipt(chain: SwapChain, receipt: TransactionReceipt): bigint | null {
   for (const log of receipt.logs) {
     try {
@@ -188,8 +216,8 @@ export function receivedFromReceipt(chain: SwapChain, receipt: TransactionReceip
         const ev = decodeEventLog({ abi: v4PoolManagerSwapEvent, data: log.data, topics: log.topics });
         // amount0 is the ETH side of the swap; the PoolManager emits the swapper's delta (positive = paid out).
         if (chain.pools.some((p) => p.id === ev.args.id)) return ev.args.amount0 < 0n ? -ev.args.amount0 : ev.args.amount0;
-      } else if (isAddressEqual(log.address, chain.weth)) {
-        // unwrapWETH9 turns the router's WETH into the ETH it sends on, in one Withdrawal.
+      } else if (isAddressEqual(log.address, wrappedNative(chain))) {
+        // unwrapWETH9 turns the router's WETH (WOKB) into the ETH (OKB) it sends on, in one Withdrawal.
         const ev = decodeEventLog({ abi: wethWithdrawalEvent, data: log.data, topics: log.topics });
         if (isAddressEqual(ev.args.src, chain.swapRouter02)) return ev.args.wad;
       }
