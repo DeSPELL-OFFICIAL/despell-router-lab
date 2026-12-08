@@ -43,7 +43,8 @@ const screen = (): WrapperScreen => ({
 });
 
 const target = { ok: true as const, url: "https://app.despell.io/api/mcp", host: "app.despell.io", production: true };
-const getWrapperScreen = vi.fn(async (_symbol?: string) => ({ kind: "screen" as const, screen: screen(), target, backingOffUntil: null }));
+let stale = false;
+const getWrapperScreen = vi.fn(async (_symbol?: string) => ({ kind: "screen" as const, screen: screen(), target, backingOffUntil: null, stale }));
 const reserveLifiQuotes = vi.fn((_n: number) => true);
 vi.mock("@/lib/cmc-screen", () => ({ getWrapperScreen: (symbol?: string) => getWrapperScreen(symbol), reserveLifiQuotes: (n: number) => reserveLifiQuotes(n) }));
 let trackOpen = true;
@@ -68,13 +69,16 @@ const INPUT = { stock: "NVDA", chainId: 8453, tokenAddress: NVDAC, amountUsd: 1,
 
 beforeEach(() => {
   trackOpen = true;
+  stale = false;
   referencePriceUsd = 151.5;
   lifiCalls = [];
   getWrapperScreen.mockClear();
-  reserveLifiQuotes.mockClear();
+  // Back to always true, also after a test that set it to refuse.
+  reserveLifiQuotes.mockReset();
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -102,6 +106,34 @@ describe("quoteWrapperBuy", () => {
     reserveLifiQuotes.mockReturnValueOnce(false);
     expect(await quote(INPUT)).toMatchObject({ status: "error", message: expect.stringContaining("used its LI.FI quotes") });
     expect(lifiCalls).toHaveLength(1);
+  });
+
+  it("a quote the shared LI.FI budget refuses uses up none of this action's own limits", async () => {
+    vi.stubEnv("LIFI_API_KEY", "");
+    vi.stubGlobal("fetch", lifi(() => ({ body: fixture() })));
+    const quote = await load();
+    // More refusals than the keyless share (20) and the per-minute cap (30) hold, then the budget has room again.
+    reserveLifiQuotes.mockReturnValue(false);
+    for (let i = 0; i < 35; i++) expect(await quote(INPUT)).toMatchObject({ status: "error", message: expect.stringContaining("used its LI.FI quotes") });
+    reserveLifiQuotes.mockReturnValue(true);
+    expect((await quote(INPUT)).status).toBe("ready");
+    expect(lifiCalls).toHaveLength(1);
+  });
+
+  it("takes a quote against a kept (stale) screen only within 30 minutes of its measurement", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.stubGlobal("fetch", lifi(() => ({ body: fixture() })));
+    const quote = await load();
+    stale = true; // measured at 16:41:00
+    vi.setSystemTime(new Date("2026-12-02T17:11:00.000Z"));
+    expect((await quote(INPUT)).status).toBe("ready");
+    vi.setSystemTime(new Date("2026-12-02T17:11:01.000Z"));
+    expect(await quote(INPUT)).toMatchObject({ status: "error", message: expect.stringContaining("NVDA was last measured over 30 minutes ago") });
+    expect(lifiCalls).toHaveLength(1);
+    expect(reserveLifiQuotes).toHaveBeenCalledTimes(1);
+    // A screen the cache serves as current is never refused for its age.
+    stale = false;
+    expect((await quote(INPUT)).status).toBe("ready");
   });
 
   it("refuses a route whose minimum is worth more than 5% less than the stock at CMC's price", async () => {

@@ -12,8 +12,17 @@ import {
   type BuyQuote,
 } from "@despell-lab/cmc";
 import { formatUnits, getAddress, isAddress, parseUnits } from "viem";
+import { createQuoteBudget } from "@/lib/cmc-budget";
 import { buyChain } from "@/lib/cmc-buy/chains";
-import { BUY_QUOTES_KEYLESS, BUY_QUOTES_PER_MINUTE, isBuyAmount, KEYLESS_WINDOW_MS, MAX_MIN_SHORT_PCT, minShortFraction } from "@/lib/cmc-buy/limits";
+import {
+  BUY_QUOTES_KEYLESS,
+  BUY_QUOTES_PER_MINUTE,
+  isBuyAmount,
+  KEYLESS_WINDOW_MS,
+  MAX_MIN_SHORT_PCT,
+  MAX_STALE_SCREEN_MS,
+  minShortFraction,
+} from "@/lib/cmc-buy/limits";
 import { BUY_LINKS_PER_MINUTE, CMC_SPEND_USD, lifiApiKey } from "@/lib/cmc-env";
 import { getWrapperScreen, reserveLifiQuotes } from "@/lib/cmc-screen";
 import { isOpen } from "@/lib/open-tracks";
@@ -120,12 +129,14 @@ export async function prepareBuyLink(_prev: BuyLinkState, form: FormData): Promi
     - at most BUY_QUOTES_PER_MINUTE quotes per minute leave this process,
       and without a LI.FI key at most BUY_QUOTES_KEYLESS per two hours;
     - each quote is also taken from the LI.FI budget the ranking measures
-      with (reserveLifiQuotes), so together they stay under LI.FI's limit.
+      with (reserveLifiQuotes), so together they stay under LI.FI's limit;
+    - a quote is taken from all of these only when it fits in all of them,
+      so one that is refused uses up none.
   The LI.FI key, when set, stays on the server.
 */
 
-const takeQuoteSlot = createRateLimit(BUY_QUOTES_PER_MINUTE, 60_000);
-const takeKeylessQuoteSlot = createRateLimit(BUY_QUOTES_KEYLESS, KEYLESS_WINDOW_MS);
+const quoteSlots = createQuoteBudget(BUY_QUOTES_PER_MINUTE, 60_000);
+const keylessQuoteSlots = createQuoteBudget(BUY_QUOTES_KEYLESS, KEYLESS_WINDOW_MS);
 
 export type BuyQuoteState =
   | {
@@ -164,14 +175,24 @@ export async function quoteWrapperBuy(input: BuyQuoteInput): Promise<BuyQuoteSta
   if (stock !== undefined && stock !== screen.asset.symbol) return { status: "error", message: LIST_CHANGED };
   const row = screen.rows.find((r) => r.chainId === chainId && r.address.toLowerCase() === tokenAddress.toLowerCase());
   if (!row) return { status: "error", message: "This wrapper cannot be bought here." };
+  // The quote is checked against this screen's price: an old kept one is too far from the stock's price now.
+  if (measured.stale && !(Date.now() - Date.parse(screen.quotedAt) <= MAX_STALE_SCREEN_MS)) {
+    return {
+      status: "error",
+      message: `${screen.asset.symbol} was last measured over ${MAX_STALE_SCREEN_MS / 60_000} minutes ago, too long to check a quote against its price. Try again once it is measured again, or use the DeSpell link.`,
+    };
+  }
 
   const lifiKey = lifiApiKey();
-  if (!takeQuoteSlot()) return { status: "error", message: "Many quotes were asked for just now. Try again in a minute." };
-  if (!lifiKey && !takeKeylessQuoteSlot()) {
+  // This action's own limits are only looked at here; the shared budget is taken only when it has room (take is
+  // all or nothing), and the own limits after it. So a quote refused by any of them uses up none of the others.
+  if (!quoteSlots.fits(1)) return { status: "error", message: "Many quotes were asked for just now. Try again in a minute." };
+  if (!lifiKey && !keylessQuoteSlots.fits(1)) {
     return { status: "error", message: "Quotes are paused: this server has used its share of LI.FI's free limit. Try again later, or use the DeSpell link." };
   }
-  // Last, so a quote refused above does not use up what the ranking needs.
   if (!reserveLifiQuotes(1)) return { status: "error", message: "Quotes are paused: this server has used its LI.FI quotes for now. Try again later, or use the DeSpell link." };
+  quoteSlots.take(1);
+  if (!lifiKey) keylessQuoteSlots.take(1);
 
   try {
     const quote = await createLifiBuyQuoter(lifiKey ? { apiKey: lifiKey } : {})({

@@ -15,6 +15,11 @@ const timeUtc = (iso: string) => {
   const t = Date.parse(iso);
   return Number.isNaN(t) ? "a little later" : `${new Date(t).toISOString().slice(11, 16)} UTC`;
 };
+/** With the date: the day's measurement cap can hold a stock until tomorrow. */
+const dayTimeUtc = (iso: string) => {
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? "a little later" : `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+};
 
 export default async function Page(props: PageProps<"/cmc">) {
   if (!isOpen("cmc")) notFound();
@@ -27,6 +32,7 @@ export default async function Page(props: PageProps<"/cmc">) {
 
   const stocks = "stocks" in measured ? measured.stocks : null;
   const current = measured.kind === "screen" || measured.kind === "busy" ? measured.stock.symbol : null;
+  const at = (measured.kind === "screen" || measured.kind === "busy") && measured.heldBy === "cmc_measures" ? dayTimeUtc : timeUtc;
 
   return (
     <main className="lab-main lab-narrow cmc-main">
@@ -67,8 +73,15 @@ export default async function Page(props: PageProps<"/cmc">) {
           <div className="ds-sum-head">
             <span className="ds-sum-mark">!</span>
             <span className="ds-sum-title">
-              Ranking {measured.stock.symbol} needs {measured.stock.evmWrappers} route quotes, and this server has used its share of LI.FI&apos;s quote limit for
-              now. Try it after {timeUtc(measured.opensAt)}, or pick a stock measured in the last few minutes.
+              {measured.heldBy === "cmc_measures" ? (
+                <>This server has measured as many stocks as its CoinMarketCap credits allow for the day, so {measured.stock.symbol} is not measured yet.</>
+              ) : (
+                <>
+                  Ranking {measured.stock.symbol} needs {measured.stock.evmWrappers} route quotes, and this server has used its share of LI.FI&apos;s quote
+                  limit for now.
+                </>
+              )}{" "}
+              Try it after {at(measured.opensAt)}, or pick a stock measured in the last few minutes.
             </span>
           </div>
         </div>
@@ -86,8 +99,11 @@ export default async function Page(props: PageProps<"/cmc">) {
           <div className="ds-sum-head">
             <span className="ds-sum-mark">!</span>
             <span className="ds-sum-title">
-              This is the ranking measured at {timeUtc(measured.screen.quotedAt)}. This server has used its share of LI.FI&apos;s quote limit for now, so{" "}
-              {measured.stock.symbol} is measured again after {timeUtc(measured.backingOffUntil ?? "")}.
+              This is the ranking measured at {at(measured.screen.quotedAt)}.{" "}
+              {measured.heldBy === "cmc_measures"
+                ? "This server has measured as many stocks as its CoinMarketCap credits allow for the day"
+                : "This server has used its share of LI.FI's quote limit for now"}
+              , so {measured.stock.symbol} is measured again after {at(measured.backingOffUntil ?? "")}.
             </span>
           </div>
         </div>
