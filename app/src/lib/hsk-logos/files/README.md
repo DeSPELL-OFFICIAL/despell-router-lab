@@ -2,7 +2,7 @@
 
 Logos belong to their owners and name the token, network or source; no endorsement implied.
 
-The files are the bytes as downloaded, unchanged and not recolored or stretched. On the screen each is shown as a circle, and only `weth.png` is enlarged (1.32 times, in its own proportions) to leave out the empty space around its mark; a mark's colors and proportions are never changed. The app holds them as data URIs (`../logo-data.ts`), so a card loads no picture from anywhere. A logo is shown only for a checked value (`../logos.ts`): a token by its chain id and address, a network by its chain id, a source by its exact id. HSP and OpenOcean have no logo here and are written as text.
+The files are the bytes as downloaded, unchanged and not recolored or stretched. On the screen each is shown as a circle, and only `weth.png` is enlarged (1.32 times, in its own proportions) to leave out the empty space around its mark; a mark's colors and proportions are never changed. The app holds them as data URIs (`../logo-data.ts`), so these logos load from nowhere. (The /cmc page also draws each wrapper's own token logo, which the browser loads from CoinMarketCap's image host; see `cmc/README.md`.) A logo is shown only for a checked value (`../logos.ts`): a token by its chain id and address, a network by its chain id, a source by its exact id. The /cmc page picks its network logos the same way, by chain id (`../../cmc-logos.ts`). HSP and OpenOcean have no logo here and are written as text.
 
 | File | What it names | Source | License | From (pinned commit) | sha256 |
 | --- | --- | --- | --- | --- | --- |
@@ -14,8 +14,16 @@ The files are the bytes as downloaded, unchanged and not recolored or stretched.
 | `lifi.svg` | LI.FI | LI.FI types | Apache-2.0 | https://raw.githubusercontent.com/lifinance/types/43867ad36e03714cbdd1d07f8a0c5240a31832a9/src/assets/icons/bridges/lifi.svg | `11fd39eba94bd4534c53ffec6fc131ffec9924e7933f63da1aea882b3ee36fea` |
 | `kyberswap.svg` | KyberSwap | LI.FI types | Apache-2.0 | https://raw.githubusercontent.com/lifinance/types/43867ad36e03714cbdd1d07f8a0c5240a31832a9/src/assets/icons/exchanges/kyberswap.svg | `d014bf4781c9ad334c291fb171e45b9533aa8ad3d9f68994791ec06b3e1ce223` |
 | `uniswap.svg` | Uniswap | LI.FI types | Apache-2.0 | https://raw.githubusercontent.com/lifinance/types/43867ad36e03714cbdd1d07f8a0c5240a31832a9/src/assets/icons/exchanges/uniswap.svg | `6052740b1769acb1f0d4e36889372ac8aca7860befb415113fc401f9ad7677b9` |
+| `bsc.svg` | BNB Smart Chain network | LI.FI types | Apache-2.0 | https://raw.githubusercontent.com/lifinance/types/43867ad36e03714cbdd1d07f8a0c5240a31832a9/src/assets/icons/chains/bsc.svg | `8a253298c617d2273b126157275c6f8d9207cd9c09f6d4b50ee97e05ce9aef8f` |
+| `arbitrum.svg` | Arbitrum network | LI.FI types | Apache-2.0 | https://raw.githubusercontent.com/lifinance/types/43867ad36e03714cbdd1d07f8a0c5240a31832a9/src/assets/icons/chains/arbitrum.svg | `35cebc7f281a5f6882ef28a32d4343d67eb42a757f814f75098c9e3f26806cc7` |
+| `polygon.svg` | Polygon network | LI.FI types | Apache-2.0 | https://raw.githubusercontent.com/lifinance/types/43867ad36e03714cbdd1d07f8a0c5240a31832a9/src/assets/icons/chains/polygon.svg | `342be777ec4567ce262804391ce6e8ba387b1ddbe158bcb2557cc5e23d4de247` |
+| `optimism.svg` | Optimism network | LI.FI types | Apache-2.0 | https://raw.githubusercontent.com/lifinance/types/43867ad36e03714cbdd1d07f8a0c5240a31832a9/src/assets/icons/chains/optimism.svg | `31521544221c055c7c80136bd47367560724b0f411bd5066a22f34a685c949b2` |
+| `avalanche.svg` | Avalanche C-Chain network | LI.FI types | Apache-2.0 | https://raw.githubusercontent.com/lifinance/types/43867ad36e03714cbdd1d07f8a0c5240a31832a9/src/assets/icons/chains/avalanche.svg | `8da7dbe3aa9e897ee6d0dace01b27e24304c930403786fab414c887a02eeecaa` |
+| `ink.svg` | Ink network | LI.FI types | Apache-2.0 | https://raw.githubusercontent.com/lifinance/types/43867ad36e03714cbdd1d07f8a0c5240a31832a9/src/assets/icons/chains/ink.svg | `76898117420fa7e392a274891a60c9b37571e9d63207428db7a3cf6c34da3b72` |
+| `xlayer.svg` | X Layer network | LI.FI types | Apache-2.0 | https://raw.githubusercontent.com/lifinance/types/43867ad36e03714cbdd1d07f8a0c5240a31832a9/src/assets/icons/chains/xlayer.svg | `1cce9d06730bd7ee98a2705718fc219b141d765f203bdab1905c48312b1bf6f0` |
+| `hyperevm.svg` | HyperEVM network | LI.FI types | Apache-2.0 | https://raw.githubusercontent.com/lifinance/types/43867ad36e03714cbdd1d07f8a0c5240a31832a9/src/assets/icons/chains/hyperevm.svg | `8724be0d4c4020a0b9266765e27c2e96570d263bc97ed23f3c921ce24b8b2625` |
 
-The projects the files come from: [0xa3k5/web3icons](https://github.com/0xa3k5/web3icons) (MIT), [trustwallet/assets](https://github.com/trustwallet/assets) (MIT) and [lifinance/types](https://github.com/lifinance/types) (Apache-2.0). Read on 2026-12-01. The license covers the picture files; the marks themselves are their owners'.
+The projects the files come from: [0xa3k5/web3icons](https://github.com/0xa3k5/web3icons) (MIT), [trustwallet/assets](https://github.com/trustwallet/assets) (MIT) and [lifinance/types](https://github.com/lifinance/types) (Apache-2.0). Read on 2026-12-01; the eight network logos after `uniswap.svg` on 2026-12-03, from the same pinned commit. The license covers the picture files; the marks themselves are their owners'.
 
 ## Licenses
 
@@ -71,7 +79,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### LI.FI types (base.svg, ethereum.svg, lifi.svg, kyberswap.svg, uniswap.svg)
+### LI.FI types (base.svg, ethereum.svg, lifi.svg, kyberswap.svg, uniswap.svg, bsc.svg, arbitrum.svg, polygon.svg, optimism.svg, avalanche.svg, ink.svg, xlayer.svg, hyperevm.svg)
 
 ```
                                  Apache License

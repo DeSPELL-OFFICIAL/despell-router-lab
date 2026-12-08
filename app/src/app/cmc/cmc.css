@@ -10,7 +10,7 @@
 .cmc-row > summary::-webkit-details-marker { display: none; }
 .cmc-row > summary:focus-visible { outline: 2px solid var(--ds-accent-ink); outline-offset: 2px; border-radius: var(--ds-r-sm); }
 
-.cmc-row-head { display: grid; grid-template-columns: var(--ds-logo-md) minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 0; }
+.cmc-row-head { display: grid; grid-template-columns: var(--cmc-mark-row) minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 0; }
 .cmc-row-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cmc-row-name b { font-size: var(--ds-text-md); font-weight: var(--ds-weight-semibold); color: var(--ds-fg-bright); }
 .cmc-row-sub { font-size: var(--ds-text-sm); color: var(--ds-fg-dim); }
@@ -18,7 +18,16 @@
 .cmc-row-val { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right; }
 .cmc-row-val b { font-size: var(--ds-text-md); font-weight: var(--ds-weight-semibold); color: var(--ds-fg-bright); }
 
-.cmc-row-body { display: flex; flex-direction: column; gap: 10px; padding: 0 0 14px 32px; }
+.cmc-row-body { display: flex; flex-direction: column; gap: 10px; padding: 0 0 14px calc(var(--cmc-mark-row) + 10px); }
+
+/* A token's logo with its network's on the lower right (token-mark.tsx), as DeSpell draws it. */
+.cmc-card { --cmc-mark-row: 28px; }
+.cmc-mark { position: relative; display: inline-flex; flex: none; width: var(--cmc-mark, var(--ds-logo-md)); height: var(--cmc-mark, var(--ds-logo-md)); }
+.cmc-mark.is-row { --cmc-mark: var(--cmc-mark-row); }
+.cmc-mark.is-card { --cmc-mark: 24px; }
+.cmc-mark-img { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: var(--ds-logo-plate); box-shadow: 0 0 0 1px var(--ds-line-4); }
+.cmc-mark > .cmc-mark-letters { width: 100%; height: 100%; }
+.cmc-mark-chain { position: absolute; right: -3px; bottom: -3px; width: 46%; height: 46%; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--ds-fill-step); }
 .cmc-facts { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; font-size: var(--ds-text-sm); }
 .cmc-facts div { display: flex; justify-content: space-between; gap: 8px; }
 .cmc-facts dt { color: var(--ds-fg-dim); }

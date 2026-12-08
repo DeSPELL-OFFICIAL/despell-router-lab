@@ -1,5 +1,5 @@
 import { createConfig, fallback, http } from "wagmi";
-import { base, baseSepolia, giwaSepolia, hashkey, sepolia, xLayer } from "wagmi/chains";
+import { arbitrum, base, baseSepolia, bsc, giwaSepolia, hashkey, mainnet, sepolia, xLayer } from "wagmi/chains";
 import { injected } from "wagmi/connectors";
 
 /*
@@ -21,8 +21,20 @@ import { injected } from "wagmi/connectors";
 */
 export const LAB_CHAINS = [baseSepolia, giwaSepolia, base, hashkey, sepolia] as const;
 
-/** Every chain the wallet connection knows: LAB_CHAINS, and X Layer (196) for /xlayer's mainnet swap card. */
-export const WALLET_CHAINS = [...LAB_CHAINS, xLayer] as const;
+/*
+  The other mainnets /cmc's buy card signs on (Base is in LAB_CHAINS, X Layer
+  in WALLET_CHAINS for /xlayer): it buys a tokenized stock with USDC on the
+  wrapper's own chain (lib/cmc-buy/chains.ts, which reads and simulates on its
+  own RPC list). Kept out of LAB_CHAINS, because that list is also the
+  networks an /hsk send card may target.
+*/
+export const CMC_BUY_CHAINS = [mainnet, bsc, arbitrum] as const;
+
+/**
+ * Every chain the wallet connection knows: LAB_CHAINS, X Layer (196) for /xlayer's mainnet swap card (and /cmc's
+ * buy card), and CMC_BUY_CHAINS.
+ */
+export const WALLET_CHAINS = [...LAB_CHAINS, xLayer, ...CMC_BUY_CHAINS] as const;
 
 /**
  * X Layer reads the page makes itself: quotes, balances, allowance, receipts, nonces. X Layer's own RPCs. They refuse
@@ -44,6 +56,9 @@ export function makeWagmiConfig() {
       [hashkey.id]: http(),
       [sepolia.id]: fallback([http("https://ethereum-sepolia-rpc.publicnode.com"), http()]),
       [xLayer.id]: fallback(X_LAYER_RPCS.map((url) => http(url))),
+      [mainnet.id]: fallback([http("https://ethereum-rpc.publicnode.com"), http()]),
+      [bsc.id]: http(),
+      [arbitrum.id]: http(),
     },
   });
 }

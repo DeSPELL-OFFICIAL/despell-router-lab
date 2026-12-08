@@ -9,6 +9,8 @@ import { NAMES } from "@/lib/track-names.fixture";
 */
 
 vi.mock("next/font/google", () => ({ Geist: () => ({ variable: "sans" }), Geist_Mono: () => ({ variable: "mono" }) }));
+// /cmc waits for a request (connection()) before it measures; outside one that call throws before the page renders.
+vi.mock("next/server", async (importOriginal) => ({ ...(await importOriginal<typeof import("next/server")>()), connection: async () => {} }));
 
 const fetchSpy = vi.fn(async () => {
   throw new Error("a closed page reached for the network");
@@ -36,7 +38,6 @@ const digestOf = async (page: AnyPage) => {
 };
 
 const PAGES: Record<string, () => Promise<{ default: AnyPage; metadata?: unknown }>> = {
-  "/cmc": () => import("./cmc/page"),
   "/ethglobal": () => import("./ethglobal/page"),
   "/swap": () => import("./swap/page"),
   "/card": () => import("./card/page"),
@@ -67,6 +68,16 @@ describe("open pages", () => {
     const page = await import("./reactive/page");
     expect(page.metadata.title).toBe("On-chain reflex · Reactive Omni");
     expect(await digestOf(page.default)).toBe("rendered");
+  }, 60_000);
+
+  it("/cmc is open, with its own title", async () => {
+    const page = await import("./cmc/page");
+    expect(page.metadata.title).toBe("CoinMarketCap API");
+    // CoinMarketCap does not answer here (fetch throws), so the page renders its error state.
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await digestOf(page.default)).toBe("rendered");
+    expect(fetchSpy).toHaveBeenCalled();
+    quiet.mockRestore();
   }, 60_000);
 
   it("/xlayer and its pool page are open, with their own titles, and read nothing outside on the server", async () => {

@@ -139,18 +139,47 @@ function retryWaitMs(res: Response): number {
   return Number.isFinite(seconds) && seconds >= 0 ? Math.min(seconds * 1000, MAX_RETRY_WAIT_MS) : DEFAULT_RETRY_WAIT_MS;
 }
 
-export function createLifiQuoter(
-  options: {
-    fetch?: typeof fetch;
-    sleep?: (ms: number) => Promise<void>;
-    /** Optional LI.FI API key for a higher rate limit; sent only as the x-lifi-api-key header. */
-    apiKey?: string;
-    /** Per-request timeout. Default 15 s. */
-    timeoutMs?: number;
-  } = {},
-): RouteQuoter {
+export interface LifiFetchOptions {
+  fetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  /** Optional LI.FI API key for a higher rate limit; sent only as the x-lifi-api-key header. */
+  apiKey?: string;
+  /** Per-request timeout. Default 15 s. */
+  timeoutMs?: number;
+}
+
+/**
+ * GETs one LI.FI quote URL and returns its JSON body. Shared by the ranking
+ * quotes and the buy quotes (buy-quote.ts), so both treat errors the same way:
+ * 404 is no route, anything else not OK is a failed quote.
+ */
+export async function fetchLifiQuote(url: URL, options: LifiFetchOptions = {}): Promise<unknown> {
   const doFetch = options.fetch ?? fetch;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const request = async (): Promise<Response> => {
+    try {
+      const headers: Record<string, string> = { Accept: "application/json" };
+      if (options.apiKey) headers["x-lifi-api-key"] = options.apiKey;
+      return await doFetch(url, { headers, signal: AbortSignal.timeout(options.timeoutMs ?? 15_000) });
+    } catch (err) {
+      throw new QuoteFailedError(`LI.FI request failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  let res = await request();
+  // Rate limited: wait as asked (capped) and try once more; a second 429 is a failed quote.
+  if (res.status === 429) {
+    await sleep(retryWaitMs(res));
+    res = await request();
+  }
+  const body = (await res.json().catch(() => ({}))) as LifiQuoteResponse;
+  // 404 is LI.FI's QuoteNotFound. Anything else that is not OK (429 rate
+  // limit, 5xx, 400) tells us nothing about whether a route exists.
+  if (res.status === 404) throw new NoRouteError(body.message ?? "LI.FI found no route");
+  if (!res.ok) throw new QuoteFailedError(`LI.FI HTTP ${res.status}${body.message ? `: ${body.message}` : ""}`);
+  return body;
+}
+
+export function createLifiQuoter(options: LifiFetchOptions = {}): RouteQuoter {
   return async ({ chainId, tokenAddress, spendUsd }) => {
     const pay = USDC[chainId];
     if (!pay) throw new UnsupportedChainError(`no USDC configured for chain ${chainId}`);
@@ -161,27 +190,6 @@ export function createLifiQuoter(
     url.searchParams.set("toToken", tokenAddress);
     url.searchParams.set("fromAmount", toBaseUnits(spendUsd.toFixed(pay.decimals), pay.decimals));
     url.searchParams.set("fromAddress", QUOTE_ONLY_ADDRESS);
-
-    const request = async (): Promise<Response> => {
-      try {
-        const headers: Record<string, string> = { Accept: "application/json" };
-        if (options.apiKey) headers["x-lifi-api-key"] = options.apiKey;
-        return await doFetch(url, { headers, signal: AbortSignal.timeout(options.timeoutMs ?? 15_000) });
-      } catch (err) {
-        throw new QuoteFailedError(`LI.FI request failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    };
-    let res = await request();
-    // Rate limited: wait as asked (capped) and try once more; a second 429 is a failed quote.
-    if (res.status === 429) {
-      await sleep(retryWaitMs(res));
-      res = await request();
-    }
-    const body = (await res.json().catch(() => ({}))) as LifiQuoteResponse;
-    // 404 is LI.FI's QuoteNotFound. Anything else that is not OK (429 rate
-    // limit, 5xx, 400) tells us nothing about whether a route exists.
-    if (res.status === 404) throw new NoRouteError(body.message ?? "LI.FI found no route");
-    if (!res.ok) throw new QuoteFailedError(`LI.FI HTTP ${res.status}${body.message ? `: ${body.message}` : ""}`);
-    return parseLifiQuote(body);
+    return parseLifiQuote((await fetchLifiQuote(url, options)) as LifiQuoteResponse);
   };
 }

@@ -47,7 +47,7 @@ const render = (s: WrapperScreen, production = true, backingOffUntil: string | n
   );
 
 describe("WrapperList", () => {
-  it("keeps 'receives the most' on the true best and disables its buy when DeSpell cannot buy it", () => {
+  it("keeps 'receives the most' on the true best and turns off only its DeSpell link when DeSpell cannot buy it", () => {
     const html = render(
       screen([
         row("rNVDA", 42161, { badges: ["best"], buy: { kind: "disabled", reason: "not_on_despell" } }),
@@ -57,8 +57,10 @@ describe("WrapperList", () => {
     expect(html).toMatch(/data-badge="best".*Receives the most/);
     expect(html).toMatch(/data-badge="best-buyable".*Most you can buy on DeSpell/);
     expect(html).toContain("Not on DeSpell&#x27;s verified token list");
-    expect(html).toMatch(/<button type="button" class="ds-btn is-secondary" disabled=""[^>]*>Buy rNVDA<\/button>/);
-    expect(html).toMatch(/<button type="submit" class="ds-btn is-primary">Buy NVDAc<\/button>/);
+    // [Buy] opens the buy card on this page for both; only the DeSpell link depends on DeSpell.
+    expect(html).toMatch(/<button type="button" class="ds-btn is-secondary">Buy rNVDA<\/button>/);
+    expect(html).toMatch(/<button type="button" class="ds-btn is-primary">Buy NVDAc<\/button>/);
+    expect(html.match(/>Open in DeSpell</g)).toHaveLength(1);
   });
 
   it("shows the no-winner state without badges", () => {
@@ -75,13 +77,15 @@ describe("WrapperList", () => {
     expect(html).not.toContain("Measure again");
   });
 
-  it("names the price source, times and where buy links open", () => {
+  it("names the price source, times, and where Buy and the DeSpell link go", () => {
     const html = render(screen([row("NVDAX", 196, { badges: ["best"] })]));
     expect(html).toContain("Prices CoinMarketCap RWA");
     expect(html).toContain("CMC average tokenized price");
     expect(html).toContain("17:35:11 UTC");
     expect(html).toContain("17:35:24 UTC");
-    expect(html).toContain("app.despell.io (production: signing there buys the real token)");
+    expect(html.replace(/<!-- -->/g, "")).toContain(
+      "Buy opens a card on this page, quoted for your wallet and simulated before you sign. Open in DeSpell, the other way, goes to app.despell.io (production: signing there buys the real token).",
+    );
     expect(render(screen([row("NVDAX", 196)]), false)).toContain("test.despell.io (not production: a test deployment)");
   });
 
@@ -107,5 +111,33 @@ describe("WrapperList rows", () => {
       ["8453:Best", true],
       ["56:Other", false],
     ]);
+  });
+});
+
+describe("WrapperList for the picked stock", () => {
+  it("measures the same stock again, not the default one", () => {
+    const s = screen([row("TSLAx", 1)], { asset: { rwaId: 14, symbol: "TSLA", name: "Tesla, Inc." }, noBest: "incomplete", incomplete: 1, folded: [] });
+    const html = render(s);
+    expect(html).toContain('href="/cmc?symbol=TSLA"');
+    expect(html).toContain("Tesla, Inc. tokenized stock");
+    expect(html).not.toMatch(/NVDA|Nvidia/i);
+  });
+
+  it("says the ranking quotes use a placeholder address and a buy is quoted for the visitor", () => {
+    const html = render(screen([row("NVDAX", 196)]));
+    expect(html).toMatch(/data-placeholder[^>]*>The ranking quotes are asked for a placeholder sender address \(0x…dEaD\), only to compare routes\. A buy is quoted again for your own wallet\./);
+  });
+
+  it("shows what the measurement cost when given", () => {
+    const html = renderToStaticMarkup(
+      <WrapperList
+        screen={screen([row("NVDAX", 196)])}
+        connectorHost="app.despell.io"
+        production
+        cost={{ cmcCalls: 2, cmcCredits: 2, lifiQuotes: 13 }}
+      />,
+    );
+    expect(html.replace(/<!-- -->/g, "")).toContain("This measurement: 2 CoinMarketCap calls (2 credits) and 13 LI.FI quotes");
+    expect(render(screen([row("NVDAX", 196)]))).not.toContain("data-cost");
   });
 });
