@@ -43,8 +43,9 @@ const screen = (): WrapperScreen => ({
 });
 
 const target = { ok: true as const, url: "https://app.despell.io/api/mcp", host: "app.despell.io", production: true };
-const getWrapperScreen = vi.fn(async () => ({ kind: "screen" as const, screen: screen(), target, backingOffUntil: null }));
-vi.mock("@/lib/cmc-screen", () => ({ getWrapperScreen: () => getWrapperScreen() }));
+const getWrapperScreen = vi.fn(async (_symbol?: string) => ({ kind: "screen" as const, screen: screen(), target, backingOffUntil: null }));
+const reserveLifiQuotes = vi.fn((_n: number) => true);
+vi.mock("@/lib/cmc-screen", () => ({ getWrapperScreen: (symbol?: string) => getWrapperScreen(symbol), reserveLifiQuotes: (n: number) => reserveLifiQuotes(n) }));
 let trackOpen = true;
 vi.mock("@/lib/open-tracks", () => ({ isOpen: (track: string) => (track === "cmc" ? trackOpen : !trackOpen) }));
 
@@ -70,6 +71,7 @@ beforeEach(() => {
   referencePriceUsd = 151.5;
   lifiCalls = [];
   getWrapperScreen.mockClear();
+  reserveLifiQuotes.mockClear();
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -89,6 +91,17 @@ describe("quoteWrapperBuy", () => {
     expect(r.minValueUsd).toBeCloseTo(0.00656177 * 151.5, 6);
     const p = lifiCalls[0]!.searchParams;
     expect([p.get("fromAmount"), p.get("fromAddress"), p.get("toAddress"), p.get("toToken")]).toEqual(["1000000", BUYER, BUYER, NVDAC]);
+  });
+
+  it("measures the picked stock's screen and takes each quote from the ranking's LI.FI budget", async () => {
+    vi.stubGlobal("fetch", lifi(() => ({ body: fixture() })));
+    const quote = await load();
+    expect((await quote(INPUT)).status).toBe("ready");
+    expect(getWrapperScreen).toHaveBeenLastCalledWith("NVDA");
+    expect(reserveLifiQuotes.mock.calls).toEqual([[1]]);
+    reserveLifiQuotes.mockReturnValueOnce(false);
+    expect(await quote(INPUT)).toMatchObject({ status: "error", message: expect.stringContaining("used its LI.FI quotes") });
+    expect(lifiCalls).toHaveLength(1);
   });
 
   it("refuses a route whose minimum is worth more than 5% less than the stock at CMC's price", async () => {
@@ -116,10 +129,12 @@ describe("quoteWrapperBuy", () => {
       { ...INPUT, chainId: 137 },
       { ...INPUT, account: "0x123" },
       { ...INPUT, stock: "TSLA" },
+      { ...INPUT, stock: 5 as never },
     ]) {
       expect((await quote(bad)).status).toBe("error");
     }
     expect(f).not.toHaveBeenCalled();
+    expect(reserveLifiQuotes).not.toHaveBeenCalled();
   });
 
   it("says LI.FI has no route on a 404, and caps quotes per minute", async () => {

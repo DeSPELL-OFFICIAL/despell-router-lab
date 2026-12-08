@@ -20,7 +20,7 @@ type Props = {
   primary: boolean;
   /** Why the DeSpell link is off, shown in its place; undefined when it can be used. */
   disabledReason?: string;
-  /** The stock the list was measured for (its CMC symbol). The buy quote is refused if the list has moved on. */
+  /** The stock the list was measured for (its CMC symbol). The buy quote and the DeSpell link are refused if the list has moved on. */
   stock?: string;
   /** CMC's logo for the token (RowView.logo), drawn on the buy card's amounts. */
   logo?: string;
@@ -46,7 +46,7 @@ function useExpired(expiresAt: string | null): boolean {
 }
 
 /** The second choice: a DeSpell handoff link for the amount the list was ranked for. */
-function DespellLink({ chainId, tokenAddress, disabledReason }: Pick<Props, "chainId" | "tokenAddress" | "disabledReason">) {
+function DespellLink({ chainId, tokenAddress, disabledReason, stock }: Pick<Props, "chainId" | "tokenAddress" | "disabledReason" | "stock">) {
   const [state, action, pending] = useActionState<BuyLinkState, FormData>(prepareBuyLink, { status: "idle" });
   const expired = useExpired(state.status === "ready" ? state.expiresAt : null);
 
@@ -76,6 +76,7 @@ function DespellLink({ chainId, tokenAddress, disabledReason }: Pick<Props, "cha
     <form action={action} className="cmc-buy-alt" data-handoff="idle">
       <input type="hidden" name="chainId" value={chainId} />
       <input type="hidden" name="tokenAddress" value={tokenAddress} />
+      {stock && <input type="hidden" name="stock" value={stock} />}
       <button type="submit" className="ds-btn is-secondary" disabled={pending}>
         {pending ? "Preparing link…" : "Open in DeSpell"}
       </button>
@@ -104,7 +105,7 @@ export function BuyButton({ chainId, tokenAddress, symbol, primary, disabledReas
         <p className="cmc-buy-note" id={`why-${chainId}-${tokenAddress}`}>
           Buying on this page is not wired for this chain yet.
         </p>
-        <DespellLink chainId={chainId} tokenAddress={tokenAddress} disabledReason={disabledReason} />
+        <DespellLink chainId={chainId} tokenAddress={tokenAddress} disabledReason={disabledReason} stock={stock} />
       </div>
     );
   }
@@ -118,7 +119,7 @@ export function BuyButton({ chainId, tokenAddress, symbol, primary, disabledReas
           Buy {symbol}
         </button>
       )}
-      {!busy && <DespellLink chainId={chainId} tokenAddress={tokenAddress} disabledReason={disabledReason} />}
+      {!busy && <DespellLink chainId={chainId} tokenAddress={tokenAddress} disabledReason={disabledReason} stock={stock} />}
     </div>
   );
 }

@@ -40,10 +40,11 @@ const SCREEN: WrapperScreen = {
 };
 
 const target = { ok: true as const, url: "https://app.despell.io/api/mcp", host: "app.despell.io", production: true };
-const getWrapperScreen = vi.fn(async () => ({ kind: "screen" as const, screen: SCREEN, target, backingOffUntil: null }));
-vi.mock("@/lib/cmc-screen", () => ({ getWrapperScreen: () => getWrapperScreen() }));
+const getWrapperScreen = vi.fn(async (_symbol?: string) => ({ kind: "screen" as const, screen: SCREEN, target, backingOffUntil: null }));
+const reserveLifiQuotes = vi.fn((_n: number) => true);
+vi.mock("@/lib/cmc-screen", () => ({ getWrapperScreen: (symbol?: string) => getWrapperScreen(symbol), reserveLifiQuotes: (n: number) => reserveLifiQuotes(n) }));
 
-// The track is closed for now; these tests are about the action when it is open. Every other track is the opposite, so
+// These tests open and close the track themselves; they are about the action when it is open. Every other track is the opposite, so
 // the action has to ask about its own.
 let trackOpen = true;
 vi.mock("@/lib/open-tracks", () => ({ isOpen: (track: string) => (track === "cmc" ? trackOpen : !trackOpen) }));
@@ -95,6 +96,7 @@ beforeEach(() => {
   trackOpen = true;
   calls = [];
   getWrapperScreen.mockClear();
+  reserveLifiQuotes.mockClear();
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -140,6 +142,22 @@ describe("prepareBuyLink", () => {
     const prepareBuyLink = await load();
     await prepareBuyLink({ status: "idle" }, form({ chainId: "8453", tokenAddress: NVDAC, amount: "100000" }));
     expect(calls[0]!.trades[0]!.amount).toBe("100");
+  });
+
+  it("measures the stock the row was listed for, and refuses a stock other than the measured screen's", async () => {
+    vi.stubGlobal("fetch", connectorEcho());
+    const prepareBuyLink = await load();
+    expect((await prepareBuyLink({ status: "idle" }, form({ chainId: "8453", tokenAddress: NVDAC, stock: "NVDA" }))).status).toBe("ready");
+    expect(getWrapperScreen).toHaveBeenLastCalledWith("NVDA");
+    expect(await prepareBuyLink({ status: "idle" }, form({ chainId: "8453", tokenAddress: NVDAC, stock: "TSLA" }))).toEqual({
+      status: "error",
+      message: "The list changed. Reload the page.",
+    });
+    expect(getWrapperScreen).toHaveBeenLastCalledWith("TSLA");
+    expect(calls).toHaveLength(1);
+    // Without a stock, the default stock's screen, as before the picker.
+    expect((await prepareBuyLink({ status: "idle" }, form({ chainId: "8453", tokenAddress: NVDAC }))).status).toBe("ready");
+    expect(getWrapperScreen).toHaveBeenLastCalledWith(undefined);
   });
 
   it("refuses a row whose Buy is disabled, and any token the screen does not show", async () => {

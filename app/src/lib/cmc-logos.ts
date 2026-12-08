@@ -25,6 +25,10 @@ const CHAINS: ReadonlyMap<number, LogoName> = new Map<number, LogoName>([
 
 export const cmcChainLogo = (chainId: number | null | undefined): LogoName | null => (chainId == null ? null : (CHAINS.get(chainId) ?? null));
 
-/** "usdc" only for the USDC the cmc package pays with on that chain. */
+/**
+ * "usdc" only for the USDC the cmc package pays with on that chain. On some chains that token is not issued by Circle
+ * (Binance-Peg USDC on BNB Smart Chain, 18 decimals; bridged USDC on X Layer); it gets the same logo, since the card
+ * also names it USDC. The address check keeps any other token from borrowing it.
+ */
 export const cmcUsdcLogo = (chainId: number, address: string | null | undefined): LogoName | null =>
   Object.hasOwn(USDC, chainId) && typeof address === "string" && USDC[chainId].address.toLowerCase() === address.toLowerCase() ? "usdc" : null;

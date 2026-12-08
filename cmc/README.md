@@ -1,13 +1,19 @@
-# cmc — one stock, many wrappers, ranked by what $100 actually buys
+# cmc — one stock, many wrappers, ranked by what $100 actually buys, and bought on the same page
 
-Part of the CoinMarketCap API hackathon entry (RWA track). **Live demo: [lab.despell.io/cmc](https://lab.despell.io/cmc)** (NVIDIA, measured on load and reused for a few minutes).
+Part of the CoinMarketCap API hackathon entry (RWA track). **Live: [lab.despell.io/cmc](https://lab.despell.io/cmc)**. Pick a tokenized stock, see its wrappers ranked by what $100 of USDC really buys, and buy the one you want with your own wallet, on that page.
 
-Give it a stock ticker such as `NVDA` and it:
+**Demo video (under 3 minutes): [youtu.be/N4dWEzQLfhY](https://youtu.be/N4dWEzQLfhY)**
 
-1. reads the stock's tokenized wrappers from CoinMarketCap's RWA API (`/v5/real-world-assets/quotes/latest`): each token, its issuer and its CMC price;
-2. expands each token to the chains it lives on (`/v2/cryptocurrency/info`, `contract_address[]`), so a wrapper is one token on one chain;
-3. asks LI.FI's public quote API how many tokens $100 of USDC on that chain really buys, and what gas the route costs;
-4. ranks the wrappers by received value and marks the top one "receives the most".
+DeSpell is an existing product. What is new for this hackathon is everything in this folder and the lab app's `/cmc` page: the CoinMarketCap RWA integration, the ranking, and the buy card.
+
+For a stock such as `NVDA` it:
+
+1. lists the tokenized stocks worth comparing from CoinMarketCap's RWA API (`/v5/real-world-assets/assets/list`, by tokenized market cap): those with at least two wrappers you can buy with USDC on an EVM chain;
+2. reads the stock's tokenized wrappers (`/v5/real-world-assets/quotes/latest`): each token, its issuer and its CMC price;
+3. expands each token to the chains it lives on (`/v2/cryptocurrency/info`, `contract_address[]`), so a wrapper is one token on one chain;
+4. asks LI.FI's quote API how many tokens $100 of USDC on that chain really buys, and what gas the route costs;
+5. ranks the wrappers by received value and marks the top one "receives the most";
+6. on [Buy], opens a card on the page that quotes the same route again for the visitor's own wallet and amount, simulates exactly the transactions the wallet will sign, and lets the visitor sign them one by one.
 
 A wrapper that trades below the stock can still lose once you pay to get into it. That is why the ranking uses route cost, not the price gap alone.
 
@@ -24,14 +30,14 @@ pnpm install --frozen-lockfile
 cd cmc
 CMC_PRO_API_KEY=<your key> pnpm compare NVDA
 
-# 2. The same ranking as a page, with Buy links into DeSpell
+# 2. The page: pick a stock, see the ranking, buy with a browser wallet
 cd ..
 CMC_PRO_API_KEY=<your key> pnpm dev      # then open http://localhost:3000/cmc
 ```
 
-The terminal run prints every NVIDIA wrapper CoinMarketCap lists (about 19 token-and-chain pairs), the reference price, when the prices and quotes were measured, and which wrapper receives the most for $100. Route quotes come from LI.FI's public API without a key; it allows a few dozen quotes an hour, and one run uses about 13. Set `LIFI_API_KEY` if you run it often.
+The terminal run prints every NVIDIA wrapper CoinMarketCap lists (about 19 token-and-chain pairs), the reference price, when the prices and quotes were measured, and which wrapper receives the most for $100. Route quotes come from LI.FI's public API without a key: it allows 75 quotes per two hours, and ranking one stock uses about 13. Set `LIFI_API_KEY` if you run it often.
 
-Buy links on the page open DeSpell's production app: if you connect a wallet there and sign, you buy the real tokenized stock. Nothing moves until you sign in DeSpell.
+The buy card on the page signs on mainnet with real funds. Nothing moves until you approve each transaction in your own wallet.
 
 ## The numbers
 
@@ -62,29 +68,63 @@ Rows that cannot be ranked are kept and listed last, with the reason:
 | `quote_incomplete` | gas or a fee without a valid, non-negative USD amount, or a fee that does not say whether it is included; makes the ranking incomplete |
 | `premium_out_of_band` | the route pays more than `maxPremiumPct` away from the stock |
 
+## Picking the stock
+
+The picker lists up to 30 tokenized stocks by tokenized market cap, keeping those with at least two wrappers a buyer could route into from USDC on an EVM chain. The list costs three CoinMarketCap calls (RWA assets list, RWA quotes, cryptocurrency info; one credit each at this size) and is kept for an hour. Without `?symbol=` the page shows the first stock on the list; a symbol outside the list is never measured, so a visitor cannot spend credits or quotes on arbitrary tickers. Each stock's measurement costs two CoinMarketCap calls and one LI.FI quote per wrapper, and is kept for 5 minutes. The page says what each measurement cost.
+
+## Buying on this page
+
+[Buy X] on a row opens a card under it. On Ethereum, BNB Smart Chain, Base, Arbitrum and X Layer the card buys the wrapper on its own chain, with USDC, from the visitor's browser wallet:
+
+1. **Connect and switch.** Any EIP-6963 browser wallet; the card asks to switch to the row's chain.
+2. **Pick an amount.** 1, 10 or 100 USDC (1 by default).
+3. **A quote for this wallet.** The server asks LI.FI's `/v1/quote` again, with the visitor's address as sender and receiver and the picked amount, on the row's chain only, slippage 0.5% for the whole route (`slippageScope=route`, one minimum the transaction enforces), no fee of ours. It refuses an answer that is not exactly that trade: another chain, another token in or out, another sender or receiver, a contract other than LI.FI's Diamond, or native value attached (`src/buy-quote.ts`). It also refuses a route whose guaranteed minimum, valued at CoinMarketCap's reference price, is more than 5% below what is paid: the ranking only shows routes within 3%, so a worse one is not the route the list showed. The LI.FI key, when set, stays on the server.
+4. **The plan.** At most two transactions: a USDC approval for exactly the amount, to LI.FI's Diamond (skipped when that allowance is already there), then the swap LI.FI returned, sent to the same Diamond. The Diamond's address per chain (`src/buy-quote.ts`) and USDC per chain (`src/chains.ts`) are fixed in this repository.
+5. **Simulate before the button turns on.** The card simulates the remaining transactions from the visitor's address on a public RPC (`eth_simulateV1`, viem `simulateCalls` with asset changes). The sign button turns on only when exactly the picked amount of USDC leaves the wallet, at least the quote's minimum of the wrapper arrives, nothing else leaves, and the wallet holds about twice the simulated gas. A revert, any other outflow, a short balance, an expired quote or an RPC that cannot simulate keeps the button off and says why.
+6. **Sign one by one.** Before each transaction the card simulates again; it stops signing a minute before the quote expires (quotes are good for three minutes and are not refreshed on their own, to save LI.FI's limit). If signing stops after the approval went through, the card says so: the Diamond may still spend exactly that amount, and the next quote uses it.
+7. **What arrived.** The card reads the swap's receipt and shows the wrapper received and the explorer link. If a sent transaction cannot be confirmed, the card holds: nothing new can be signed until it is checked again or the page is reloaded.
+
+Wrapper issuers often restrict who may hold their tokens (US persons are commonly excluded). The card says so; check the issuer's terms before you buy.
+
+On the other chains the ranking quotes (Polygon, Optimism, Avalanche, Ink, HyperEVM) the row keeps the DeSpell link below as its way to buy.
+
+### Evidence
+
+- Rehearsal of the whole card on a fork of BNB Smart Chain (its wrappers are ordinary ERC-20 contracts and its USDC has 18 decimals): 10 USDC → NVDAx, approval then swap, signed by a test wallet in the page; USDC fell by exactly 10, NVDAx arrived above the minimum, and the Diamond's allowance was back to 0.
+- Base's NVDAc is a B20 token, run by Base itself (its code is the single byte `0xef`), so a local fork cannot execute it. On Base the card was checked on mainnet without sending: the wallet was asked for the approval and declined it, and the same buy simulated on Base moved exactly 1 USDC out and at least the minimum of NVDAc in.
+- First mainnet buy on Base, 2026-12-03 02:32 UTC: a test wallet bought NVDAc with 1 USDC through the card, after the two checks above passed. Approval of exactly 1 USDC to LI.FI's Diamond: [`0x4b9a0076…6592a443`](https://basescan.org/tx/0x4b9a0076ac78413e9bc370c005de0d6c1c3cc91001ad958e620c554b6592a443) (block 65373951). Swap through Nordstern Finance: [`0x48800f5b…666879f9`](https://basescan.org/tx/0x48800f5b342712774fd4fc7736d983fec6ce240427f5ff1e46392216666879f9) (block 65373964). Read back from the chain: USDC down by exactly 1, 0.00658059 NVDAc in (quote 0.00658071, minimum 0.00654781), the Diamond's allowance back to 0, gas 0.0000025 ETH.
+- Second mainnet buy on Base, 2026-12-03 05:47 UTC, with the logos on the card (the one in the demo video): approval [`0x3dd062ed…8c7a6896`](https://basescan.org/tx/0x3dd062ed1728eea14017d358c4ba96e81c043247c4966ffa83ba48eb8c7a6896) (block 65432462), swap [`0xa078f003…8c65cfd5`](https://basescan.org/tx/0xa078f00338d33d5bfb29f4f6b8344b5f6bcea7aa07fa997e934ea6e08c65cfd5) (block 65432476). USDC down by exactly 1, 0.00655921 NVDAc in, the Diamond's allowance back to 0, gas 0.0000022 ETH.
+
 ## Buying through DeSpell
 
-The lab app's `/cmc` page shows this ranking with a [Buy] button per wrapper. The button asks DeSpell's public connector (MCP, `prepare_swap`) for a 15-minute link that opens the same trade, 100 USDC into that wrapper on its own chain, as a card in DeSpell. Whoever opens the link connects their own wallet there, sees the quote for that wallet, and signs or not. Nothing in this repository signs or moves funds.
+Every row also offers [Open in DeSpell]: the server asks DeSpell's public connector (MCP, `prepare_swap`) for a 15-minute link that opens the same trade, 100 USDC into that wrapper on its own chain, as a card in DeSpell. Whoever opens the link connects their own wallet there, sees the quote for that wallet, and signs or not.
 
 - `src/despell.ts` asks `find_token` whether DeSpell can buy each ranked wrapper, and refuses any `prepare_swap` answer whose chain, token addresses or amount differ from the request, or whose link is not the connector's own site carrying only a handoff id.
-- `src/view.ts` keeps "Receives the most" on the true best. If DeSpell cannot buy that wrapper, its [Buy] is disabled with the reason and the first buyable candidate is marked "Most you can buy on DeSpell". With no best (a quote failed, or everything at the top trades too far below the stock), no row gets a badge and the page says why.
+- `src/view.ts` keeps "Receives the most" on the true best. If DeSpell cannot buy that wrapper, its DeSpell link is off with the reason and the first buyable candidate is marked "Most you can buy on DeSpell". The buy card on this page does not depend on DeSpell listing the token. With no best (a quote failed, or everything at the top trades too far below the stock), no row gets a badge and the page says why.
 - The connector defaults to the production app, `https://app.despell.io/api/mcp`: a link signed there buys the real tokenized stock. Set `DESPELL_MCP_URL=https://test.despell.io/api/mcp` for DeSpell's test deployment. The page names which one it uses.
 
 | Variable | Needed | What for |
 | --- | --- | --- |
 | `CMC_PRO_API_KEY` | yes | CoinMarketCap RWA and cryptocurrency info |
-| `LIFI_API_KEY` | no | LI.FI quotes above the keyless limit (a few dozen an hour; one page view uses about 13) |
+| `LIFI_API_KEY` | no | LI.FI quotes above the keyless limit (75 per two hours; ranking one stock uses about 13) |
 | `DESPELL_MCP_URL` | no | DeSpell connector; production app by default |
 
-The page reuses one measurement: 5 minutes when complete, 1 minute when only a DeSpell check failed, 5, 10, 20, then 30 minutes while quotes keep failing (usually LI.FI's rate limit), when the page says when it will measure next, and 1 minute after an error. The Buy action only accepts a row that this measured screen shows as buyable, fixes the amount on the server, and asks for at most 20 links a minute per server process.
+Limits per server process: LI.FI quotes for the ranking come out of one budget (70 per two hours without a key, 80 a minute with one), and a stock is only measured when its quotes fit; until then the page shows its last measurement and when it will measure next. Buy-card quotes take from the same budget, one each, and are capped at 30 a minute and, without a key, 20 per two hours. DeSpell links: at most 20 a minute. The server only accepts a row that the measured screen of the picked stock shows, and an amount from the card's chips.
+
+The page reuses a stock's measurement: 5 minutes when complete, 1 minute when only a DeSpell check failed, 5, 10, 20, then 30 minutes while quotes keep failing (usually LI.FI's rate limit), when the page says when it will measure next, and 1 minute after an error.
+
+## Logos
+
+Each wrapper's logo is CoinMarketCap's own, from `/v2/cryptocurrency/info` (`aux=platform,logo`). It is kept only when it is exactly `https://s2.coinmarketcap.com/static/img/coins/64x64/<id>.png` with the token's own CMC id (`src/wrappers.ts`, `cmcLogo`); anything else is dropped and the token's letters are drawn instead. The visitor's browser loads that picture from CoinMarketCap's image host, with no referrer. Network and USDC logos are files in the app (`app/src/lib/hsk-logos/files/`), picked by chain id, and USDC only by its chain and address together (`app/src/lib/cmc-logos.ts`).
 
 ## What we thought of the CoinMarketCap API
 
-Built on the Pro API with the RWA endpoints, November 2026.
+Built on the Pro API with the RWA endpoints, November and December 2026.
 
 What worked well:
 
-- `/v5/real-world-assets/quotes/latest` gives every tokenized wrapper of a stock in one call, each with its issuer, price, market cap and 24h volume. That is the whole starting list for this project, in one credit.
+- `/v5/real-world-assets/quotes/latest` gives every tokenized wrapper of a stock in one call, each with its issuer, price, market cap and 24h volume. That is the whole starting list for one stock, in one credit.
+- `/v5/real-world-assets/assets/list` sorts stocks by tokenized market cap, which is exactly the order a picker wants, and asks for several assets in one call.
 - `/v2/cryptocurrency/info` turns each token into its contract on every chain it is deployed on, so the jump from "a CMC token" to "something a wallet can buy" is one more call.
 - The documentation is published as Markdown per endpoint with full response schemas, which made it quick to write typed clients and fixtures. The ID map endpoint costs no credits.
 - The response envelope is the same everywhere (`data` plus `status` with `error_code`, `credit_count`), so one error path covers every call.
@@ -126,20 +166,25 @@ const result = await compareWrappers({
 result.rows[0]; // the wrapper that receives the most
 ```
 
-Nothing here signs or sends a transaction. Route quotes use a placeholder sender address; buying happens later, in DeSpell, after the user signs.
+This package never signs or sends a transaction. Ranking quotes use a placeholder sender address and are only compared; a buy always gets a new quote for the buyer's own address, and the buyer's wallet signs it in the browser.
 
 ## Files
 
 | File | What it does |
 | --- | --- |
 | `src/cmc.ts` | CoinMarketCap client and response types |
+| `src/stocks.ts` | which tokenized stocks have at least two EVM wrappers to compare |
 | `src/wrappers.ts` | token × chain grouping |
 | `src/chains.ts` | CMC platform names to EVM chain ids; USDC per chain |
-| `src/lifi.ts` | LI.FI route quotes |
+| `src/lifi.ts` | LI.FI route quotes for the ranking |
+| `src/buy-quote.ts` | LI.FI quote for one buyer, checked to be exactly the trade asked for; LI.FI's Diamond per chain |
 | `src/rank.ts` | premium, received value, short split, band, best and ties |
 | `src/compare.ts` | the whole flow in one call |
 | `src/format.ts` | plain-text table |
+| `src/units.ts` | decimal amounts to integer base units, without floats |
 | `src/despell.ts` | DeSpell connector: buyability and handoff links |
 | `src/view.ts` | the list screen model: badges, buy states, folded rows |
 | `src/screen.ts` | compare, check buyability, build the screen model |
-| `test/fixtures/` | CMC and LI.FI responses recorded on 2026-11-25, trimmed to the fields read |
+| `test/fixtures/` | CMC and LI.FI responses recorded live, trimmed to the fields read |
+
+The page and the buy card are in the lab app: `app/src/app/cmc/` (page, picker, list, buy card and its server actions) and `app/src/lib/cmc-buy/` (chains and RPCs, plan, simulation, what the card shows, what it does after signing).

@@ -215,7 +215,8 @@ export function buyCardView(state: BuyCardState): BuyCardView {
     sends,
     receives,
     route: { label: q ? `LI.FI · ${q.toolName}` : state.quoteError ? "None" : undefined, note: q ? "same chain" : undefined },
-    cost: { total: simOk ? `${fmtNative(simOk.gas * simOk.gasPrice)} ${native} gas` : q ? `≈ ${usd(q.gasUsd + q.extraFeeUsd)}` : "—", items },
+    // The card writes "≈" before the total itself (sign-card.tsx CostFold).
+    cost: { total: simOk ? `${fmtNative(simOk.gas * simOk.gasPrice)} ${native} gas` : q ? usd(q.gasUsd + q.extraFeeUsd) : "—", items },
     check: check(state, sim),
     signLabel,
     simulation: sim === "passed" && (state.stale || state.quoteExpired) ? "pending" : sim,

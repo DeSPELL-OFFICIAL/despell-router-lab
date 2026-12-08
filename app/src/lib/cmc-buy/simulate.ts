@@ -16,6 +16,20 @@ import type { BuyPlan } from "./plan";
 
   It runs before the sign button turns on and again before every
   transaction (sign-loop.ts).
+
+  What it does not see:
+    - It judges the block it ran on. The minimum the card shows is LI.FI's
+      toAmountMin; the card does not decode the swap call data, so that
+      number is not checked against the minimum and receiver inside it. If
+      LI.FI's answer were wrong, a price move between the simulation and
+      inclusion could deliver less than the card showed.
+    - "No other token leaves" rests on viem's asset-change tracing, which
+      measures the balances of the tokens that emit a Transfer from the
+      buyer in the simulation's logs, and of the called contracts. A token
+      that moves without a standard Transfer log (an ERC-1155 among them)
+      is not seen. The only contract called is LI.FI's Diamond with no
+      native value, so that needs an approval the buyer gave the Diamond
+      earlier.
 */
 
 const NATIVE = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";

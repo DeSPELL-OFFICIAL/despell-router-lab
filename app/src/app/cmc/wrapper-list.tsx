@@ -57,7 +57,7 @@ function Badge({ kind }: { kind: RowView["badges"][number] }) {
   return <span className="ds-status" data-badge="tied">Tied with best</span>;
 }
 
-function Row({ row, open }: { row: RowView; open: boolean }) {
+function Row({ row, open, stock }: { row: RowView; open: boolean; stock: string }) {
   const canBuy = row.buy.kind === "enabled";
   const primary = canBuy && (row.badges.includes("best") || row.badges.includes("best_buyable"));
   return (
@@ -96,6 +96,7 @@ function Row({ row, open }: { row: RowView; open: boolean }) {
           chainId={row.chainId}
           tokenAddress={row.address}
           symbol={row.symbol}
+          stock={stock}
           logo={row.logo}
           primary={primary}
           disabledReason={canBuy ? undefined : BUY_OFF[row.buy.kind === "disabled" ? row.buy.reason : "check_failed"]}
@@ -150,7 +151,7 @@ export function WrapperList({ screen, connectorHost, production, backingOffUntil
 
       <div className="cmc-list">
         {screen.rows.map((row) => (
-          <Row key={row.key} row={row} open={row.badges.includes("best") || row.badges.includes("best_buyable")} />
+          <Row key={row.key} row={row} stock={screen.asset.symbol} open={row.badges.includes("best") || row.badges.includes("best_buyable")} />
         ))}
       </div>
 

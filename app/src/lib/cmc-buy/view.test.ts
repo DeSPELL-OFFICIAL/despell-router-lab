@@ -71,6 +71,13 @@ describe("buyCardView", () => {
     expect(signable({ ...base, wallet: { ...wallet, nativeBalance: BigInt(6_000_000_000_000) } })).toBe(true);
   });
 
+  it("gives the cost total without its own ≈, which the card adds once", () => {
+    const before = buyCardView({ ...base, plan: null, simulation: null, prepError: "not enough USDC in this wallet for this amount", wallet: { ...wallet, usdcBalance: BigInt(0) } });
+    expect(before.cost.total).toMatch(/^\$\d/u);
+    expect(buyCardView(base).cost.total).toMatch(/^[\d.]+ ETH gas$/u);
+    for (const v of [before, buyCardView(base)]) expect(v.cost.total).not.toContain("≈");
+  });
+
   it("asks for a wallet before quoting, and shows LI.FI's refusal", () => {
     expect(buyCardView({ ...base, account: null, quote: null, plan: null, simulation: null, wallet: null }).check).toMatchObject({ tone: "plain", title: "Connect a wallet to get a quote for it" });
     const refused = buyCardView({ ...base, quote: null, plan: null, simulation: null, quoteError: "LI.FI has no route for this amount right now." });

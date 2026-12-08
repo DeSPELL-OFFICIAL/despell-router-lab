@@ -2,7 +2,7 @@
 
 Logos belong to their owners and name the token, network or source; no endorsement implied.
 
-The files are the bytes as downloaded, unchanged and not recolored or stretched. On the screen each is shown as a circle, and only `weth.png` is enlarged (1.32 times, in its own proportions) to leave out the empty space around its mark; a mark's colors and proportions are never changed. The app holds them as data URIs (`../logo-data.ts`), so a card loads no picture from anywhere. A logo is shown only for a checked value (`../logos.ts`): a token by its chain id and address, a network by its chain id, a source by its exact id. The /cmc page picks its network logos the same way, by chain id (`../../cmc-logos.ts`). HSP and OpenOcean have no logo here and are written as text.
+The files are the bytes as downloaded, unchanged and not recolored or stretched. On the screen each is shown as a circle, and only `weth.png` is enlarged (1.32 times, in its own proportions) to leave out the empty space around its mark; a mark's colors and proportions are never changed. The app holds them as data URIs (`../logo-data.ts`), so these logos load from nowhere. (The /cmc page also draws each wrapper's own token logo, which the browser loads from CoinMarketCap's image host; see `cmc/README.md`.) A logo is shown only for a checked value (`../logos.ts`): a token by its chain id and address, a network by its chain id, a source by its exact id. The /cmc page picks its network logos the same way, by chain id (`../../cmc-logos.ts`). HSP and OpenOcean have no logo here and are written as text.
 
 | File | What it names | Source | License | From (pinned commit) | sha256 |
 | --- | --- | --- | --- | --- | --- |

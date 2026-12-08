@@ -5,7 +5,7 @@ import { config, proxy } from "./proxy";
 import { NAMES } from "./lib/track-names.fixture";
 
 const SITE = "https://lab.despell.io";
-const CLOSED = ["/cmc", "/ethglobal", "/swap", "/card", "/%63mc"];
+const CLOSED = ["/ethglobal", "/swap", "/card", "/%73wap"];
 const OPEN = ["/hsk", "/hsk/proof", "/api/hsk/chat", "/api/hsk/tools", "/api/hsk/tools/seller_offers"];
 
 const REQUESTS: { name: string; init: { method?: string; headers?: Record<string, string>; body?: string } }[] = [
@@ -47,7 +47,7 @@ describe("proxy", () => {
   });
 
   it("lets other paths through", () => {
-    for (const path of ["/icon.svg", "/nope", "/hskx", "/reactive", "/reactive/proof", "/api/reactive/trace", "/xlayer", "/xlayer/pools/0x1"]) expect(proxy(new NextRequest(SITE + path)).headers.get("x-middleware-next"), path).toBe("1");
+    for (const path of ["/icon.svg", "/nope", "/hskx", "/reactive", "/reactive/proof", "/api/reactive/trace", "/xlayer", "/xlayer/pools/0x1", "/cmc"]) expect(proxy(new NextRequest(SITE + path)).headers.get("x-middleware-next"), path).toBe("1");
   });
 
   it("keeps track names out of the matcher, which Next publishes to browsers", () => {
