@@ -67,8 +67,15 @@ export default async function Page(props: PageProps<"/cmc">) {
           <div className="ds-sum-head">
             <span className="ds-sum-mark">!</span>
             <span className="ds-sum-title">
-              Ranking {measured.stock.symbol} needs {measured.stock.evmWrappers} route quotes, and this server has used its share of LI.FI&apos;s quote limit for
-              now. Try it after {timeUtc(measured.opensAt)}, or pick a stock measured in the last few minutes.
+              {measured.heldBy === "cmc_measures" ? (
+                <>This server has measured as many stocks as its CoinMarketCap credits allow this hour, so {measured.stock.symbol} is not measured yet.</>
+              ) : (
+                <>
+                  Ranking {measured.stock.symbol} needs {measured.stock.evmWrappers} route quotes, and this server has used its share of LI.FI&apos;s quote
+                  limit for now.
+                </>
+              )}{" "}
+              Try it after {timeUtc(measured.opensAt)}, or pick a stock measured in the last few minutes.
             </span>
           </div>
         </div>
@@ -86,8 +93,11 @@ export default async function Page(props: PageProps<"/cmc">) {
           <div className="ds-sum-head">
             <span className="ds-sum-mark">!</span>
             <span className="ds-sum-title">
-              This is the ranking measured at {timeUtc(measured.screen.quotedAt)}. This server has used its share of LI.FI&apos;s quote limit for now, so{" "}
-              {measured.stock.symbol} is measured again after {timeUtc(measured.backingOffUntil ?? "")}.
+              This is the ranking measured at {timeUtc(measured.screen.quotedAt)}.{" "}
+              {measured.heldBy === "cmc_measures"
+                ? "This server has measured as many stocks as its CoinMarketCap credits allow this hour"
+                : "This server has used its share of LI.FI's quote limit for now"}
+              , so {measured.stock.symbol} is measured again after {timeUtc(measured.backingOffUntil ?? "")}.
             </span>
           </div>
         </div>

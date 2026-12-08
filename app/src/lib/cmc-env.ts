@@ -24,6 +24,14 @@ export const LIFI_QUOTE_BUDGET = {
   keyless: { limit: 70, windowMs: 2 * 60 * 60_000 },
   withKey: { limit: 80, windowMs: 60_000 },
 } as const;
+/**
+ * Most stock measurements one server process starts per hour. A measurement costs CoinMarketCap 2 credits (RWA
+ * quotes and cryptocurrency info), and the stock list 3 an hour, so one process spends at most 19 credits an hour,
+ * 456 a day. CoinMarketCap's free Basic plan has 15,000 credits a month (about 480 a day; pricing page, read
+ * 2026-12-08), and the hackathon key is assumed to fall back to it after the deadline. Without the cap, cycling
+ * through the 28 listed stocks could spend 672 credits an hour.
+ */
+export const CMC_MEASURES_PER_HOUR = 8;
 /** Most DeSpell buy links one server process asks for per minute. */
 export const BUY_LINKS_PER_MINUTE = 20;
 

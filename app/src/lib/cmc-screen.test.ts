@@ -184,6 +184,45 @@ describe("getWrapperScreen", () => {
     expect(loadWrapperScreen).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps only a complete measurement as the last screen, so one whose quotes partly failed does not replace it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-03T00:00:00.000Z"));
+    stocks = [stock("A", 1, 13), stock("B", 2, 44)];
+    const get = await load();
+    expect((await get("A")).kind).toBe("screen"); // complete: 13 quotes
+    vi.setSystemTime(new Date("2026-12-03T00:06:00.000Z")); // past A's 5-minute cache
+    loadWrapperScreen.mockImplementationOnce(async (opts) => {
+      for (let i = 0; i < 13; i++) await opts.quoter({ chainId: 8453, tokenAddress: `0x${String(i + 1).padStart(40, "0")}`, spendUsd: 100 }).catch(() => null);
+      return { asset: { rwaId: 1, symbol: "A", name: "A Inc" }, spendUsd: 100, referencePriceUsd: 100, pricesAsOf: "", quotedAt: "2026-12-03T00:06:00.000Z", incomplete: 2, noBest: "incomplete", rows: [], folded: [] };
+    });
+    const partial = await get("A");
+    expect(partial.kind === "screen" && partial.screen.incomplete).toBe(2);
+    expect((await get("B")).kind).toBe("screen"); // 13 + 13 + 44 = 70: the budget is full
+    vi.setSystemTime(new Date("2026-12-03T00:12:00.000Z")); // past the partial one's 5-minute back-off
+    const a = await get("A");
+    expect(a).toMatchObject({ kind: "screen", stale: true, heldBy: "lifi_quotes" });
+    if (a.kind === "screen") {
+      expect(a.screen.incomplete).toBe(0);
+      expect(a.screen.quotedAt).toBe("2026-12-02T16:45:20.000Z");
+    }
+    expect(loadWrapperScreen).toHaveBeenCalledTimes(3);
+  });
+
+  it("starts at most 8 measurements an hour, then shows a stock's last complete screen or says when it can measure", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-03T00:00:00.000Z"));
+    stocks = Array.from({ length: 10 }, (_, i) => stock(`S${i}`, i + 1, 1));
+    const get = await load();
+    for (let i = 0; i < 8; i++) expect((await get(`S${i}`)).kind).toBe("screen");
+    expect(await get("S8")).toMatchObject({ kind: "busy", heldBy: "cmc_measures", opensAt: "2026-12-03T01:00:00.000Z" });
+    vi.setSystemTime(new Date("2026-12-03T00:06:00.000Z")); // past S0's 5-minute cache
+    expect(await get("S0")).toMatchObject({ kind: "screen", stale: true, heldBy: "cmc_measures", backingOffUntil: "2026-12-03T01:00:00.000Z" });
+    expect(loadWrapperScreen).toHaveBeenCalledTimes(8);
+    vi.setSystemTime(new Date("2026-12-03T01:00:00.000Z")); // the next hour
+    expect(await get("S8")).toMatchObject({ kind: "screen", stale: false });
+    expect(loadWrapperScreen).toHaveBeenCalledTimes(9);
+  });
+
   it("with a LI.FI key, the budget is per minute", async () => {
     vi.stubEnv("LIFI_API_KEY", "lifi-test-key-not-real");
     stocks = [stock("A", 1, 50), stock("B", 2, 50)];

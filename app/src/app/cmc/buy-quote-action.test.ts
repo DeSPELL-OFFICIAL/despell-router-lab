@@ -71,7 +71,8 @@ beforeEach(() => {
   referencePriceUsd = 151.5;
   lifiCalls = [];
   getWrapperScreen.mockClear();
-  reserveLifiQuotes.mockClear();
+  // Back to always true, also after a test that set it to refuse.
+  reserveLifiQuotes.mockReset();
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -101,6 +102,18 @@ describe("quoteWrapperBuy", () => {
     expect(reserveLifiQuotes.mock.calls).toEqual([[1]]);
     reserveLifiQuotes.mockReturnValueOnce(false);
     expect(await quote(INPUT)).toMatchObject({ status: "error", message: expect.stringContaining("used its LI.FI quotes") });
+    expect(lifiCalls).toHaveLength(1);
+  });
+
+  it("a quote the shared LI.FI budget refuses uses up none of this action's own limits", async () => {
+    vi.stubEnv("LIFI_API_KEY", "");
+    vi.stubGlobal("fetch", lifi(() => ({ body: fixture() })));
+    const quote = await load();
+    // More refusals than the keyless share (20) and the per-minute cap (30) hold, then the budget has room again.
+    reserveLifiQuotes.mockReturnValue(false);
+    for (let i = 0; i < 35; i++) expect(await quote(INPUT)).toMatchObject({ status: "error", message: expect.stringContaining("used its LI.FI quotes") });
+    reserveLifiQuotes.mockReturnValue(true);
+    expect((await quote(INPUT)).status).toBe("ready");
     expect(lifiCalls).toHaveLength(1);
   });
 

@@ -10,6 +10,7 @@ import {
 } from "@despell-lab/cmc";
 import { createQuoteBudget, type QuoteBudget } from "./cmc-budget";
 import {
+  CMC_MEASURES_PER_HOUR,
   CMC_SPEND_USD,
   CMC_STOCK_CANDIDATES,
   LIFI_QUOTE_BUDGET,
@@ -30,9 +31,10 @@ import { createMeasureCache, type MeasureKind } from "./measure-cache";
   calls), kept for an hour. A ?symbol= outside that list is never measured, so
   a visitor cannot spend CoinMarketCap credits or LI.FI quotes on arbitrary
   tickers. Each stock's screen is kept as measure-cache says. A new
-  measurement starts only when its quotes fit the per-process LI.FI budget,
-  and each request it sends takes from that budget; when a stock does not
-  fit, its last good screen is shown until the budget opens again.
+  measurement starts only when its quotes fit the per-process LI.FI budget
+  (each request it sends then takes from that budget) and when this hour's
+  CoinMarketCap measurements are not used up (CMC_MEASURES_PER_HOUR). When
+  either has no room, the stock's last complete screen is shown until it does.
 */
 
 /** What one measurement cost, counted at the HTTP layer. */
@@ -46,6 +48,9 @@ export type MeasureCost = {
 
 type Picker = { stocks: PickableStock[]; stock: PickableStock };
 
+/** What holds a measurement back: the LI.FI quote budget, or this hour's CoinMarketCap measurements. */
+export type HeldBy = "lifi_quotes" | "cmc_measures";
+
 export type ScreenResult =
   | ({
       kind: "screen";
@@ -53,12 +58,14 @@ export type ScreenResult =
       target: Extract<ConnectorTarget, { ok: true }>;
       /** Set while quotes keep failing, or while `stale`: the screen is kept until then (ISO time). */
       backingOffUntil: string | null;
-      /** True when this is an earlier measurement, kept because the LI.FI budget has no room to measure again. */
+      /** True when this is an earlier complete measurement, kept because `heldBy` has no room to measure again. */
       stale: boolean;
+      /** Set with `stale`: which limit holds the next measurement back. */
+      heldBy?: HeldBy;
       cost: MeasureCost;
     } & Picker)
-  /** The LI.FI quote budget has no room for this stock until `opensAt` (ISO time), and it has no earlier screen. */
-  | ({ kind: "busy"; opensAt: string } & Picker)
+  /** `heldBy` has no room for this stock until `opensAt` (ISO time), and it has no earlier complete screen. */
+  | ({ kind: "busy"; opensAt: string; heldBy: HeldBy } & Picker)
   /** ?symbol= names no stock in the list; nothing was measured. */
   | { kind: "unknown_symbol"; symbol: string; stocks: PickableStock[] }
   | { kind: "setup"; message: string }
@@ -146,9 +153,17 @@ export function reserveLifiQuotes(n: number): boolean {
   return quoteBudget(lifiApiKey() != null).take(n);
 }
 
+// ---- CoinMarketCap measurements per hour --------------------------------------
+
+let measures: QuoteBudget | null = null;
+const measureBudget = () => (measures ??= createQuoteBudget(CMC_MEASURES_PER_HOUR, 60 * 60_000));
+
 class BudgetFull extends Error {
-  constructor(readonly opensAt: number) {
-    super("LI.FI quote budget is used up for this window");
+  constructor(
+    readonly heldBy: HeldBy,
+    readonly opensAt: number,
+  ) {
+    super(heldBy === "lifi_quotes" ? "LI.FI quote budget is used up for this window" : "this hour's CoinMarketCap measurements are used up");
   }
 }
 
@@ -164,7 +179,10 @@ function classify({ screen }: Measurement): MeasureKind {
 
 /** Keyed by rwa_id. Only listed stocks are measured, and a list refresh drops the rest. */
 const screens = new Map<number, ReturnType<typeof createMeasureCache<Measurement>>>();
-/** The last measurement of each stock, shown while the budget has no room to measure it again. */
+/**
+ * The last complete measurement of each stock, shown while a limit has no room to measure it again. One whose
+ * quotes partly failed is not kept here, so it never replaces a complete one.
+ */
 const lastGood = new Map<number, Measurement>();
 
 const screenCache = (rwaId: number) => {
@@ -202,7 +220,10 @@ export async function getWrapperScreen(symbol?: string): Promise<ScreenResult> {
     const measured = await screenCache(stock.rwaId)(async () => {
       const budget = quoteBudget(lifiKey != null);
       // Start only when every wrapper's quote fits; each request then takes its own.
-      if (!budget.fits(stock.evmWrappers)) throw new BudgetFull(budget.opensAt());
+      if (!budget.fits(stock.evmWrappers)) throw new BudgetFull("lifi_quotes", budget.opensAt());
+      // Counted when it starts: its CoinMarketCap calls cost credits even if it fails later.
+      const hour = measureBudget();
+      if (!hour.take(1)) throw new BudgetFull("cmc_measures", hour.opensAt());
       const cost = zeroCost();
       const screen = await loadWrapperScreen({
         cmc: createCmcClient({ apiKey, fetch: countingFetch(cost, "cmc") }),
@@ -213,8 +234,9 @@ export async function getWrapperScreen(symbol?: string): Promise<ScreenResult> {
         spendUsd: CMC_SPEND_USD,
       });
       console.info("cmc measure", { symbol: stock.symbol, ...cost });
-      lastGood.set(stock.rwaId, { screen, cost });
-      return { screen, cost };
+      const measurement = { screen, cost };
+      if (classify(measurement) === "complete") lastGood.set(stock.rwaId, measurement);
+      return measurement;
     });
     return {
       kind: "screen",
@@ -230,8 +252,8 @@ export async function getWrapperScreen(symbol?: string): Promise<ScreenResult> {
     if (err instanceof BudgetFull) {
       const opensAt = new Date(err.opensAt).toISOString();
       const kept = lastGood.get(stock.rwaId);
-      if (kept) return { kind: "screen", ...kept, target, backingOffUntil: opensAt, stale: true, stock, stocks };
-      return { kind: "busy", opensAt, stock, stocks };
+      if (kept) return { kind: "screen", ...kept, target, backingOffUntil: opensAt, stale: true, heldBy: err.heldBy, stock, stocks };
+      return { kind: "busy", opensAt, heldBy: err.heldBy, stock, stocks };
     }
     console.error("cmc compare failed", stock.symbol, err instanceof Error ? err.message : err);
     return { kind: "error", stocks };
