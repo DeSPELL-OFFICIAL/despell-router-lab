@@ -6,14 +6,24 @@ import { DEFAULT_DESPELL_MCP_URL } from "@despell-lab/cmc";
   (Vercel or an untracked env file); none are in the repository.
 
     CMC_PRO_API_KEY  CoinMarketCap Pro API key. Without it the page says so.
-    LIFI_API_KEY     Optional LI.FI key: the keyless quote limit is tens an hour.
+    LIFI_API_KEY     Optional LI.FI key: the keyless quote limit is 75 per two hours.
     DESPELL_MCP_URL  DeSpell's connector. Defaults to the production app,
                      so a link opened and signed there buys the real token.
 */
 
 /** Every wrapper is compared for this much USDC, and every buy link spends this much. */
 export const CMC_SPEND_USD = 100;
-export const CMC_SYMBOL = "NVDA";
+/** How many stocks, by tokenized market cap, the picker looks at. */
+export const CMC_STOCK_CANDIDATES = 30;
+/**
+ * LI.FI quotes the /cmc ranking may ask for per server process. LI.FI's own
+ * limits are 75 per two hours without a key and 100 per minute with one; these
+ * leave a little of each for anything else on the server that asks LI.FI.
+ */
+export const LIFI_QUOTE_BUDGET = {
+  keyless: { limit: 70, windowMs: 2 * 60 * 60_000 },
+  withKey: { limit: 80, windowMs: 60_000 },
+} as const;
 /** Most DeSpell buy links one server process asks for per minute. */
 export const BUY_LINKS_PER_MINUTE = 20;
 

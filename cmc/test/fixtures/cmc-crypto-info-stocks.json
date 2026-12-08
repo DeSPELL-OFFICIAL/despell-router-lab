@@ -1,0 +1,737 @@
+{
+ "data": {
+  "28616": {
+   "id": 28616,
+   "name": "NVIDIA tokenized stock (Dinari)",
+   "symbol": "NVDA.D",
+   "slug": "dinari-nvda",
+   "contract_address": [
+    {
+     "contract_address": "0x4DaFFfDDEa93DdF1e0e7B61E844331455053Ce5c",
+     "platform": {
+      "name": "Arbitrum",
+      "coin": {
+       "id": "11841",
+       "name": "Arbitrum",
+       "symbol": "ARB",
+       "slug": "arbitrum"
+      }
+     }
+    }
+   ]
+  },
+  "28626": {
+   "id": 28626,
+   "name": "TSLA tokenized stock (Dinari)",
+   "symbol": "TSLA.D",
+   "slug": "dinari-tsla",
+   "contract_address": [
+    {
+     "contract_address": "0x36d37B6cbCA364Cf1D843efF8C2f6824491bcF81",
+     "platform": {
+      "name": "Arbitrum",
+      "coin": {
+       "id": "11841",
+       "name": "Arbitrum",
+       "symbol": "ARB",
+       "slug": "arbitrum"
+      }
+     }
+    }
+   ]
+  },
+  "36992": {
+   "id": 36992,
+   "name": "NVIDIA tokenized stock (xStock)",
+   "symbol": "NVDAX",
+   "slug": "nvidia-tokenized-stock-xstock",
+   "contract_address": [
+    {
+     "contract_address": "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
+     "platform": {
+      "name": "Solana",
+      "coin": {
+       "id": "5426",
+       "name": "Solana",
+       "symbol": "SOL",
+       "slug": "solana"
+      }
+     }
+    },
+    {
+     "contract_address": "0xc845b2894dbddd03858fd2d643b4ef725fe0849d",
+     "platform": {
+      "name": "BNB Smart Chain (BEP20)",
+      "coin": {
+       "id": "1839",
+       "name": "BNB",
+       "symbol": "BNB",
+       "slug": "bnb"
+      }
+     }
+    },
+    {
+     "contract_address": "0xc845b2894dbddd03858fd2d643b4ef725fe0849d",
+     "platform": {
+      "name": "Ethereum",
+      "coin": {
+       "id": "1027",
+       "name": "Ethereum",
+       "symbol": "ETH",
+       "slug": "ethereum"
+      }
+     }
+    },
+    {
+     "contract_address": "0xc845b2894dbddd03858fd2d643b4ef725fe0849d",
+     "platform": {
+      "name": "Ink",
+      "coin": {
+       "id": "36851",
+       "name": "INK",
+       "symbol": "INK",
+       "slug": "ink-token"
+      }
+     }
+    },
+    {
+     "contract_address": "EQCva-Of7acQdU_piADdlcbzsFtA-xJwZoctz8ZOXBdBoaB8",
+     "platform": {
+      "name": "TON",
+      "coin": {
+       "id": "11419",
+       "name": "Gram (prev. Toncoin)",
+       "symbol": "GRAM",
+       "slug": "gram"
+      }
+     }
+    },
+    {
+     "contract_address": "0xc845b2894dBddd03858fd2D643B4eF725fE0849d",
+     "platform": {
+      "name": "X Layer",
+      "coin": {
+       "id": "3897",
+       "name": "OKB",
+       "symbol": "OKB",
+       "slug": "okb"
+      }
+     }
+    }
+   ]
+  },
+  "37004": {
+   "id": 37004,
+   "name": "Tesla tokenized stock (xStock)",
+   "symbol": "TSLAX",
+   "slug": "tesla-tokenized-stock-xstock",
+   "contract_address": [
+    {
+     "contract_address": "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",
+     "platform": {
+      "name": "Solana",
+      "coin": {
+       "id": "5426",
+       "name": "Solana",
+       "symbol": "SOL",
+       "slug": "solana"
+      }
+     }
+    },
+    {
+     "contract_address": "0x8ad3c73f833d3f9a523ab01476625f269aeb7cf0",
+     "platform": {
+      "name": "Arbitrum",
+      "coin": {
+       "id": "11841",
+       "name": "Arbitrum",
+       "symbol": "ARB",
+       "slug": "arbitrum"
+      }
+     }
+    },
+    {
+     "contract_address": "0x8ad3c73f833d3f9a523ab01476625f269aeb7cf0",
+     "platform": {
+      "name": "BNB Smart Chain (BEP20)",
+      "coin": {
+       "id": "1839",
+       "name": "BNB",
+       "symbol": "BNB",
+       "slug": "bnb"
+      }
+     }
+    },
+    {
+     "contract_address": "0x8ad3c73f833d3f9a523ab01476625f269aeb7cf0",
+     "platform": {
+      "name": "Ethereum",
+      "coin": {
+       "id": "1027",
+       "name": "Ethereum",
+       "symbol": "ETH",
+       "slug": "ethereum"
+      }
+     }
+    },
+    {
+     "contract_address": "0x8ad3c73f833d3f9a523ab01476625f269aeb7cf0",
+     "platform": {
+      "name": "Ink",
+      "coin": {
+       "id": "36851",
+       "name": "INK",
+       "symbol": "INK",
+       "slug": "ink-token"
+      }
+     }
+    },
+    {
+     "contract_address": "EQB4IwqWZPUczntdry8vSN2tsJKt-9F7iIb7gEFREYYOB563",
+     "platform": {
+      "name": "TON",
+      "coin": {
+       "id": "11419",
+       "name": "Gram (prev. Toncoin)",
+       "symbol": "GRAM",
+       "slug": "gram"
+      }
+     }
+    },
+    {
+     "contract_address": "0x8aD3c73F833d3F9A523aB01476625F269aEB7Cf0",
+     "platform": {
+      "name": "X Layer",
+      "coin": {
+       "id": "3897",
+       "name": "OKB",
+       "symbol": "OKB",
+       "slug": "okb"
+      }
+     }
+    }
+   ]
+  },
+  "37227": {
+   "id": 37227,
+   "name": "Wrapped Tesla Tokenized stock (xStock)",
+   "symbol": "WTSLAX",
+   "slug": "wrapped-tesla-tokenized-stock-xstock",
+   "contract_address": [
+    {
+     "contract_address": "0xc3FdBe3A68EE5dE461D30415a8165cf9Aefe1171",
+     "platform": {
+      "name": "X Layer",
+      "coin": {
+       "id": "3897",
+       "name": "OKB",
+       "symbol": "OKB",
+       "slug": "okb"
+      }
+     }
+    },
+    {
+     "contract_address": "0x43680abf18cf54898be84c6ef78237cfbd441883",
+     "platform": {
+      "name": "Arbitrum",
+      "coin": {
+       "id": "11841",
+       "name": "Arbitrum",
+       "symbol": "ARB",
+       "slug": "arbitrum"
+      }
+     }
+    }
+   ]
+  },
+  "37270": {
+   "id": 37270,
+   "name": "Wrapped NVIDIA Tokenized stock (xStock)",
+   "symbol": "WNVDAX",
+   "slug": "wrapped-nvidia-tokenized-stock-xstock",
+   "contract_address": [
+    {
+     "contract_address": "0xa8ddb5Cd96b5222AFe198316E9A57CAA642850D5",
+     "platform": {
+      "name": "X Layer",
+      "coin": {
+       "id": "3897",
+       "name": "OKB",
+       "symbol": "OKB",
+       "slug": "okb"
+      }
+     }
+    },
+    {
+     "contract_address": "0x93e62845c1dd5822ebc807ab71a5fb750decd15a",
+     "platform": {
+      "name": "Arbitrum",
+      "coin": {
+       "id": "11841",
+       "name": "Arbitrum",
+       "symbol": "ARB",
+       "slug": "arbitrum"
+      }
+     }
+    }
+   ]
+  },
+  "38029": {
+   "id": 38029,
+   "name": "Tesla Tokenized Stock (Ondo)",
+   "symbol": "TSLAon",
+   "slug": "tesla-tokenized-stock-ondo",
+   "contract_address": [
+    {
+     "contract_address": "0xB197F36C25BA9b66960688882A4dC595C6b04309",
+     "platform": {
+      "name": "Robinhood Chain",
+      "coin": {
+       "id": "40670",
+       "name": "Robinhood",
+       "symbol": "-",
+       "slug": "robinhood-placeholder"
+      }
+     }
+    },
+    {
+     "contract_address": "KeGv7bsfR4MheC1CkmnAVceoApjrkvBhHYjWb67ondo",
+     "platform": {
+      "name": "Solana",
+      "coin": {
+       "id": "5426",
+       "name": "Solana",
+       "symbol": "SOL",
+       "slug": "solana"
+      }
+     }
+    },
+    {
+     "contract_address": "0xf6b1117ec07684D3958caD8BEb1b302bfD21103f",
+     "platform": {
+      "name": "Ethereum",
+      "coin": {
+       "id": "1027",
+       "name": "Ethereum",
+       "symbol": "ETH",
+       "slug": "ethereum"
+      }
+     }
+    },
+    {
+     "contract_address": "0x417883b1709545f1211A25b00ad13455fC7F1bc5",
+     "platform": {
+      "name": "HyperEVM",
+      "coin": {
+       "id": "32196",
+       "name": "Hyperliquid",
+       "symbol": "HYPE",
+       "slug": "hyperliquid"
+      }
+     }
+    },
+    {
+     "contract_address": "0x2494b603319d4d9f9715c9f4496d9e0364b59d93",
+     "platform": {
+      "name": "BNB Smart Chain (BEP20)",
+      "coin": {
+       "id": "1839",
+       "name": "BNB",
+       "symbol": "BNB",
+       "slug": "bnb"
+      }
+     }
+    }
+   ]
+  },
+  "38093": {
+   "id": 38093,
+   "name": "NVIDIA Tokenized Stock (Ondo)",
+   "symbol": "NVDAon",
+   "slug": "nvidia-tokenized-stock-ondo",
+   "contract_address": [
+    {
+     "contract_address": "0x2D1F7226Bd1F780AF6B9A49DCC0aE00E8Df4bDEE",
+     "platform": {
+      "name": "Ethereum",
+      "coin": {
+       "id": "1027",
+       "name": "Ethereum",
+       "symbol": "ETH",
+       "slug": "ethereum"
+      }
+     }
+    },
+    {
+     "contract_address": "0xf1b95AE4E7700b962714702EA53784Dc8492a856",
+     "platform": {
+      "name": "Robinhood Chain",
+      "coin": {
+       "id": "40670",
+       "name": "Robinhood",
+       "symbol": "-",
+       "slug": "robinhood-placeholder"
+      }
+     }
+    },
+    {
+     "contract_address": "gEGtLTPNQ7jcg25zTetkbmF7teoDLcrfTnQfmn2ondo",
+     "platform": {
+      "name": "Solana",
+      "coin": {
+       "id": "5426",
+       "name": "Solana",
+       "symbol": "SOL",
+       "slug": "solana"
+      }
+     }
+    },
+    {
+     "contract_address": "0xB989ad9b91886b1Aaed8DaADb26F028b29b40945",
+     "platform": {
+      "name": "HyperEVM",
+      "coin": {
+       "id": "32196",
+       "name": "Hyperliquid",
+       "symbol": "HYPE",
+       "slug": "hyperliquid"
+      }
+     }
+    },
+    {
+     "contract_address": "0xa9ee28c80f960b889dfbd1902055218cba016f75",
+     "platform": {
+      "name": "BNB Smart Chain (BEP20)",
+      "coin": {
+       "id": "1839",
+       "name": "BNB",
+       "symbol": "BNB",
+       "slug": "bnb"
+      }
+     }
+    }
+   ]
+  },
+  "38152": {
+   "id": 38152,
+   "name": "Tesla (Derivatives)",
+   "symbol": "TSLA",
+   "slug": "tesla-derivatives",
+   "contract_address": []
+  },
+  "38153": {
+   "id": 38153,
+   "name": "NVIDIA (Derivatives)",
+   "symbol": "NVDA",
+   "slug": "nvidia-derivatives",
+   "contract_address": []
+  },
+  "39618": {
+   "id": 39618,
+   "name": "Tesla Tokenized Stock (Hyperliquid)",
+   "symbol": "TSLA",
+   "slug": "tesla-tokenized-stock-hyperliquid",
+   "contract_address": [
+    {
+     "contract_address": "0x7374dc1894fbd1bc6c42f6ebbc50b78c211a8606",
+     "platform": {
+      "name": "HyperEVM",
+      "coin": {
+       "id": "32196",
+       "name": "Hyperliquid",
+       "symbol": "HYPE",
+       "slug": "hyperliquid"
+      }
+     }
+    },
+    {
+     "contract_address": "0xc8a24412041cdc4a167e7d3568fb6ebd",
+     "platform": {
+      "name": "Hyperliquid",
+      "coin": {
+       "id": "32196",
+       "name": "Hyperliquid",
+       "symbol": "HYPE",
+       "slug": "hyperliquid"
+      }
+     }
+    }
+   ]
+  },
+  "40214": {
+   "id": 40214,
+   "name": "Tesla Tokenized bStocks",
+   "symbol": "TSLAB",
+   "slug": "tesla-tokenized-bstocks",
+   "contract_address": [
+    {
+     "contract_address": "0x5b1910eaad6450e50f816082aa078c41f10c292f",
+     "platform": {
+      "name": "BNB Smart Chain (BEP20)",
+      "coin": {
+       "id": "1839",
+       "name": "BNB",
+       "symbol": "BNB",
+       "slug": "bnb"
+      }
+     }
+    }
+   ]
+  },
+  "40215": {
+   "id": 40215,
+   "name": "NVIDIA Tokenized bStocks",
+   "symbol": "NVDAB",
+   "slug": "nvidia-tokenized-bstocks",
+   "contract_address": [
+    {
+     "contract_address": "0x02fca66c1d1afb4e2a7884261eb00f63598a7436",
+     "platform": {
+      "name": "BNB Smart Chain (BEP20)",
+      "coin": {
+       "id": "1839",
+       "name": "BNB",
+       "symbol": "BNB",
+       "slug": "bnb"
+      }
+     }
+    }
+   ]
+  },
+  "40605": {
+   "id": 40605,
+   "name": "NVIDIA Tokenized Stock (Reality)",
+   "symbol": "rNVDA",
+   "slug": "nvidia-tokenized-stock-reality",
+   "contract_address": [
+    {
+     "contract_address": "0x0a85b6ebe3c150a1979a65656e304033d62b1e12",
+     "platform": {
+      "name": "Arbitrum",
+      "coin": {
+       "id": "11841",
+       "name": "Arbitrum",
+       "symbol": "ARB",
+       "slug": "arbitrum"
+      }
+     }
+    }
+   ]
+  },
+  "40624": {
+   "id": 40624,
+   "name": "Tesla Tokenized Stock (Reality)",
+   "symbol": "rTSLA",
+   "slug": "tesla-tokenized-stock-reality",
+   "contract_address": [
+    {
+     "contract_address": "0xf912911c9c8d5131929c758e66e6dc54e65cf3ba",
+     "platform": {
+      "name": "Arbitrum",
+      "coin": {
+       "id": "11841",
+       "name": "Arbitrum",
+       "symbol": "ARB",
+       "slug": "arbitrum"
+      }
+     }
+    }
+   ]
+  },
+  "40650": {
+   "id": 40650,
+   "name": "Nebius Tokenized Stock (Reality)",
+   "symbol": "rNBIS",
+   "slug": "nebius-tokenized-stock-reality",
+   "contract_address": [
+    {
+     "contract_address": "0xb9ed8f34a0b5bf06ee9687a0208dcd708f38e633",
+     "platform": {
+      "name": "Arbitrum",
+      "coin": {
+       "id": "11841",
+       "name": "Arbitrum",
+       "symbol": "ARB",
+       "slug": "arbitrum"
+      }
+     }
+    }
+   ]
+  },
+  "40685": {
+   "id": 40685,
+   "name": "NVIDIA Tokenized Stock (Robinhood)",
+   "symbol": "NVDA",
+   "slug": "nvidia-tokenized-stock-robinhood",
+   "contract_address": [
+    {
+     "contract_address": "0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC",
+     "platform": {
+      "name": "Robinhood Chain",
+      "coin": {
+       "id": "40670",
+       "name": "Robinhood",
+       "symbol": "-",
+       "slug": "robinhood-placeholder"
+      }
+     }
+    }
+   ]
+  },
+  "40691": {
+   "id": 40691,
+   "name": "Tesla Tokenized Stock (Robinhood)",
+   "symbol": "TSLA",
+   "slug": "tesla-tokenized-stock-robinhood",
+   "contract_address": [
+    {
+     "contract_address": "0x322F0929c4625eD5bAd873c95208D54E1c003b2d",
+     "platform": {
+      "name": "Robinhood Chain",
+      "coin": {
+       "id": "40670",
+       "name": "Robinhood",
+       "symbol": "-",
+       "slug": "robinhood-placeholder"
+      }
+     }
+    }
+   ]
+  },
+  "40770": {
+   "id": 40770,
+   "name": "Nebius Group Tokenized Stock (Robinhood)",
+   "symbol": "NBIS",
+   "slug": "nebius-group-tokenized-stock-robinhood",
+   "contract_address": [
+    {
+     "contract_address": "0x9D9c6684F596F66a64C030B93A886D51Fd4D7931",
+     "platform": {
+      "name": "Robinhood Chain",
+      "coin": {
+       "id": "40670",
+       "name": "Robinhood",
+       "symbol": "-",
+       "slug": "robinhood-placeholder"
+      }
+     }
+    }
+   ]
+  },
+  "40797": {
+   "id": 40797,
+   "name": "Nebius Tokenized bStocks",
+   "symbol": "NBISB",
+   "slug": "nebius-tokenized-bstocks",
+   "contract_address": [
+    {
+     "contract_address": "0xe256bc2a4f5297f8ba6f043f180a46300ecbcbb1",
+     "platform": {
+      "name": "BNB Smart Chain (BEP20)",
+      "coin": {
+       "id": "1839",
+       "name": "BNB",
+       "symbol": "BNB",
+       "slug": "bnb"
+      }
+     }
+    }
+   ]
+  },
+  "40828": {
+   "id": 40828,
+   "name": "BNB Standard Corporation (Derivatives)",
+   "symbol": "BNC",
+   "slug": "bnb-standard-corporation-derivatives",
+   "contract_address": []
+  },
+  "41481": {
+   "id": 41481,
+   "name": "Wrapped Nebius Tokenized Stock (xStock)",
+   "symbol": "wNBISx",
+   "slug": "wrapped-nebius-tokenized-stock-xstock",
+   "contract_address": [
+    {
+     "contract_address": "0x43A7B7acfaE969b0682E56142B52E63E07D59b7d",
+     "platform": {
+      "name": "X Layer",
+      "coin": {
+       "id": "3897",
+       "name": "OKB",
+       "symbol": "OKB",
+       "slug": "okb"
+      }
+     }
+    }
+   ]
+  },
+  "42290": {
+   "id": 42290,
+   "name": "BNB Standard Corporation Tokenized bStocks",
+   "symbol": "BNCB",
+   "slug": "bnb-standard-corporation-tokenized-bstocks",
+   "contract_address": [
+    {
+     "contract_address": "0x4902c5ebc598265ed2212b559b042de8a5eeec3f",
+     "platform": {
+      "name": "BNB Smart Chain (BEP20)",
+      "coin": {
+       "id": "1839",
+       "name": "BNB",
+       "symbol": "BNB",
+       "slug": "bnb"
+      }
+     }
+    }
+   ]
+  },
+  "42461": {
+   "id": 42461,
+   "name": "NVIDIA Corporation Tokenized Stock (Coinbase)",
+   "symbol": "NVDAc",
+   "slug": "nvidia-corporation-tokenized-stock-coinbase",
+   "contract_address": [
+    {
+     "contract_address": "0xb20000000000000000000078ee7ce2fE4908108C",
+     "platform": {
+      "name": "Base",
+      "coin": {
+       "id": "27716",
+       "name": "Base",
+       "symbol": "-",
+       "slug": "base"
+      }
+     }
+    }
+   ]
+  },
+  "42490": {
+   "id": 42490,
+   "name": "Tesla Inc. Tokenized Stock (Coinbase)",
+   "symbol": "TSLAc",
+   "slug": "tesla-inc-tokenized-stock-coinbase",
+   "contract_address": [
+    {
+     "contract_address": "0xb2000000000000000000001e800a7f5189430cD0",
+     "platform": {
+      "name": "Base",
+      "coin": {
+       "id": "27716",
+       "name": "Base",
+       "symbol": "-",
+       "slug": "base"
+      }
+     }
+    }
+   ]
+  }
+ },
+ "status": {
+  "timestamp": "2026-12-02T16:45:25.404Z",
+  "error_code": 0,
+  "error_message": null,
+  "elapsed": 23,
+  "credit_count": 1,
+  "notice": null
+ }
+}

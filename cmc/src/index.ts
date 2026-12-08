@@ -1,5 +1,5 @@
 export { createCmcClient, CmcError, CMC_BASE_URL } from "./cmc.ts";
-export type { CmcClient, RwaAssetQuote, RwaToken, CryptoInfoData } from "./cmc.ts";
+export type { CmcClient, RwaAssetQuote, RwaToken, CryptoInfoData, RwaListedAsset, RwaAssetsListParams } from "./cmc.ts";
 export { chainForPlatform, USDC } from "./chains.ts";
 export type { ChainKind, ChainInfo } from "./chains.ts";
 export { groupWrappers } from "./wrappers.ts";
@@ -26,3 +26,5 @@ export { buildWrapperScreen, rowKey } from "./view.ts";
 export type { WrapperScreen, RowView, FoldedRowView, Badge, BuyState, NoBestReason } from "./view.ts";
 export { loadWrapperScreen } from "./screen.ts";
 export type { LoadScreenOptions } from "./screen.ts";
+export { listPickableStocks, findStock, isQuotable } from "./stocks.ts";
+export type { PickableStock, StockList, ListStocksOptions } from "./stocks.ts";

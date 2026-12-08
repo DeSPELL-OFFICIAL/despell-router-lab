@@ -169,3 +169,19 @@ test("the premium band and tie width are passed through and checked", async () =
   await assert.rejects(compareWrappers({ cmc: cmcFixtures(), quoter, symbol: "NVDA", maxPremiumPct: 25 }), /maxPremiumPct/);
   await assert.rejects(compareWrappers({ cmc: cmcFixtures(), quoter, symbol: "NVDA", tieUsd: -1 }), /tieUsd/);
 });
+
+test("with rwaId, quotes are asked for by id and the asset must carry that id", async () => {
+  const f = fakeFetch({
+    "/v5/real-world-assets/quotes/latest": { body: rwaQuotesNvda() },
+    "/v2/cryptocurrency/info": { body: cryptoInfoNvda() },
+  });
+  const cmc = createCmcClient({ apiKey: "test-key-not-real", fetch: f.fetch });
+  const { quoter } = fakeQuoter();
+  const result = await compareWrappers({ cmc, quoter, symbol: "NVDA", rwaId: 2 });
+  assert.equal(result.asset.rwaId, 2);
+  assert.equal(f.seen[0]!.url.searchParams.get("rwa_id"), "2");
+  assert.equal(f.seen[0]!.url.searchParams.get("symbol"), null);
+
+  // Same ticker, other id: not the asset that was picked.
+  await assert.rejects(compareWrappers({ cmc, quoter, symbol: "NVDA", rwaId: 999 }), /id 999 and symbol NVDA/);
+});

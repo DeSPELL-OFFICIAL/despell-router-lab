@@ -13,6 +13,11 @@ export interface CompareOptions {
   quoter: RouteQuoter;
   /** RWA ticker, for example "NVDA". */
   symbol: string;
+  /**
+   * CMC's id for the asset. When given, quotes are asked for by id and the
+   * asset must have this id, so two assets sharing a ticker cannot be mixed up.
+   */
+  rwaId?: number;
   spendUsd?: number;
   /**
    * Price of the underlying stock. Defaults to CMC's average tokenized price,
@@ -62,12 +67,15 @@ export async function compareWrappers(opts: CompareOptions): Promise<CompareResu
   }
   const now = opts.now ?? (() => new Date());
 
-  const quotes = await opts.cmc.rwaQuotesLatest({ symbol: opts.symbol });
+  const quotes = await opts.cmc.rwaQuotesLatest(opts.rwaId != null ? { rwaId: opts.rwaId } : { symbol: opts.symbol });
   const wanted = opts.symbol.toUpperCase();
-  const asset = quotes.data.rwa_assets.find((a) => a.symbol.toUpperCase() === wanted);
+  const asset = quotes.data.rwa_assets.find((a) =>
+    opts.rwaId != null ? a.rwa_id === opts.rwaId && a.symbol.toUpperCase() === wanted : a.symbol.toUpperCase() === wanted,
+  );
   if (!asset) {
     const got = quotes.data.rwa_assets.map((a) => a.symbol).join(", ") || "nothing";
-    throw new Error(`CoinMarketCap has no RWA asset with symbol ${opts.symbol} (got ${got})`);
+    const which = opts.rwaId != null ? `id ${opts.rwaId} and symbol ${opts.symbol}` : `symbol ${opts.symbol}`;
+    throw new Error(`CoinMarketCap has no RWA asset with ${which} (got ${got})`);
   }
   const tokens = asset.tokens ?? [];
   if (tokens.length === 0) throw new Error(`${asset.symbol} has no tokenized wrappers on CoinMarketCap`);

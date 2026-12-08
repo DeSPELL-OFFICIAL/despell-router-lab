@@ -77,13 +77,15 @@ describe("WrapperList", () => {
     expect(html).not.toContain("Measure again");
   });
 
-  it("names the price source, times and where buy links open", () => {
+  it("names the price source, times, and where Buy and the DeSpell link go", () => {
     const html = render(screen([row("NVDAX", 196, { badges: ["best"] })]));
     expect(html).toContain("Prices CoinMarketCap RWA");
     expect(html).toContain("CMC average tokenized price");
     expect(html).toContain("17:35:11 UTC");
     expect(html).toContain("17:35:24 UTC");
-    expect(html).toContain("app.despell.io (production: signing there buys the real token)");
+    expect(html.replace(/<!-- -->/g, "")).toContain(
+      "Buy opens a card on this page, quoted for your wallet and simulated before you sign. Open in DeSpell, the other way, goes to app.despell.io (production: signing there buys the real token).",
+    );
     expect(render(screen([row("NVDAX", 196)]), false)).toContain("test.despell.io (not production: a test deployment)");
   });
 
@@ -109,5 +111,33 @@ describe("WrapperList rows", () => {
       ["8453:Best", true],
       ["56:Other", false],
     ]);
+  });
+});
+
+describe("WrapperList for the picked stock", () => {
+  it("measures the same stock again, not the default one", () => {
+    const s = screen([row("TSLAx", 1)], { asset: { rwaId: 14, symbol: "TSLA", name: "Tesla, Inc." }, noBest: "incomplete", incomplete: 1, folded: [] });
+    const html = render(s);
+    expect(html).toContain('href="/cmc?symbol=TSLA"');
+    expect(html).toContain("Tesla, Inc. tokenized stock");
+    expect(html).not.toMatch(/NVDA|Nvidia/i);
+  });
+
+  it("says the ranking quotes use a placeholder address and a buy is quoted for the visitor", () => {
+    const html = render(screen([row("NVDAX", 196)]));
+    expect(html).toMatch(/data-placeholder[^>]*>The ranking quotes are asked for a placeholder sender address \(0x…dEaD\), only to compare routes\. A buy is quoted again for your own wallet\./);
+  });
+
+  it("shows what the measurement cost when given", () => {
+    const html = renderToStaticMarkup(
+      <WrapperList
+        screen={screen([row("NVDAX", 196)])}
+        connectorHost="app.despell.io"
+        production
+        cost={{ cmcCalls: 2, cmcCredits: 2, lifiQuotes: 13 }}
+      />,
+    );
+    expect(html.replace(/<!-- -->/g, "")).toContain("This measurement: 2 CoinMarketCap calls (2 credits) and 13 LI.FI quotes");
+    expect(render(screen([row("NVDAX", 196)]))).not.toContain("data-cost");
   });
 });

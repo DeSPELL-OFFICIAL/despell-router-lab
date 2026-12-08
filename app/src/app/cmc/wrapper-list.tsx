@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { FoldedRowView, NoBestReason, RowView, WrapperScreen } from "@despell-lab/cmc";
+import type { MeasureCost } from "@/lib/cmc-screen";
 import { BuyButton } from "./buy-button";
 import { TokenMark } from "./token-mark";
 
@@ -110,9 +111,14 @@ type ListProps = {
   production: boolean;
   /** While quotes keep failing the same screen is kept until this time; reloading before then shows it again. */
   backingOffUntil?: string | null;
+  /** What measuring this screen cost; the same screen is shown again for a few minutes. */
+  cost?: MeasureCost | null;
 };
 
-export function WrapperList({ screen, connectorHost, production, backingOffUntil = null }: ListProps) {
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+export function WrapperList({ screen, connectorHost, production, backingOffUntil = null, cost = null }: ListProps) {
+  const again = { pathname: "/cmc", query: { symbol: screen.asset.symbol } } as const;
   return (
     <section className="ds-card cmc-card" aria-label={`${screen.asset.name} tokenized wrappers`}>
       <div className="ds-card-head">
@@ -134,7 +140,7 @@ export function WrapperList({ screen, connectorHost, production, backingOffUntil
                 Next measurement after {timeUtc(backingOffUntil)}
               </span>
             ) : (
-              <Link href="/cmc" className="ds-sum-toggle" prefetch={false}>
+              <Link href={again} className="ds-sum-toggle" prefetch={false}>
                 Measure again
               </Link>
             )}
@@ -167,8 +173,18 @@ export function WrapperList({ screen, connectorHost, production, backingOffUntil
         Prices CoinMarketCap RWA · reference {usd(screen.referencePriceUsd)} = CMC average tokenized price · as of {timeUtc(screen.pricesAsOf)} ·
         routes LI.FI at {timeUtc(screen.quotedAt)}
       </p>
+      <p className="ds-footline cmc-source" data-placeholder>
+        The ranking quotes are asked for a placeholder sender address (0x…dEaD), only to compare routes. A buy is quoted again for your own wallet.
+      </p>
+      {cost && (
+        <p className="ds-footline cmc-source" data-cost>
+          This measurement: {plural(cost.cmcCalls, "CoinMarketCap call")} ({plural(cost.cmcCredits, "credit")}) and {plural(cost.lifiQuotes, "LI.FI quote")},
+          reused for a few minutes.
+        </p>
+      )}
       <p className="ds-footline cmc-source" data-connector>
-        Buy links open in DeSpell on {connectorHost}
+        Buy opens a card on this page, quoted for your wallet and simulated before you sign. Open in DeSpell, the other way, goes to{" "}
+        {connectorHost}
         {production ? " (production: signing there buys the real token)" : " (not production: a test deployment)"}.
       </p>
     </section>

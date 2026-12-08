@@ -1,0 +1,363 @@
+{
+ "data": {
+  "rwa_assets": [
+   {
+    "name": "Nvidia Corp",
+    "symbol": "NVDA",
+    "slug": "nvidia",
+    "quotes": [
+     {
+      "symbol": "USD",
+      "crypto_id": 2781,
+      "average_tokenized_price": 151.4547671758264,
+      "tokenized_market_cap": 423114406.2487823,
+      "tokenized_volume_24h": 167063580.10651165,
+      "last_updated": "2026-12-02T16:44:02.000Z"
+     }
+    ],
+    "rwa_id": 2,
+    "asset_type": "stock",
+    "rwa_rank": 3,
+    "has_tokens": true,
+    "average_tokenized_price": 151.4547671758264,
+    "tokenized_market_cap": 423114406.2487823,
+    "tokenized_volume_24h": 167063580.10651165,
+    "last_updated": "2026-12-02T16:45:12.884Z",
+    "tokens": [
+     {
+      "symbol": "NVDAX",
+      "name": "NVIDIA tokenized stock (xStock)",
+      "price": 151.65915448458233,
+      "crypto_id": 36992,
+      "issuer_id": "6878977dcbbf471de3366e85",
+      "issuer_name": "Backed Assets",
+      "market_cap": 137076740.49470848,
+      "volume_24h": 32256956.665868275
+     },
+     {
+      "symbol": "NVDA.D",
+      "name": "NVIDIA tokenized stock (Dinari)",
+      "price": null,
+      "crypto_id": 28616,
+      "issuer_id": "688c6172abae9b5b9fb30359",
+      "issuer_name": "Dinari Assets",
+      "market_cap": null,
+      "volume_24h": null
+     },
+     {
+      "symbol": "NVDAon",
+      "name": "NVIDIA Tokenized Stock (Ondo)",
+      "price": 151.47809786060216,
+      "crypto_id": 38093,
+      "issuer_id": "688ca4ccabae9b5b9fb3167a",
+      "issuer_name": "Ondo Assets",
+      "market_cap": 35436408.24764544,
+      "volume_24h": 7353241.754773516
+     },
+     {
+      "symbol": "NVDA",
+      "name": "NVIDIA (Derivatives)",
+      "price": 151.5740442875698,
+      "crypto_id": 38153,
+      "issuer_id": "695e11f774b54210f3b95dc3",
+      "issuer_name": "NA (Derivatives)",
+      "market_cap": 0,
+      "volume_24h": 0
+     },
+     {
+      "symbol": "NVDAB",
+      "name": "NVIDIA Tokenized bStocks",
+      "price": 151.46820403916257,
+      "crypto_id": 40215,
+      "issuer_id": "6a2aed5097c45356b1a5f710",
+      "issuer_name": "bStocks",
+      "market_cap": 203150359.84499687,
+      "volume_24h": 55249712.83266887
+     },
+     {
+      "symbol": "rNVDA",
+      "name": "NVIDIA Tokenized Stock (Reality)",
+      "price": 151.08452846800688,
+      "crypto_id": 40605,
+      "issuer_id": "6a43600c282e7240b76c8bbb",
+      "issuer_name": "Reality",
+      "market_cap": 13646687.686825046,
+      "volume_24h": 5730117.455459643
+     },
+     {
+      "symbol": "NVDA",
+      "name": "NVIDIA Tokenized Stock (Robinhood)",
+      "price": 151.54549758716388,
+      "crypto_id": 40685,
+      "issuer_id": "6a465832fbe3004b1a0ea2dd",
+      "issuer_name": "Robinhood",
+      "market_cap": 20450957.18695607,
+      "volume_24h": 24006781.70221729
+     },
+     {
+      "symbol": "WNVDAX",
+      "name": "Wrapped NVIDIA Tokenized stock (xStock)",
+      "price": 151.88476937850893,
+      "crypto_id": 37270,
+      "issuer_id": "6878977dcbbf471de3366e85",
+      "issuer_name": "Backed Assets",
+      "market_cap": 2479755.0949118347,
+      "volume_24h": 1938656.7908077736
+     },
+     {
+      "symbol": "NVDAc",
+      "name": "NVIDIA Corporation Tokenized Stock (Coinbase)",
+      "price": 151.2939976289376,
+      "crypto_id": 42461,
+      "issuer_id": "6a72fe7072996604d45c6733",
+      "issuer_name": "Coinbase",
+      "market_cap": 10926339.197821328,
+      "volume_24h": 40484423.71244801
+     }
+    ]
+   },
+   {
+    "name": "Tesla, Inc.",
+    "symbol": "TSLA",
+    "slug": "tesla",
+    "quotes": [
+     {
+      "symbol": "USD",
+      "crypto_id": 2781,
+      "average_tokenized_price": 422.26640722640644,
+      "tokenized_market_cap": 124377891.68227649,
+      "tokenized_volume_24h": 39502333.46103446,
+      "last_updated": "2026-12-02T16:44:02.000Z"
+     }
+    ],
+    "rwa_id": 14,
+    "asset_type": "stock",
+    "rwa_rank": 10,
+    "has_tokens": true,
+    "average_tokenized_price": 422.26640722640644,
+    "tokenized_market_cap": 124377891.68227649,
+    "tokenized_volume_24h": 39502333.46103446,
+    "last_updated": "2026-12-02T16:45:12.864Z",
+    "tokens": [
+     {
+      "symbol": "TSLAX",
+      "name": "Tesla tokenized stock (xStock)",
+      "price": 422.4718801564832,
+      "crypto_id": 37004,
+      "issuer_id": "6878977dcbbf471de3366e85",
+      "issuer_name": "Backed Assets",
+      "market_cap": 71005196.02846675,
+      "volume_24h": 14278340.471022405
+     },
+     {
+      "symbol": "TSLA.D",
+      "name": "TSLA tokenized stock (Dinari)",
+      "price": null,
+      "crypto_id": 28626,
+      "issuer_id": "688c6172abae9b5b9fb30359",
+      "issuer_name": "Dinari Assets",
+      "market_cap": null,
+      "volume_24h": null
+     },
+     {
+      "symbol": "TSLAon",
+      "name": "Tesla Tokenized Stock (Ondo)",
+      "price": 422.58924086046125,
+      "crypto_id": 38029,
+      "issuer_id": "688ca4ccabae9b5b9fb3167a",
+      "issuer_name": "Ondo Assets",
+      "market_cap": 25248056.14568463,
+      "volume_24h": 8336527.300473227
+     },
+     {
+      "symbol": "TSLA",
+      "name": "Tesla (Derivatives)",
+      "price": 422.41316764510583,
+      "crypto_id": 38152,
+      "issuer_id": "695e11f774b54210f3b95dc3",
+      "issuer_name": "NA (Derivatives)",
+      "market_cap": 0,
+      "volume_24h": 0
+     },
+     {
+      "symbol": "TSLA",
+      "name": "Tesla Tokenized Stock (Hyperliquid)",
+      "price": 1448.7608951006969,
+      "crypto_id": 39618,
+      "issuer_id": "699ed38db54c9320b15928e3",
+      "issuer_name": "Hyperliquid Assets",
+      "market_cap": 29280.196558041585,
+      "volume_24h": 0
+     },
+     {
+      "symbol": "TSLAB",
+      "name": "Tesla Tokenized bStocks",
+      "price": 422.4693868489721,
+      "crypto_id": 40214,
+      "issuer_id": "6a2aed5097c45356b1a5f710",
+      "issuer_name": "bStocks",
+      "market_cap": 17118288.37554796,
+      "volume_24h": 7192923.551276723
+     },
+     {
+      "symbol": "rTSLA",
+      "name": "Tesla Tokenized Stock (Reality)",
+      "price": 422.12180281429517,
+      "crypto_id": 40624,
+      "issuer_id": "6a43600c282e7240b76c8bbb",
+      "issuer_name": "Reality",
+      "market_cap": 2902205.4016641695,
+      "volume_24h": 171152.36546940828
+     },
+     {
+      "symbol": "TSLA",
+      "name": "Tesla Tokenized Stock (Robinhood)",
+      "price": 422.40997330990825,
+      "crypto_id": 40691,
+      "issuer_id": "6a465832fbe3004b1a0ea2dd",
+      "issuer_name": "Robinhood",
+      "market_cap": 4431603.914168173,
+      "volume_24h": 2835030.038576143
+     },
+     {
+      "symbol": "WTSLAX",
+      "name": "Wrapped Tesla Tokenized stock (xStock)",
+      "price": 422.56086802674804,
+      "crypto_id": 37227,
+      "issuer_id": "6878977dcbbf471de3366e85",
+      "issuer_name": "Backed Assets",
+      "market_cap": 1053417.3966156817,
+      "volume_24h": 489738.1010490886
+     },
+     {
+      "symbol": "TSLAc",
+      "name": "Tesla Inc. Tokenized Stock (Coinbase)",
+      "price": 421.2587826182052,
+      "crypto_id": 42490,
+      "issuer_id": "6a72fe7072996604d45c6733",
+      "issuer_name": "Coinbase",
+      "market_cap": 2605960.2110459227,
+      "volume_24h": 6195578.84290996
+     }
+    ]
+   },
+   {
+    "name": "Nebius Group N.V.",
+    "symbol": "NBIS",
+    "slug": "nebius-group-n-v",
+    "quotes": [
+     {
+      "symbol": "USD",
+      "crypto_id": 2781,
+      "average_tokenized_price": 99.98807169463825,
+      "tokenized_market_cap": 43687943.381545134,
+      "tokenized_volume_24h": 9788484.35739996,
+      "last_updated": "2026-12-02T16:44:02.000Z"
+     }
+    ],
+    "rwa_id": 254,
+    "asset_type": "stock",
+    "rwa_rank": 467,
+    "has_tokens": true,
+    "average_tokenized_price": 99.98807169463825,
+    "tokenized_market_cap": 43687943.381545134,
+    "tokenized_volume_24h": 9788484.35739996,
+    "last_updated": "2026-12-02T16:45:12.857Z",
+    "tokens": [
+     {
+      "symbol": "rNBIS",
+      "name": "Nebius Tokenized Stock (Reality)",
+      "price": 99.917341362725,
+      "crypto_id": 40650,
+      "issuer_id": "6a43600c282e7240b76c8bbb",
+      "issuer_name": "Reality",
+      "market_cap": 1047795.1004816677,
+      "volume_24h": 367717.84037794126
+     },
+     {
+      "symbol": "NBIS",
+      "name": "Nebius Group Tokenized Stock (Robinhood)",
+      "price": 100.87955621484299,
+      "crypto_id": 40770,
+      "issuer_id": "6a465832fbe3004b1a0ea2dd",
+      "issuer_name": "Robinhood",
+      "market_cap": 310290.9085659127,
+      "volume_24h": 20882.497004413046
+     },
+     {
+      "symbol": "NBISB",
+      "name": "Nebius Tokenized bStocks",
+      "price": 99.95214681176357,
+      "crypto_id": 40797,
+      "issuer_id": "6a2aed5097c45356b1a5f710",
+      "issuer_name": "bStocks",
+      "market_cap": 42314315.79308648,
+      "volume_24h": 9365483.931126796
+     },
+     {
+      "symbol": "wNBISx",
+      "name": "Wrapped Nebius Tokenized Stock (xStock)",
+      "price": null,
+      "crypto_id": 41481,
+      "issuer_id": "6878977dcbbf471de3366e85",
+      "issuer_name": "Backed Assets",
+      "market_cap": 0,
+      "volume_24h": 0
+     }
+    ]
+   },
+   {
+    "name": "CEA Industries Inc.",
+    "symbol": "BNC",
+    "slug": "cea-industries-inc",
+    "quotes": [
+     {
+      "symbol": "USD",
+      "crypto_id": 2781,
+      "average_tokenized_price": 3.0519522113557147,
+      "tokenized_market_cap": 25250551.989222314,
+      "tokenized_volume_24h": 12227404.82439702,
+      "last_updated": "2026-12-02T16:44:02.000Z"
+     }
+    ],
+    "rwa_id": 3066,
+    "asset_type": "stock",
+    "rwa_rank": 3677,
+    "has_tokens": true,
+    "average_tokenized_price": 3.0519522113557147,
+    "tokenized_market_cap": 25250551.989222314,
+    "tokenized_volume_24h": 12227404.82439702,
+    "last_updated": "2026-12-02T16:45:12.819Z",
+    "tokens": [
+     {
+      "symbol": "BNC",
+      "name": "BNB Standard Corporation (Derivatives)",
+      "price": 3.0463458749037216,
+      "crypto_id": 40828,
+      "issuer_id": "695e11f774b54210f3b95dc3",
+      "issuer_name": "NA (Derivatives)",
+      "market_cap": 0,
+      "volume_24h": 0
+     },
+     {
+      "symbol": "BNCB",
+      "name": "BNB Standard Corporation Tokenized bStocks",
+      "price": 3.0519522113557147,
+      "crypto_id": 42290,
+      "issuer_id": "6a2aed5097c45356b1a5f710",
+      "issuer_name": "bStocks",
+      "market_cap": 25250551.989222314,
+      "volume_24h": 12227312.206453513
+     }
+    ]
+   }
+  ]
+ },
+ "status": {
+  "timestamp": "2026-12-02T16:45:24.820Z",
+  "error_code": "0",
+  "error_message": "",
+  "elapsed": 7,
+  "credit_count": 1
+ }
+}
