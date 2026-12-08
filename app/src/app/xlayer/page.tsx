@@ -1,40 +1,32 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { XLayerCardDemo } from "@/components/circuit/xlayer-card-demo";
+import { XLayerSwap } from "@/components/circuit/xlayer-swap";
 import { getContest } from "@/lib/contests";
+import { SEEDED_POOL } from "@/lib/circuit/live-judgment";
 import { circuitPageHref } from "@/lib/circuit/links";
 import { isOpen } from "@/lib/open-tracks";
-import { GIWA_SEPOLIA } from "@/lib/swap/chains";
 
 export const metadata: Metadata = isOpen("xlayer") ? { title: "X Layer TapeOut" } : {};
 
-export default async function Page(props: PageProps<"/xlayer">) {
+export default function Page() {
   if (!isOpen("xlayer")) notFound();
   const c = getContest("xlayer");
-  const demoMismatch = (await props.searchParams).demo === "mismatch";
   return (
     <main className="lab-main">
       <div style={{ display: "grid", gap: 12 }}>
         <p className="lab-eyebrow">{c.hackathon}</p>
         <h1 className="lab-h1">{c.pitch}</h1>
         <p className="lab-lede">
-          Before the GIWA Sepolia card below can be signed, it asks the circuit on X Layer for its judgment of the pool the trade goes through, and compares it with the
-          server&apos;s. If they differ, the card stops. The server&apos;s judgment here is a recorded sample; the router&apos;s past judgments are replayed through the circuit separately.{" "}
-          <Link href={circuitPageHref(GIWA_SEPOLIA.pool.address, demoMismatch)}>See the pool&apos;s circuit</Link>.
+          Swap USD₮0 for OKB on X Layer mainnet with your own wallet, through the Uniswap v3 {SEEDED_POOL.label.split(" · ")[0]} pool. Before the card can be signed, and
+          again right before each transaction, this page reads that pool on X Layer: its code, owner, fee and reserves, and a buy and sell run as a call that sends
+          nothing. What it reads becomes the 27 input pins of the router&apos;s pool judgment circuit, and the circuit taped out on X Layer judges them. The card holds
+          when that judgment closes the pool&apos;s lane or blocks it, when it differs from the rule&apos;s, when part of the pool could not be read, or when X Layer
+          cannot be reached. <Link href={circuitPageHref(SEEDED_POOL.card.pool)}>See the live pins</Link>.
         </p>
-        {demoMismatch ? (
-          <p className="lab-demo-note" role="note">
-            Demo: the server&apos;s judgment of this pool is altered on purpose, to show what a mismatch does.{" "}
-            <Link href="/xlayer">Back to the real one</Link>.
-          </p>
-        ) : (
-          <p className="lab-note">
-            <Link href="/xlayer?demo=mismatch">Show a mismatch</Link> (alters the server&apos;s judgment on this page only; it can only stop the card).
-          </p>
-        )}
+        <p className="lab-note">Real funds: 1, 5 or 20 USD₮0 per swap, and a little OKB for gas.</p>
       </div>
-      <XLayerCardDemo demoMismatch={demoMismatch} />
+      <XLayerSwap />
     </main>
   );
 }

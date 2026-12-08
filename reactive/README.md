@@ -6,13 +6,13 @@ Base Sepolia, about a second later. The lab's swap card reads the mark and quote
 
 | For judges | |
 | --- | --- |
-| The loop | `FeeUpdated` from our hook on Base Sepolia → `PoolReflex.react()` on Reactive Lasna → callback → `PoolGuard.mark()` on Base Sepolia |
-| Contracts | `PoolReflex` on Reactive Lasna (5318007): [`0x321dB6a8b9eB320c761a8f801FE4757e60f2484A`](https://lasna.reactscan.net/address/0x321dB6a8b9eB320c761a8f801FE4757e60f2484A) <br> `PoolGuard` on Base Sepolia (84532): [`0xcF269776640D3D19C9c515f3eEAF1DaD53d88378`](https://sepolia.basescan.org/address/0xcF269776640D3D19C9c515f3eEAF1DaD53d88378) <br> `DynamicFeeHook` on Base Sepolia, the event's origin: [`0x18813Bc0B1954490e751e6800Ae5E9d8C5D09000`](https://sepolia.basescan.org/address/0x18813Bc0B1954490e751e6800Ae5E9d8C5D09000) |
-| One full loop | fee 0.05% → 10%: [`0x29ade921…b918`](https://sepolia.basescan.org/tx/0x29ade9215a7047a55b12ef0dc95be6e9e3460c4da2ccc24580c159a414bdb918) (Base Sepolia) → reaction [`0x62d7f9b2…5da5`](https://lasna.reactscan.net/tx/0x62d7f9b24a8b7fe73bc616dba6a21b3732e00834745e2f29fe4669d3e8095da5) (Lasna) → mark [`0xc543b11f…b65c`](https://sepolia.basescan.org/tx/0xc543b11fa9b2a632d4fe88d5d3764f8056d694a65e0ee02e4bff9aa51330b65c) (Base Sepolia), 1 s and 5 blocks after the change. All 14 loops: [Measured latency](#measured-latency) |
-| Latency | 14 of 14 fee changes marked. Median 1 s by block timestamps, 6.5 Base Sepolia blocks (≈ 1.3 s at 200 ms a block); slowest 2 s, 10 blocks |
-| How it was measured | `reflex/scripts/measure.mjs` changes the fee, waits for PoolGuard's `Marked` event, and takes the mark's block against the change's block: the timestamp gap in whole seconds and the block gap. Every run's three transactions are kept in [`deployments/reflex-latency-base-sepolia.json`](deployments/reflex-latency-base-sepolia.json). [Run it yourself](#measure-it-yourself) |
-| What Reactive does | It is the only way a mark is written: PoolGuard accepts `mark` only from Reactive's callback proxy on behalf of PoolReflex, and the router's reflex table (which change narrows, which blocks) lives in PoolReflex |
-| Demo | The `/reactive` page of the lab app (`app/`): the swap card leaves a marked pool out with a "Left out" row and stops with no route when every pool is marked. [The route demo](#the-route-demo-2026-11-26) shows it on chain, [the demo video's loop](#the-demo-video-loop-2026-11-26) lists the transactions recorded in the first video, and [the live demo video](#the-live-demo-video-2026-11-27) those of the second, with a real swap |
+| The loop | Anyone opens a pool on `OpenFeeHook` (Base Sepolia) → its fee changes, `FeeUpdated` → `PoolReflexV2.react()` on Reactive Lasna → callback → `PoolGuardV2` marks the pool on Base Sepolia → `GuardedSwap` refuses a marked or unreported pool inside the swap. [The open platform](#the-open-platform-anyones-pool-marked-by-reactive-refused-in-the-swap) |
+| Contracts | `PoolReflexV2` on Reactive Lasna (5318007): [`0xe12796f87Eb19a575E90e77254eE487928afEf8F`](https://lasna.reactscan.net/address/0xe12796f87Eb19a575E90e77254eE487928afEf8F) <br> `OpenFeeHook` on Base Sepolia (84532), the event's origin: [`0x00Eb66e1030562CA0825eC0208778B0cc2822000`](https://sepolia.basescan.org/address/0x00Eb66e1030562CA0825eC0208778B0cc2822000) <br> `PoolGuardV2`, the marks: [`0xb59b9CF900e7fBd693A78EF493f918F01837d368`](https://sepolia.basescan.org/address/0xb59b9CF900e7fBd693A78EF493f918F01837d368) <br> `GuardedSwap`: [`0x7857fB081df93fB59C62e8bC782D75362760eb46`](https://sepolia.basescan.org/address/0x7857fB081df93fB59C62e8bC782D75362760eb46) <br> `PoolTester`: [`0x9F4F02CEf2Fd82754f4A3655B7b7092B5B1816C4`](https://sepolia.basescan.org/address/0x9F4F02CEf2Fd82754f4A3655B7b7092B5B1816C4) |
+| One full loop | Pool C, fee 0.05% → 10% (the demo video's run): [`0xf17b7694…0742`](https://sepolia.basescan.org/tx/0xf17b769434132411ebd1e1914e5212d3095de78bb2b229bacc6e1c62ad3c0742) (Base Sepolia) → reaction [`0x7e0025b5…e584`](https://lasna.reactscan.net/tx/0x7e0025b5719da756ce4bd6e904443a0c7ba244e7ddfd0ffd14b835797ba1e584) (Lasna) → mark [`0xa7dd6bb4…29e6`](https://sepolia.basescan.org/tx/0xa7dd6bb43b04f8218e660e8b60879a806211e79f14849c049c7a187edfc329e6) (Base Sepolia), 1.6 s and 8 blocks after the change. More loops: [Addresses and transactions](#addresses-and-transactions) |
+| Latency | 21 of 21 fee changes marked. Median 1.2 s, range 0.6–1.6 s, timed with Base Sepolia's block milliseconds (3–8 blocks, median 6) |
+| How it was measured | From the Base Sepolia block holding a pool's `FeeUpdated` to the Base Sepolia block holding Reactive's callback, matched by the origin transaction; both ends on one chain, one clock. `/reactive/proof` computes every row live from the chain. [Measured, and what it does not cover](#measured-and-what-it-does-not-cover) |
+| What Reactive does | Its callback writes the public mark any contract reads (`statusOf`, `isOpen`), not the pool's owner and not a server of ours; it keeps the mark after the fee goes back, and a pool reopens only through `PoolTester` once Reactive has reported the newest change |
+| Demo | Video (174.5 s, narrated): https://youtu.be/7fhm0Qw9BcQ <br> The lab app (`app/`): `/reactive` is an AI chat whose answers are written from chain reads and whose cards are signed in your wallet; `/reactive/buttons` does the same with buttons; `/reactive/proof` shows every change and its mark |
 
 Why it matters: the DeSpell router tightens a pool the moment the pool changes a setting, before any AI review. Today a
 server patrol does that and can take up to 60 seconds, long enough for a pool to raise its fee between a quote and a
@@ -307,6 +307,205 @@ its deployed bytecode can be rebuilt.
 | `scripts/loop-demo.mjs` | The loop a step per signal, for a screen recording: a pool's fee to 10% (marked), back to 0.05% (mark kept), reopen. `STEPS` picks pool A, pool B or both (both marked: no route); each pool's three steps run in that order, so a finished run leaves both open. Each run replaces its record (`OUT`), by default the first video's | Base Sepolia |
 | `scripts/chain.mjs` | The JSON-RPC reads, forge runs, reaction lookup and mark wait the three scripts above share | — |
 | `scripts/report.mjs` | Turns a measurement into `deployments/reflex-page.json` and this README's latency table (no key) | — |
+| `scripts/platform.mjs` | The platform's record, read only: waits for a mark, records refused swaps and test previews by `eth_call`, writes `deployments/platform-*.json` | both |
+
+## The open platform: anyone's pool, marked by Reactive, refused in the swap
+
+
+**Demo video (174.5 s, narrated):** https://youtu.be/7fhm0Qw9BcQ
+<!-- Uploaded version = v3-voice: DES-703/platform/video/des-703-platform-v3-voice.mp4, sha256 e0314083327c91da7a047b940bef45decb3641b6907cdc8f70707823faf5d01c. -->
+
+### The problem
+
+When an AI agent swaps for you, nobody is watching the screen. A Uniswap v4 pool with a dynamic fee can change that fee
+whenever its owner likes, including between the quote you were shown and the transaction you signed. The PoolManager
+emits no event when a dynamic fee changes, so nothing on-chain says "this pool just changed", and the DeSpell router's
+server patrol takes up to 60 seconds to tighten a changed pool.
+
+### Three layers
+
+Anyone opens an ETH/USDC pool on one hook, `OpenFeeHook`, and only the opener can change its fee. Every change is
+numbered and emits one `FeeUpdated(poolId, change, oldFee, newFee)`.
+
+1. **Reactive marks it, about a second later.** `PoolReflexV2` on Reactive Lasna subscribes once to the hook's
+   `FeeUpdated` (every pool, one subscription). For each change it asks for a callback, and `PoolGuardV2` on Base
+   Sepolia marks the pool as narrowed. Measured on testnet: 21 of 21 changes marked, median 1.2 s from the change's
+   block to the mark's block ([Measured](#measured-and-what-it-does-not-cover)).
+2. **GuardedSwap checks inside the transaction.** `GuardedSwap.swapExactIn` reads the mark in the swap's own
+   transaction and reverts `PoolNotOpen(poolId, status)` for a marked pool. A refused swap costs gas only; the coins stay
+   in the wallet.
+3. **A change nobody has reported yet is refused too.** GuardedSwap also compares the hook's change counter with the
+   newest change Reactive reported, and reverts `PoolChangeNotReported` while they differ. That covers the second
+   between a change and its mark, and keeps the pool shut if a mark never comes.
+
+Marks only tighten. Setting the fee back (10% → 0.05%) is one more change: Reactive reports it, PoolGuardV2 keeps the
+mark (`MarkKept`), and the pool stays narrowed. A new pool starts narrowed, because opening it is change 1.
+
+What Reactive adds, and what it does not: the same-block refusal in layer 3 needs no Reactive, since the hook counts its
+own changes. Reactive adds what comes after the change: a public mark any contract reads without knowing the hook,
+written by Reactive's callback and not by the pool's owner or by a server of ours; memory that outlasts the setting; a
+reopen door that needs Reactive's report of the newest change; and a "still" clock that runs on the arrival of
+Reactive's callbacks. Details: [`platform-interface.md` → What Reactive adds](platform-interface.md#what-reactive-adds-and-what-it-does-not).
+
+### Opening again: a test anyone can run
+
+There is no operator key in the normal path. `PoolTester.reopen(poolId)` reopens a narrowed pool for anyone who calls
+it, and only when all of these hold:
+
+- the hook opened the pool, and PoolGuardV2 has it narrowed (a blocked pool is the operator's);
+- the hook's newest change is the one Reactive reported (no callback still on its way, none lost);
+- 60 s have passed since the newest callback about the pool arrived (`stableSeconds`);
+- the fee is at most 1% (`maxFee`);
+- a 1 USDC → ETH → USDC round trip inside the same transaction fills both ways and loses at most 2.5% (`maxLossBps`).
+  The trial is reverted inside `PoolManager.unlock`, as V4Quoter does: it needs no funds and changes nothing.
+
+`PoolTester.preview(poolId)` (call it with `eth_call`) returns the same verdict and, when it is too early, the time to
+retry. On testnet the app's owner flow ran it twice for pool B: once after opening, once after the fee went back to
+0.05% ([transactions](#addresses-and-transactions)).
+
+### For other apps and agents
+
+Any contract, wallet or agent reads the same judgment, with no key and no fee:
+
+```solidity
+PoolGuardV2.statusOf(bytes32 poolId) returns (uint8)   // 0 open, 1 small cap, 2 narrowed, 3 blocked; unreported pools read 2
+PoolGuardV2.markOf(bytes32 poolId) returns (Mark)      // status, markedAt, lastChangeAt, change, originBlock, reason, originTx
+GuardedSwap.isOpen(bytes32 poolId) returns (bool open, uint8 status, uint64 change, uint64 reported)
+                                                       // open = status < 2 && change == reported
+GuardedSwap.swapExactIn(key, zeroForOne, amountIn, minOut, deadline)  // or just swap through it
+```
+
+```sh
+# Read-only, from any machine
+cast call 0xb59b9CF900e7fBd693A78EF493f918F01837d368 "statusOf(bytes32)(uint8)" <poolId> --rpc-url https://sepolia.base.org
+cast call 0x7857fB081df93fB59C62e8bC782D75362760eb46 "isOpen(bytes32)(bool,uint8,uint64,uint64)" <poolId> --rpc-url https://sepolia.base.org
+```
+
+Read on 2026-12-02 08:36 UTC: the first pool `0x831513a0…65ea70` returned `0` and `true 0 15 15`; pool B
+`0x49efff32…94acf2` returned `0` and `true 0 3 3`. `statusOf` alone can be stale while Reactive owes gas (no new mark
+lands); readers that need the newest state use `isOpen`, which also compares the change numbers. Every function, event
+and error: [`platform-interface.md`](platform-interface.md).
+
+### The AI chat: the model talks, the chain decides
+
+`/reactive` opens as one chat. "Swap 1 USDC to ETH" opens the signing card with the amount; "why was this pool blocked?"
+and "why was my swap cancelled?" read the mark, the change behind it, and the revert of the cancelled transaction;
+"open my pool" walks an owner through opening, liquidity, the test and a fee change, one card at a time.
+
+- The model picks which tool to call. The tools only read the chain; none of them can sign or send.
+- When a tool ran, the answer is written by the server from the values the tools read, whatever the model said
+  (`app/src/lib/reactive-chat/reply.ts`; the page says "written from these reads, not by the model").
+- When no tool ran, the model's words are shown only if they pass a check: no number, address, hash, pool name, state
+  or outcome, at most three sentences (`general.ts`). Otherwise the page says what the chat can do, and marks every such
+  answer as not read from the chain.
+- The card decodes what the wallet will sign and simulates it before the button turns on; GuardedSwap checks the
+  pool again inside the transaction. The model cannot reopen a pool, lift a mark or skip the check.
+- Without an LLM configured, or when its budget is spent, the chat says so and points to the Buttons page
+  (`/reactive/buttons`), which does every step with buttons.
+
+<!-- source: DES-805 README one-NN, nine-05..07; reactive-chat 25bb777 app/src/lib/reactive-chat/server.ts finalText,
+reply.ts and general.ts header comments (read 2026-12-02). -->
+
+### Measured, and what it does not cover
+
+**What:** from the Base Sepolia block holding a pool's `FeeUpdated` to the Base Sepolia block holding Reactive's
+callback (`Marked` or `MarkKept`), matched by the origin transaction, which both the Lasna `Reflex` and the guard's
+events carry as an indexed topic. Both ends are on one chain, so one clock times the whole loop.
+
+**How:** Base Sepolia makes a block every 200 ms, and its public node returns block times in milliseconds
+(`timestampMs` on blocks, `blockTimestampMs` on logs). `/reactive/proof` computes every row live from the chain, and
+[`deployments/platform-latency-base-sepolia.json`](deployments/platform-latency-base-sepolia.json) keeps the scripted
+run's three transactions per change.
+
+| Set | Changes | Marked | Median | Range | Blocks |
+| --- | ---: | ---: | ---: | --- | --- |
+| Scripted run, first pool (2026-12-02 02:22–02:31 UTC) | 15 | 15 | 1.2 s | 0.6–1.6 s | 3–8 |
+| App run, pool B: open, 10%, back to 0.05% (03:59–04:00 UTC) | 3 | 3 | 1.2 s | 0.8–1.4 s | 4–7 |
+| Recorded run (demo video), Pool C: open, 10%, back to 0.05% (09:35–09:37 UTC) | 3 | 3 | 1.2 s | 1.0–1.6 s | 5–8 |
+| All | 21 | 21 | 1.2 s | 0.6–1.6 s | 3–8, median 6 |
+
+The record file's own summary says median 1 s, max 2 s: it was written with the whole-second block `timestamp`, which
+rounds each end down. Change 3 reads 1 s and is 1.6 s (58.000 → 59.600); change 10 reads 2 s and is 1.2 s (84.800 →
+86.000). The millisecond figures are the ones to quote.
+
+**Not covered:**
+
+- The time before the change is in a block (wallet, mempool) and the app's polling.
+- The Lasna step by time. Lasna's timestamps are whole seconds and read 0 to 1 s *earlier* than the Base Sepolia block
+  of the same change, so the two clocks do not agree below a second. The reaction is shown by its transaction and block.
+- Changes that are not fee changes (liquidity removed, the price pushed). `minOut` and `PartialFill` protect the trader.
+- Testnet only. One public Lasna RPC node: when it is slow, the proof page shows "not read" for the reaction rather than
+  a guess.
+- The watch is paid per change (0.0002 ETH). On the measured day a callback cost PoolGuardV2 0.00000063–0.00000102 ETH
+  and a reaction cost PoolReflexV2 about 0.0130 lREACT; if Lasna's gas rises past what the fee covers, the starting fund
+  carries the difference ([The numbers](platform-interface.md#the-numbers), [Remaining risks](platform-interface.md#remaining-risks)).
+
+### Addresses and transactions
+
+Reactive **Lasna** (5318007), with Base Sepolia (84532) as origin and destination. Deployed 2026-12-02 from commit
+`031e6d3` of the contracts branch, merged to main in PR #72 (2026-12-04); code present at every address (read 2026-12-02 08:34 UTC).
+
+| Contract | Chain | Address |
+| --- | --- | --- |
+| PoolReflexV2 (reactive contract) | Lasna | [`0xe12796f87Eb19a575E90e77254eE487928afEf8F`](https://lasna.reactscan.net/address/0xe12796f87Eb19a575E90e77254eE487928afEf8F) |
+| OpenFeeHook (origin of `FeeUpdated`) | Base Sepolia | [`0x00Eb66e1030562CA0825eC0208778B0cc2822000`](https://sepolia.basescan.org/address/0x00Eb66e1030562CA0825eC0208778B0cc2822000) |
+| PoolGuardV2 (callback contract, the marks) | Base Sepolia | [`0xb59b9CF900e7fBd693A78EF493f918F01837d368`](https://sepolia.basescan.org/address/0xb59b9CF900e7fBd693A78EF493f918F01837d368) |
+| GuardedSwap | Base Sepolia | [`0x7857fB081df93fB59C62e8bC782D75362760eb46`](https://sepolia.basescan.org/address/0x7857fB081df93fB59C62e8bC782D75362760eb46) |
+| PoolTester | Base Sepolia | [`0x9F4F02CEf2Fd82754f4A3655B7b7092B5B1816C4`](https://sepolia.basescan.org/address/0x9F4F02CEf2Fd82754f4A3655B7b7092B5B1816C4) |
+| WatchTank | Base Sepolia | [`0xDd58cbb0d0B65F5115F14D958E0838543a59f64F`](https://sepolia.basescan.org/address/0xDd58cbb0d0B65F5115F14D958E0838543a59f64F) |
+
+Full loops (change on Base Sepolia → reaction on Lasna → mark on Base Sepolia), all status 1:
+
+| Loop | Change | Reaction | Mark | Time |
+| --- | --- | --- | --- | --- |
+| Pool C, 0.05% → 10% (demo video run) | [`0xf17b7694…0742`](https://sepolia.basescan.org/tx/0xf17b769434132411ebd1e1914e5212d3095de78bb2b229bacc6e1c62ad3c0742) | [`0x7e0025b5…e584`](https://lasna.reactscan.net/tx/0x7e0025b5719da756ce4bd6e904443a0c7ba244e7ddfd0ffd14b835797ba1e584) | [`0xa7dd6bb4…29e6`](https://sepolia.basescan.org/tx/0xa7dd6bb43b04f8218e660e8b60879a806211e79f14849c049c7a187edfc329e6) `Marked` | 1.6 s, 8 blocks |
+| Pool B, 0.05% → 10% (app) | [`0xe74d8556…6c2e`](https://sepolia.basescan.org/tx/0xe74d8556661e11f1c092548f6421c7b84cf3bde46557e231bfc37dbd1a456c2e) | [`0x7e495a42…d1f8`](https://lasna.reactscan.net/tx/0x7e495a42c9a8430b5f151ba22ad416c0d11883a0b8dfac39339f810cb124d1f8) | [`0x89761c56…c6c1`](https://sepolia.basescan.org/tx/0x89761c56217fea9ba780bc6cc5b5920825c1b81eb4525eb325195c41c423e6c1) `Marked` | 1.4 s, 7 blocks |
+| Pool B, 10% → 0.05% (app) | [`0xce5bab25…2946`](https://sepolia.basescan.org/tx/0xce5bab252b863381c9a113f54930d88f6839c21c8a0fd1552d3f97a0dbea2946) | [`0xcf3bdaa9…8ce2`](https://lasna.reactscan.net/tx/0xcf3bdaa9156d750439bc6ac98314a59fc34fe4b1a5b2b9027100da3871a58ce2) | [`0x3fcf2a71…f1c4`](https://sepolia.basescan.org/tx/0x3fcf2a71ee9ac9f23a11bae38f0ec03d2c204ff51c1b5cc758f21bc22950f1c4) `MarkKept` | 0.8 s, 4 blocks |
+| First pool, opened (change 1) | [`0xbb14e63b…5131`](https://sepolia.basescan.org/tx/0xbb14e63b88b9166008fcdf05c1eece9a37169be4ef4056d43bf34f5d75b85131) | [`0xad503d32…93e7`](https://lasna.reactscan.net/tx/0xad503d3241e21736a531e4cbf86baa1f29adf53f8eaa413d6dc00f5e4f1f93e7) | [`0x976cd4b4…9e37`](https://sepolia.basescan.org/tx/0x976cd4b428f60798cdca808edd3a032b4f90e38095aae3c3caad300de3cf9e37) `Marked` | 0.8 s, 4 blocks |
+| First pool, 0.05% → 10% | [`0xf94a1058…fc01`](https://sepolia.basescan.org/tx/0xf94a105853e61766964ca6d37ac7a08873e42a4283eaccac1625da3c34fcfc01) | [`0x072912a4…e151`](https://lasna.reactscan.net/tx/0x072912a4647abc6730dccb4f4e94cda1d1c56b56ff53f59034efbd48f9fde151) | [`0x84e79413…93aa`](https://sepolia.basescan.org/tx/0x84e794132cdceab88b2e59e0661ca52d1c9f68eb9b26ad1a89a7a8a872f993aa) `Marked` | 0.8 s, 4 blocks |
+| First pool, 10% → 0.05% | [`0xc00cb7d6…9c73`](https://sepolia.basescan.org/tx/0xc00cb7d672180d9cefaaa9526efdf097f012247f80eacafd55d3a5902aed9c73) | [`0xe1f987f6…e5da`](https://lasna.reactscan.net/tx/0xe1f987f6bfd0260caa57989917ecbfbf813e3c64de38247a7bc24c3cba93e5da) | [`0xec997b21…8025`](https://sepolia.basescan.org/tx/0xec997b21ff06ef5e11f228445fb2879b7783e04d0b16b74ee43a1834c3de8025) `MarkKept` | 1.6 s, 8 blocks |
+
+In the Pool C run, a 1 USDC swap sent into the marked pool reverted on chain with `PoolNotOpen(Pool C, 2)`: [`0xd18ab8bd…79b6`](https://sepolia.basescan.org/tx/0xd18ab8bdcf7f586245cc8236e9d934078c44d64368c8feadb73d5af1b3a179b6).
+GuardedSwap checks the mark before it takes any USDC, so the wallet's balance (0.516 USDC) did not come into it.
+
+The rest of pool B's run on testnet (the app's owner flow, signed by a test wallet):
+
+| Step | Transaction | Result |
+| --- | --- | --- |
+| Open pool B (watch fee 0.0002 ETH) | [`0xbc626b94…9406`](https://sepolia.basescan.org/tx/0xbc626b9421543214db80574035c2a5136433cd6a09fb6a7ef9b69aec69cb9406) | success; marked 1.2 s later ([`0x098d3291…459c`](https://sepolia.basescan.org/tx/0x098d329108c882daf56d4d937214933850c379fa0b471d88cd17950a3144459c)) |
+| Add 0.001 ETH of liquidity | [`0x2ec1df3d…d193`](https://sepolia.basescan.org/tx/0x2ec1df3d02707711cbb627028e822b52962d790f1829477ecece1a81823ad193) | success |
+| Pass the test → open | [`0xd9a2d94d…7fa8`](https://sepolia.basescan.org/tx/0xd9a2d94d6b758968ece084de0d668cf2c9c702d2e5d3a7571a4b34136ae97fa8) | success |
+| Swap 1 USDC into the marked pool | [`0xb8b19015…e66d`](https://sepolia.basescan.org/tx/0xb8b19015e7f00c58019fa1b495b4d68d6dbaa4e4dc6b57515d52d9c76cd4e66d) | reverted on purpose: `PoolNotOpen(pool B, 2)` (the same call at the block before returns `0x5b61d5ec…02`) |
+| Pass the test again → open | [`0x250c3788…0e17`](https://sepolia.basescan.org/tx/0x250c37889b2dd8a25e0140de76cc88626582f69e23751a7b36763da599d60e17) | success |
+
+All 15 loops of the first pool: [`deployments/platform-latency-base-sepolia.json`](deployments/platform-latency-base-sepolia.json).
+Deployment transactions, settings read back from the chains, and the first visit:
+[`deployments/platform-base-sepolia.json`](deployments/platform-base-sepolia.json).
+
+### Built during the event
+
+Dates are UTC, from `git log`.
+
+- This repository starts on 2026-11-25 (first commit 16:23). The first version of this folder (one owner, two test
+  pools, `DynamicFeeHook` / `PoolReflex` / `PoolGuard`) went in from 2026-11-25 18:08 and stays deployed as it is.
+- The platform version is new work from 2026-12-01: the `/reactive` page reopened on 2026-12-01 11:58, the platform
+  contracts from 2026-12-01 15:56, deployed to testnet on 2026-12-02 02:21, and the app and chat changes through
+  2026-12-02. Merged to main on 2026-12-04: the contracts in PR #72, the app in PR #73, the chat right after them.
+- The chat runs on code this repository built earlier for another hackathon, HashKey Chain Seoul (`hsk/` from
+  2026-11-30 07:45, `app/src/lib/hsk-chat/` from 2026-11-30 08:15): the model settings, the per-minute and daily
+  limits, the runner and the chat server. Here it is a dependency only; nothing under `hsk/` is part of this
+  submission. The Reactive tools, the server's answers and the check on the model's words (`app/src/lib/reactive-chat/`)
+  are new.
+- The DeSpell app itself is an existing private product. Its router's reflex table (which change narrows, which blocks)
+  is brought in as a specification, not as code.
+
+<!-- source for dates (local git, read 2026-12-02): 8b4f6e5 2026-11-26 01:23:47 +0900; 11ff8e3 2026-11-26 03:08:24 +0900;
+e673167 2026-11-30 16:45:27 +0900; 5273483 2026-11-30 17:15:47 +0900; 8a715c0 2026-12-01 20:58:49 +0900 (app/chat
+branches' first commit beyond main); ec7f8e0 2026-12-02 00:56:17 +0900 (contracts branch first); 01561e9 2026-12-02
+11:57:44 +0900 (contracts head, 10 commits); ed666ca 2026-12-02 17:13:58 +0900 (app head, 27 commits); 25bb777
+2026-12-02 16:29:38 +0900 (chat head, 46 commits; chat lacks ed666ca and 01561e9, so the merge joins three branches).
+OpenFeeHook deploy 0x81bb2133…ccdd at 2026-12-02 02:21:19 UTC (RPC). Event start 2026-11-05 is from the task file and
+is not restated in the README text. -->
 
 ## Build and test
 
@@ -317,8 +516,8 @@ FOUNDRY_PROFILE=fork forge test       # runs the scripts below against Uniswap's
 
 cd reflex
 forge test                            # PoolGuard and PoolReflex rules, and the whole loop with a stand-in system contract and proxy
-FOUNDRY_PROFILE=fork forge test       # the real hook on Base Sepolia, and Lasna's real system contract (needs network)
-node --test scripts/*.test.mjs        # the report builder
+FOUNDRY_PROFILE=fork forge test       # the real hook on Base Sepolia, Lasna's real system contract, and the platform on a Base Sepolia fork (needs network)
+node --test scripts/*.test.mjs        # the report builder and the platform record
 ```
 
 The root of this repository has no git submodules (other folders share it), so the dependency pins live in

@@ -11,6 +11,9 @@
   "scripts": {
     "build:circuit": "node scripts/build-circuit.ts",
     "check:circuit": "node scripts/build-circuit.ts --check",
+    "build:probe": "node scripts/build-probe.ts",
+    "check:probe": "node scripts/build-probe.ts --check",
+    "patrol": "node scripts/patrol.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/*.test.ts\""
   },

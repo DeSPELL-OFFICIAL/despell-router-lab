@@ -1,16 +1,17 @@
 /*
-  Which parts of the site are open. Only /hsk is shown for now; the rest of
+  Which parts of the site are open: /hsk, /reactive and /xlayer for now; the rest of
   the code stays in the repository and answers 404 (proxy.ts, and the first
   line of each closed page and server action).
 
-  To reopen a part, add its name to OPEN_TRACKS. Nothing else changes.
+  To reopen a part, add its name to OPEN_TRACKS, and move its paths from
+  closed to open in the tests (open-tracks, proxy, closed-tracks).
 */
 
 /** Every part of the site and the paths it owns, each with everything below it. "home" is the list at /. */
 export const TRACK_PATHS = {
   hsk: ["/hsk", "/api/hsk"],
   home: [],
-  reactive: ["/reactive"],
+  reactive: ["/reactive", "/api/reactive"],
   xlayer: ["/xlayer"],
   ethglobal: ["/ethglobal"],
   cmc: ["/cmc"],
@@ -20,7 +21,7 @@ export const TRACK_PATHS = {
 
 export type Track = keyof typeof TRACK_PATHS;
 
-export const OPEN_TRACKS: readonly Track[] = ["hsk"];
+export const OPEN_TRACKS: readonly Track[] = ["hsk", "reactive", "xlayer"];
 
 /** Where / goes while "home" is closed. */
 export const START = "/hsk";

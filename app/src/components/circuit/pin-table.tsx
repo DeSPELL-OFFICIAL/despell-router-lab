@@ -1,6 +1,7 @@
 import type { PinRow } from "@/lib/circuit/pins";
 
 export function PinTable({ rows, caption }: { rows: readonly PinRow[]; caption?: string }) {
+  const read = rows.some((r) => r.read !== undefined);
   return (
     <div className="lab-table-wrap">
       <table className="lab-table">
@@ -12,6 +13,7 @@ export function PinTable({ rows, caption }: { rows: readonly PinRow[]; caption?:
             <th scope="col">Bits</th>
             <th scope="col">Value</th>
             <th scope="col">Meaning</th>
+            {read ? <th scope="col">Read now</th> : null}
           </tr>
         </thead>
         <tbody>
@@ -22,6 +24,7 @@ export function PinTable({ rows, caption }: { rows: readonly PinRow[]; caption?:
               <td className="ds-mono">{r.bits}</td>
               <td>{r.value}</td>
               <td className="ds-dim">{r.meaning}</td>
+              {read ? <td>{r.read}</td> : null}
             </tr>
           ))}
         </tbody>

@@ -2,7 +2,7 @@
   "name": "@despell-lab/reactive",
   "version": "0.1.0",
   "private": true,
-  "description": "Reactive Omni: the test pool's fee hook, PoolReflex and PoolGuard, and the measured on-chain reflex the app shows.",
+  "description": "Reactive Omni: the test pool's fee hook, PoolReflex and PoolGuard, the measured on-chain reflex the app shows, and the open pool platform (platform-interface.md).",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -11,7 +11,8 @@
   "exports": {
     "./reflex-page.json": "./deployments/reflex-page.json",
     "./reflex.json": "./deployments/reflex.json",
-    "./base-sepolia.json": "./deployments/base-sepolia.json"
+    "./base-sepolia.json": "./deployments/base-sepolia.json",
+    "./platform/abi/*": "./platform/abi/*"
   },
   "scripts": {
     "test": "node --test \"reflex/scripts/*.test.mjs\""
