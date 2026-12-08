@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LoadScreenOptions, PickableStock, WrapperScreen } from "@despell-lab/cmc";
+import type { LoadScreenOptions, PickableStock, RowView, WrapperScreen } from "@despell-lab/cmc";
 
 const stock = (symbol: string, rwaId: number, evmWrappers: number): PickableStock => ({
   rwaId,
@@ -11,6 +11,42 @@ const stock = (symbol: string, rwaId: number, evmWrappers: number): PickableStoc
 });
 
 let stocks: PickableStock[];
+/** The default stock D, X to W, and F0 to F199: none asks LI.FI for anything, so only the day's cap counts. */
+const manyStocks = () => [
+  ...["D", "X", "Y", "Z", "W"].map((s, i) => stock(s, i + 1, 0)),
+  ...Array.from({ length: 200 }, (_, i) => stock(`F${i}`, i + 10, 0)),
+];
+/** A ranking whose quotes all came back but whose DeSpell check failed (measured again after a minute). */
+const checkFailed = (opts: LoadScreenOptions): WrapperScreen => ({
+  asset: { rwaId: opts.rwaId!, symbol: opts.symbol, name: `${opts.symbol} Inc` },
+  spendUsd: 100,
+  referencePriceUsd: 100,
+  pricesAsOf: "2026-12-03T00:00:00.000Z",
+  quotedAt: "2026-12-03T00:00:10.000Z",
+  incomplete: 0,
+  noBest: null,
+  rows: [
+    {
+      key: "8453:0x01",
+      symbol: `${opts.symbol}x`,
+      issuer: "Issuer",
+      chainName: "Base",
+      chainId: 8453,
+      address: "0x0000000000000000000000000000000000000001",
+      cmcPriceUsd: 100,
+      volume24hUsd: 1,
+      receivedUsd: 99.5,
+      premiumPct: 0.1,
+      shortfallUsd: 0.5,
+      knownCostUsd: 0.4,
+      priceGapUsd: 0.1,
+      badges: [],
+      bestBlocked: null,
+      buy: { kind: "disabled", reason: "check_failed" },
+    } satisfies RowView,
+  ],
+  folded: [],
+});
 const listPickableStocks = vi.fn<(opts: unknown) => Promise<{ stocks: PickableStock[]; listedAt: string }>>(async () => ({
   stocks,
   listedAt: "2026-12-02T16:45:11.743Z",
@@ -184,7 +220,7 @@ describe("getWrapperScreen", () => {
     expect(loadWrapperScreen).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps only a complete measurement as the last screen, so one whose quotes partly failed does not replace it", async () => {
+  it("does not keep a measurement whose quotes partly failed as the last screen, so it never replaces a full ranking", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-03T00:00:00.000Z"));
     stocks = [stock("A", 1, 13), stock("B", 2, 44)];
@@ -208,19 +244,59 @@ describe("getWrapperScreen", () => {
     expect(loadWrapperScreen).toHaveBeenCalledTimes(3);
   });
 
-  it("starts at most 8 measurements an hour, then shows a stock's last complete screen or says when it can measure", async () => {
+  it("starts at most 192 measurements a day for stocks other than the default, and always measures the default", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-03T00:00:00.000Z"));
-    stocks = Array.from({ length: 10 }, (_, i) => stock(`S${i}`, i + 1, 1));
+    stocks = manyStocks();
     const get = await load();
-    for (let i = 0; i < 8; i++) expect((await get(`S${i}`)).kind).toBe("screen");
-    expect(await get("S8")).toMatchObject({ kind: "busy", heldBy: "cmc_measures", opensAt: "2026-12-03T01:00:00.000Z" });
-    vi.setSystemTime(new Date("2026-12-03T00:06:00.000Z")); // past S0's 5-minute cache
-    expect(await get("S0")).toMatchObject({ kind: "screen", stale: true, heldBy: "cmc_measures", backingOffUntil: "2026-12-03T01:00:00.000Z" });
-    expect(loadWrapperScreen).toHaveBeenCalledTimes(8);
-    vi.setSystemTime(new Date("2026-12-03T01:00:00.000Z")); // the next hour
-    expect(await get("S8")).toMatchObject({ kind: "screen", stale: false });
-    expect(loadWrapperScreen).toHaveBeenCalledTimes(9);
+    for (let i = 0; i < 192; i++) expect((await get(`F${i}`)).kind).toBe("screen");
+    expect(await get("F192")).toMatchObject({ kind: "busy", heldBy: "cmc_measures", opensAt: "2026-12-04T00:00:00.000Z" });
+    vi.setSystemTime(new Date("2026-12-03T00:06:00.000Z")); // past F0's 5-minute cache
+    expect(await get("F0")).toMatchObject({ kind: "screen", stale: true, heldBy: "cmc_measures", backingOffUntil: "2026-12-04T00:00:00.000Z" });
+    expect(loadWrapperScreen).toHaveBeenCalledTimes(192);
+    // The default stock goes on, on the bare page and by its symbol, measured again once its cache is over.
+    expect(await get()).toMatchObject({ kind: "screen", stale: false, stock: { symbol: "D" } });
+    vi.setSystemTime(new Date("2026-12-03T00:12:00.000Z"));
+    expect(await get("D")).toMatchObject({ kind: "screen", stale: false });
+    expect(loadWrapperScreen).toHaveBeenCalledTimes(194);
+    vi.setSystemTime(new Date("2026-12-04T00:00:00.000Z")); // the next day
+    expect(await get("F192")).toMatchObject({ kind: "screen", stale: false });
+    expect(loadWrapperScreen).toHaveBeenCalledTimes(195);
+  });
+
+  it("keeps a ranking whose DeSpell check failed as the last screen, so a full day shows it instead of busy", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-03T00:00:00.000Z"));
+    stocks = manyStocks();
+    const get = await load();
+    loadWrapperScreen.mockImplementationOnce(async (opts) => checkFailed(opts));
+    expect(await get("X")).toMatchObject({ kind: "screen", stale: false });
+    for (let i = 0; i < 191; i++) expect((await get(`F${i}`)).kind).toBe("screen");
+    vi.setSystemTime(new Date("2026-12-03T00:02:00.000Z")); // past X's 1-minute retry
+    const x = await get("X");
+    expect(x).toMatchObject({ kind: "screen", stale: true, heldBy: "cmc_measures" });
+    expect(x.kind === "screen" && x.screen.rows.map((r) => r.buy)).toEqual([{ kind: "disabled", reason: "check_failed" }]);
+    expect(loadWrapperScreen).toHaveBeenCalledTimes(192);
+  });
+
+  it("a measurement that fails before CoinMarketCap counts a credit gives its place back; one that spent a credit keeps it", async () => {
+    stocks = manyStocks();
+    const get = await load();
+    for (let i = 0; i < 190; i++) expect((await get(`F${i}`)).kind).toBe("screen");
+    // CoinMarketCap answered (1 credit), then the measurement threw: its place stays used (191).
+    loadWrapperScreen.mockImplementationOnce(async (opts) => {
+      await opts.cmc.rwaQuotesLatest({ rwaId: opts.rwaId! });
+      throw new Error("no reference price for X");
+    });
+    expect((await get("X")).kind).toBe("error");
+    // CoinMarketCap errors count no credit: these give their places back.
+    for (const s of ["Y", "Z", "W"]) {
+      loadWrapperScreen.mockRejectedValueOnce(new Error("CoinMarketCap error 500"));
+      expect((await get(s)).kind).toBe("error");
+    }
+    expect((await get("F190")).kind).toBe("screen"); // 192
+    expect(await get("F191")).toMatchObject({ kind: "busy", heldBy: "cmc_measures" });
+    expect(loadWrapperScreen).toHaveBeenCalledTimes(195);
   });
 
   it("with a LI.FI key, the budget is per minute", async () => {

@@ -17,6 +17,11 @@ export type QuoteBudget = {
   take(n: number): boolean;
   /** When the current window ends, as epoch milliseconds. */
   opensAt(): number;
+  /**
+   * Gives back `n` taken in the window that ends at `windowEnd` (what `opensAt()` said right after taking them).
+   * Once that window is over nothing is given back: the new window never had them.
+   */
+  giveBack(n: number, windowEnd: number): void;
 };
 
 export function createQuoteBudget(limit: number, windowMs: number, now: () => number = Date.now): QuoteBudget {
@@ -29,9 +34,12 @@ export function createQuoteBudget(limit: number, windowMs: number, now: () => nu
       used = 0;
     }
   };
-  const check = (n: number) => {
+  const count = (n: number) => {
     if (!Number.isInteger(n) || n < 0) throw new Error(`quote count must be a whole number of 0 or more, got ${n}`);
     roll();
+  };
+  const check = (n: number) => {
+    count(n);
     return used + n <= limit;
   };
   return {
@@ -44,6 +52,10 @@ export function createQuoteBudget(limit: number, windowMs: number, now: () => nu
     opensAt() {
       roll();
       return windowStart + windowMs;
+    },
+    giveBack(n, windowEnd) {
+      count(n);
+      if (windowStart + windowMs === windowEnd) used = Math.max(0, used - n);
     },
   };
 }

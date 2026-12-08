@@ -25,13 +25,18 @@ export const LIFI_QUOTE_BUDGET = {
   withKey: { limit: 80, windowMs: 60_000 },
 } as const;
 /**
- * Most stock measurements one server process starts per hour. A measurement costs CoinMarketCap 2 credits (RWA
- * quotes and cryptocurrency info), and the stock list 3 an hour, so one process spends at most 19 credits an hour,
- * 456 a day. CoinMarketCap's free Basic plan has 15,000 credits a month (about 480 a day; pricing page, read
- * 2026-12-08), and the hackathon key is assumed to fall back to it after the deadline. Without the cap, cycling
- * through the 28 listed stocks could spend 672 credits an hour.
+ * Most measurements of stocks other than the default one (the stock /cmc opens with) one server process starts per
+ * day. A measurement costs CoinMarketCap 2 credits (RWA quotes and cryptocurrency info), so these spend at most 384
+ * credits a day, and the stock list 3 an hour (72 a day). CoinMarketCap's free Basic plan has 15,000 credits a month,
+ * about 480 a day (pricing page, read 2026-12-08); the hackathon key's plan is not documented, so this assumes Basic.
+ * 192 is 8 an hour, counted per day because credits are counted per month: a busy hour may use more.
+ *
+ * The default stock is measured outside this cap, as often as its cache lets it, so the page itself always goes on:
+ * at most 24 credits an hour while its ranking is complete (once in 5 minutes), 120 while a DeSpell check keeps
+ * failing (once a minute). Viewed all day, it alone can spend 576 a day, more than Basic's daily share.
+ * Without any cap, cycling through the 28 listed stocks could spend 672 credits an hour.
  */
-export const CMC_MEASURES_PER_HOUR = 8;
+export const CMC_MEASURES_PER_DAY = 192;
 /** Most DeSpell buy links one server process asks for per minute. */
 export const BUY_LINKS_PER_MINUTE = 20;
 

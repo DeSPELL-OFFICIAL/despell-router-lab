@@ -21,6 +21,13 @@ export const isBuyAmount = (n: unknown): n is BuyAmountUsd => typeof n === "numb
  */
 export const MAX_MIN_SHORT_PCT = 5;
 
+/**
+ * A quote is checked against the screen's CoinMarketCap price. While a limit holds a stock's next measurement back,
+ * its last screen is shown however old it is, but quotes are taken against it only this long after it was measured:
+ * as long as the oldest screen the measure cache serves as current (30 minutes, the longest back-off).
+ */
+export const MAX_STALE_SCREEN_MS = 30 * 60_000;
+
 /** How long a quote may be signed from: signing stops 60 s before (sign-loop.ts), so about two minutes. */
 export const QUOTE_TTL_MS = 180_000;
 

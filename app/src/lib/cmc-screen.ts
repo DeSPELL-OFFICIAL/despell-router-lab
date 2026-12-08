@@ -10,7 +10,7 @@ import {
 } from "@despell-lab/cmc";
 import { createQuoteBudget, type QuoteBudget } from "./cmc-budget";
 import {
-  CMC_MEASURES_PER_HOUR,
+  CMC_MEASURES_PER_DAY,
   CMC_SPEND_USD,
   CMC_STOCK_CANDIDATES,
   LIFI_QUOTE_BUDGET,
@@ -32,9 +32,10 @@ import { createMeasureCache, type MeasureKind } from "./measure-cache";
   a visitor cannot spend CoinMarketCap credits or LI.FI quotes on arbitrary
   tickers. Each stock's screen is kept as measure-cache says. A new
   measurement starts only when its quotes fit the per-process LI.FI budget
-  (each request it sends then takes from that budget) and when this hour's
-  CoinMarketCap measurements are not used up (CMC_MEASURES_PER_HOUR). When
-  either has no room, the stock's last complete screen is shown until it does.
+  (each request it sends then takes from that budget) and, for any stock but
+  the default one, when the day's CoinMarketCap measurements are not used up
+  (CMC_MEASURES_PER_DAY). When either has no room, the stock's last screen
+  whose quotes all came back is shown until it does.
 */
 
 /** What one measurement cost, counted at the HTTP layer. */
@@ -48,7 +49,7 @@ export type MeasureCost = {
 
 type Picker = { stocks: PickableStock[]; stock: PickableStock };
 
-/** What holds a measurement back: the LI.FI quote budget, or this hour's CoinMarketCap measurements. */
+/** What holds a measurement back: the LI.FI quote budget, or the day's CoinMarketCap measurements. */
 export type HeldBy = "lifi_quotes" | "cmc_measures";
 
 export type ScreenResult =
@@ -58,13 +59,13 @@ export type ScreenResult =
       target: Extract<ConnectorTarget, { ok: true }>;
       /** Set while quotes keep failing, or while `stale`: the screen is kept until then (ISO time). */
       backingOffUntil: string | null;
-      /** True when this is an earlier complete measurement, kept because `heldBy` has no room to measure again. */
+      /** True when this is an earlier measurement whose quotes all came back, kept because `heldBy` has no room to measure again. */
       stale: boolean;
       /** Set with `stale`: which limit holds the next measurement back. */
       heldBy?: HeldBy;
       cost: MeasureCost;
     } & Picker)
-  /** `heldBy` has no room for this stock until `opensAt` (ISO time), and it has no earlier complete screen. */
+  /** `heldBy` has no room for this stock until `opensAt` (ISO time), and it has no earlier screen to show. */
   | ({ kind: "busy"; opensAt: string; heldBy: HeldBy } & Picker)
   /** ?symbol= names no stock in the list; nothing was measured. */
   | { kind: "unknown_symbol"; symbol: string; stocks: PickableStock[] }
@@ -153,17 +154,17 @@ export function reserveLifiQuotes(n: number): boolean {
   return quoteBudget(lifiApiKey() != null).take(n);
 }
 
-// ---- CoinMarketCap measurements per hour --------------------------------------
+// ---- CoinMarketCap measurements per day ---------------------------------------
 
 let measures: QuoteBudget | null = null;
-const measureBudget = () => (measures ??= createQuoteBudget(CMC_MEASURES_PER_HOUR, 60 * 60_000));
+const measureBudget = () => (measures ??= createQuoteBudget(CMC_MEASURES_PER_DAY, 24 * 60 * 60_000));
 
 class BudgetFull extends Error {
   constructor(
     readonly heldBy: HeldBy,
     readonly opensAt: number,
   ) {
-    super(heldBy === "lifi_quotes" ? "LI.FI quote budget is used up for this window" : "this hour's CoinMarketCap measurements are used up");
+    super(heldBy === "lifi_quotes" ? "LI.FI quote budget is used up for this window" : "the day's CoinMarketCap measurements are used up");
   }
 }
 
@@ -180,8 +181,9 @@ function classify({ screen }: Measurement): MeasureKind {
 /** Keyed by rwa_id. Only listed stocks are measured, and a list refresh drops the rest. */
 const screens = new Map<number, ReturnType<typeof createMeasureCache<Measurement>>>();
 /**
- * The last complete measurement of each stock, shown while a limit has no room to measure it again. One whose
- * quotes partly failed is not kept here, so it never replaces a complete one.
+ * The last measurement of each stock whose quotes all came back (complete, or only a DeSpell check failed), shown
+ * while a limit has no room to measure it again. One whose quotes partly failed is not kept here, so it never
+ * replaces a full ranking.
  */
 const lastGood = new Map<number, Measurement>();
 
@@ -221,21 +223,30 @@ export async function getWrapperScreen(symbol?: string): Promise<ScreenResult> {
       const budget = quoteBudget(lifiKey != null);
       // Start only when every wrapper's quote fits; each request then takes its own.
       if (!budget.fits(stock.evmWrappers)) throw new BudgetFull("lifi_quotes", budget.opensAt());
-      // Counted when it starts: its CoinMarketCap calls cost credits even if it fails later.
-      const hour = measureBudget();
-      if (!hour.take(1)) throw new BudgetFull("cmc_measures", hour.opensAt());
+      // The default stock, the one /cmc opens with, is measured outside the day's cap: the page itself always goes on.
+      const day = stock.rwaId === stocks[0]!.rwaId ? null : measureBudget();
+      if (day && !day.take(1)) throw new BudgetFull("cmc_measures", day.opensAt());
+      const takenIn = day?.opensAt() ?? 0;
       const cost = zeroCost();
-      const screen = await loadWrapperScreen({
-        cmc: createCmcClient({ apiKey, fetch: countingFetch(cost, "cmc") }),
-        quoter: createLifiQuoter({ fetch: countingFetch(cost, "lifi", budget), ...(lifiKey ? { apiKey: lifiKey } : {}) }),
-        connector: createDespellConnector({ url: target.url }),
-        symbol: stock.symbol,
-        rwaId: stock.rwaId,
-        spendUsd: CMC_SPEND_USD,
-      });
+      let screen: WrapperScreen;
+      try {
+        screen = await loadWrapperScreen({
+          cmc: createCmcClient({ apiKey, fetch: countingFetch(cost, "cmc") }),
+          quoter: createLifiQuoter({ fetch: countingFetch(cost, "lifi", budget), ...(lifiKey ? { apiKey: lifiKey } : {}) }),
+          connector: createDespellConnector({ url: target.url }),
+          symbol: stock.symbol,
+          rwaId: stock.rwaId,
+          spendUsd: CMC_SPEND_USD,
+        });
+      } catch (err) {
+        // CoinMarketCap counts credits only for the answers it gives (an error costs none). A measurement that threw
+        // before any was counted gives its place back, so failures do not use up the day; one that spent some keeps it.
+        if (day && cost.cmcCredits === 0) day.giveBack(1, takenIn);
+        throw err;
+      }
       console.info("cmc measure", { symbol: stock.symbol, ...cost });
       const measurement = { screen, cost };
-      if (classify(measurement) === "complete") lastGood.set(stock.rwaId, measurement);
+      if (classify(measurement) !== "back_off") lastGood.set(stock.rwaId, measurement);
       return measurement;
     });
     return {

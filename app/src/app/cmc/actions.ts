@@ -14,7 +14,15 @@ import {
 import { formatUnits, getAddress, isAddress, parseUnits } from "viem";
 import { createQuoteBudget } from "@/lib/cmc-budget";
 import { buyChain } from "@/lib/cmc-buy/chains";
-import { BUY_QUOTES_KEYLESS, BUY_QUOTES_PER_MINUTE, isBuyAmount, KEYLESS_WINDOW_MS, MAX_MIN_SHORT_PCT, minShortFraction } from "@/lib/cmc-buy/limits";
+import {
+  BUY_QUOTES_KEYLESS,
+  BUY_QUOTES_PER_MINUTE,
+  isBuyAmount,
+  KEYLESS_WINDOW_MS,
+  MAX_MIN_SHORT_PCT,
+  MAX_STALE_SCREEN_MS,
+  minShortFraction,
+} from "@/lib/cmc-buy/limits";
 import { BUY_LINKS_PER_MINUTE, CMC_SPEND_USD, lifiApiKey } from "@/lib/cmc-env";
 import { getWrapperScreen, reserveLifiQuotes } from "@/lib/cmc-screen";
 import { isOpen } from "@/lib/open-tracks";
@@ -167,6 +175,13 @@ export async function quoteWrapperBuy(input: BuyQuoteInput): Promise<BuyQuoteSta
   if (stock !== undefined && stock !== screen.asset.symbol) return { status: "error", message: LIST_CHANGED };
   const row = screen.rows.find((r) => r.chainId === chainId && r.address.toLowerCase() === tokenAddress.toLowerCase());
   if (!row) return { status: "error", message: "This wrapper cannot be bought here." };
+  // The quote is checked against this screen's price: an old kept one is too far from the stock's price now.
+  if (measured.stale && !(Date.now() - Date.parse(screen.quotedAt) <= MAX_STALE_SCREEN_MS)) {
+    return {
+      status: "error",
+      message: `${screen.asset.symbol} was last measured over ${MAX_STALE_SCREEN_MS / 60_000} minutes ago, too long to check a quote against its price. Try again once it is measured again, or use the DeSpell link.`,
+    };
+  }
 
   const lifiKey = lifiApiKey();
   // This action's own limits are only looked at here; the shared budget is taken only when it has room (take is
